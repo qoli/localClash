@@ -1,5 +1,5 @@
 {
-  "description": "Router transparent proxy profile with encrypted DNS, explicit CIDR-filtered fallback, and Apple TV CDN ECS /0 policy.",
+  "description": "Router transparent proxy profile with encrypted DNS, explicit CIDR-filtered fallback, and Apple CDN ECS /0 policies.",
   "mihomo": {
     "mixed-port": 7893,
     "redir-port": 7892,
@@ -75,6 +75,9 @@
           "https://8.8.8.8/dns-query#DNSProxy&ecs=0.0.0.0/0&ecs-override=true"
         ],
         "hls-svod-aoc-ap1.itunes.g.aaplimg.com": [
+          "https://8.8.8.8/dns-query#DNSProxy&ecs=0.0.0.0/0&ecs-override=true"
+        ],
+        "updates.cdn-apple.com": [
           "https://8.8.8.8/dns-query#DNSProxy&ecs=0.0.0.0/0&ecs-override=true"
         ],
         "geosite:private": [
