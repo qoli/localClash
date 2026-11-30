@@ -17,9 +17,20 @@ import (
 	"testing"
 	"time"
 
+	"localclash/internal/capability"
 	"localclash/internal/poolcontract"
 	"localclash/internal/proxyprobe"
 )
+
+func qualifySMTPWithProbe(ctx context.Context, input poolcontract.Input, names []string, opts Options,
+	probe func(context.Context, poolcontract.Input, []string, Options) ([]string, error)) (capability.Result, error) {
+	definition, err := definitionFor(poolcontract.SMTPCapability, opts)
+	if err != nil {
+		return capability.Result{}, err
+	}
+	definition.Prefilter = smtpPrefilter{probe: probe}
+	return runPrefilter(ctx, ProbeRequest{Input: input, Names: names, Options: opts}, definition)
+}
 
 func TestSMTPQualificationFallsBackToAllBelowEight(t *testing.T) {
 	var proxies []map[string]any

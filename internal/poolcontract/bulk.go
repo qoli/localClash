@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"maps"
+	"slices"
 	"strings"
 
 	"localclash/internal/capability"
@@ -11,7 +12,6 @@ import (
 )
 
 const BulkCapability = "youtube.sustained-download.v1"
-const BulkMinimum = 30
 
 // Prefer independently repeated throughput, then the current warm ranges.
 var bulkPriorities = []smartpolicy.Rule{
@@ -32,32 +32,15 @@ func BulkWeight(tier string) float64 {
 }
 func BulkSmartPriority() []smartpolicy.Rule { return smartpolicy.Clone(bulkPriorities) }
 
-// FillBulk keeps distinct measured exits first, then fills from other selectable
-// subscription names. Aliases can fill the floor when distinct definitions run out.
-func FillBulk(result *capability.Result, ordered []string) {
-	seen := map[string]bool{}
-	for _, name := range result.Qualified {
-		seen[name] = true
-	}
-	for _, name := range ordered {
-		if len(result.Qualified) >= BulkMinimum {
-			break
-		}
-		if seen[name] {
-			continue
-		}
-		seen[name] = true
-		result.Qualified = append(result.Qualified, name)
-		result.BulkTiers[name] = "reserve"
-		result.BulkQuality.Reserves++
-	}
-	result.QualifiedCount = len(result.Qualified)
-}
-
+// BulkSeed is an unfiltered bootstrap. It preserves every selectable exit and
+// makes no throughput qualification claim.
 func BulkSeed(names []string) capability.Result {
 	result := capability.Result{Profile: BulkCapability, Candidates: len(names), UnprobedCount: len(names),
-		BulkQuality: &capability.BulkQuality{}, BulkTiers: map[string]string{}}
-	FillBulk(&result, names)
+		Qualified: slices.Clone(names), QualifiedCount: len(names), RetainedCount: len(names),
+		BulkQuality: &capability.BulkQuality{Reserves: len(names), UsedAllFallback: true}, BulkTiers: map[string]string{}}
+	for _, name := range names {
+		result.BulkTiers[name] = "reserve"
+	}
 	return result
 }
 
@@ -72,7 +55,8 @@ func ResultProviderData(pool Pool, input Input, result capability.Result) ([]byt
 	if err != nil {
 		return nil, nil, err
 	}
-	data, err := json.Marshal(providerDocument{QualificationVersion: 1, Proxies: proxies})
+	registered, _ := Lookup(pool.Capability)
+	data, err := json.Marshal(providerDocument{QualificationVersion: registered.QualificationVersion, Proxies: proxies})
 	return data, names, err
 }
 

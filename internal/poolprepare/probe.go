@@ -5,17 +5,14 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"errors"
-	"fmt"
 	"io"
 	"net"
 	"net/http"
-	"path/filepath"
 	"slices"
 	"sort"
 	"time"
 
 	"localclash/internal/capability"
-	"localclash/internal/chatgptavailable"
 	"localclash/internal/poolcontract"
 	"localclash/internal/proxyprobe"
 )
@@ -45,18 +42,18 @@ type autoBatchResult struct {
 	drainedCount int
 }
 
-func qualifyAuto(ctx context.Context, input poolcontract.Input, names []string, opts Options) (capability.Result, error) {
-	return qualifyAutoWithProbe(ctx, input, names, opts, probeAutoBatch)
+type autoPrefilter struct {
+	probe func(context.Context, []map[string]any, []autoCandidate, int, Options) (autoBatchResult, error)
 }
 
-func qualifyAutoWithProbe(ctx context.Context, input poolcontract.Input, names []string, opts Options,
-	probe func(context.Context, []map[string]any, []autoCandidate, int, Options) (autoBatchResult, error)) (capability.Result, error) {
+func (filter autoPrefilter) Probe(ctx context.Context, request ProbeRequest) (ProbeReport, error) {
+	input, names, opts := request.Input, request.Names, request.Options
 	start := time.Now()
 	previous := previousAutoPriority(opts.RuntimeDir, input.Revision)
 	history, historyErr := readAutoHistory(opts.RuntimeDir)
 	representatives, prioritized, matches, err := autoCandidates(input.Proxies, names, previous, history)
 	if err != nil {
-		return capability.Result{}, err
+		return ProbeReport{}, err
 	}
 	result := capability.Result{
 		Profile: poolcontract.AutoCapability, Candidates: len(names),
@@ -76,15 +73,19 @@ func qualifyAutoWithProbe(ctx context.Context, input poolcontract.Input, names [
 		result.AutoQuality.VideoDegradedSkipped = &skipped
 	}
 	var qualified, basicQualified []measurement
+	target := len(probeCandidates)
+	if request.Policy.QualifiedLimit > 0 {
+		target = max(request.Policy.QualifiedLimit, request.Policy.Minimum)
+	}
 	offset := 0
 	for batch := range slices.Chunk(probeCandidates, proxyprobe.BatchSize) {
-		remaining := poolcontract.AutoLimit - len(qualified)
+		remaining := target - len(qualified)
 		if remaining <= 0 {
 			break
 		}
-		measured, err := probe(ctx, input.Proxies, batch, remaining, opts)
+		measured, err := filter.probe(ctx, input.Proxies, batch, remaining, opts)
 		if err != nil {
-			return capability.Result{}, err
+			return ProbeReport{}, err
 		}
 		result.Probed += len(measured.completed)
 		if !measured.filledAt.IsZero() {
@@ -115,33 +116,9 @@ func qualifyAutoWithProbe(ctx context.Context, input poolcontract.Input, names [
 		offset += len(batch)
 	}
 	result.AutoQuality.BasicQualifiedCount = len(basicQualified)
-	if opts.EnhancedFilter && len(qualified) < minimumQualifiedExits {
-		qualified = basicQualified
-		result.AutoQuality.UsedBasicFallback = true
-	}
 	result.UnprobedCount = len(probeCandidates) - result.Probed
-	result.ObservedQualifiedCount = len(qualified)
-	result.UnavailableCount = result.Probed - result.ObservedQualifiedCount
-	limit := min(len(qualified), poolcontract.AutoLimit)
-	result.AutoQuality.FirstQualified = summarizeDoH(qualified[:limit])
-	rankByDoH(qualified)
-	selected := qualified[:limit]
-	result.AutoQuality.Selected = summarizeDoH(selected)
-	if len(qualified) < minimumQualifiedExits {
-		// Admission falls back to every selectable subscription exit, including
-		// failed probes, equivalent definitions, and video-degraded exits. The
-		// filtered-pool cap must not turn this last tier into a partial pool.
-		result.Qualified = slices.Clone(names)
-		result.RetainedCount = len(result.Qualified) - result.ObservedQualifiedCount
-		result.AutoQuality.UsedAllFallback = true
-	} else {
-		for _, entry := range selected {
-			result.Qualified = append(result.Qualified, probeCandidates[entry.index].name)
-		}
-	}
-	result.QualifiedCount = len(result.Qualified)
 	if err := ctx.Err(); err != nil {
-		return capability.Result{}, err
+		return ProbeReport{}, err
 	}
 	if result.Probed > 0 && opts.RuntimeDir != "" {
 		historyErr = errors.Join(historyErr, writeAutoHistory(opts.RuntimeDir, representatives, history))
@@ -149,8 +126,32 @@ func qualifyAutoWithProbe(ctx context.Context, input poolcontract.Input, names [
 	if historyErr != nil {
 		result.AutoQuality.HistoryWarning = historyErr.Error()
 	}
-	result.DurationMS = time.Since(start).Milliseconds()
-	return result, nil
+	stage := func(id string, measurements []measurement) ProbeStage {
+		metrics := result
+		quality := *result.AutoQuality
+		metrics.AutoQuality = &quality
+		metrics.ObservedQualifiedCount = len(measurements)
+		metrics.UnavailableCount = metrics.Probed - metrics.ObservedQualifiedCount
+		limit := len(measurements)
+		if request.Policy.QualifiedLimit > 0 {
+			limit = min(limit, request.Policy.QualifiedLimit)
+		}
+		quality.FirstQualified = summarizeDoH(measurements[:limit])
+		ordered := slices.Clone(measurements)
+		rankByDoH(ordered)
+		quality.Selected = summarizeDoH(ordered[:limit])
+		members := make([]string, 0, len(ordered))
+		for _, entry := range ordered {
+			members = append(members, probeCandidates[entry.index].name)
+		}
+		return ProbeStage{ID: id, Qualified: members, Measurements: metrics}
+	}
+	var report ProbeReport
+	if opts.EnhancedFilter {
+		report.Stages = append(report.Stages, stage(StageEnhanced, qualified))
+	}
+	report.Stages = append(report.Stages, stage(StageBasic, basicQualified))
+	return report, nil
 }
 
 func rankByDoH(measured []measurement) {
@@ -374,50 +375,4 @@ func skipDNSName(data []byte, at int) int {
 		at += 1 + int(label)
 	}
 	return len(data) + 1
-}
-
-// Qualify measures a single pool in an isolated Mihomo process.
-func Qualify(ctx context.Context, pool poolcontract.Pool, input poolcontract.Input, opts Options) (capability.Result, error) {
-	if opts.Concurrency < 0 {
-		return capability.Result{}, fmt.Errorf("probe concurrency must be positive")
-	}
-	names, err := proxyprobe.SelectableNames(input.Proxies)
-	if err != nil {
-		return capability.Result{}, err
-	}
-	if opts.Concurrency == 0 {
-		opts.Concurrency = DefaultConcurrency
-	}
-	switch pool.Capability {
-	case poolcontract.SMTPCapability:
-		return qualifySMTP(ctx, input, names, opts)
-	case poolcontract.BulkCapability:
-		if !opts.EnhancedFilter {
-			return poolcontract.BulkSeed(names), nil
-		}
-		return qualifyBulk(ctx, input, names, opts)
-	case poolcontract.AutoCapability:
-		return qualifyAuto(ctx, input, names, opts)
-	case poolcontract.ChatGPTCapability:
-		prober, err := chatgptavailable.NewMihomoProber(chatgptavailable.MihomoOptions{
-			CorePath: opts.CorePath, RuntimeParent: opts.ProbeDir,
-			GeoIPPath:   filepath.Join(opts.RuntimeDir, "geoip.dat"),
-			Definitions: input.Proxies, Concurrency: opts.Concurrency,
-			EnhancedFilter: opts.EnhancedFilter,
-		})
-		if err != nil {
-			return capability.Result{}, err
-		}
-		snapshot := filepath.Join(opts.ProbeDir, pool.Provider+".json")
-		result, err := chatgptavailable.RebuildSelected(ctx, input.Proxies, names, prober, chatgptavailable.Options{
-			SnapshotPath: snapshot, VerifyStreaming: opts.EnhancedFilter,
-		})
-		if err == nil && opts.EnhancedFilter && len(result.Qualified) == 0 {
-			result.DiscardedEmpty = true
-			result.SnapshotPath = ""
-		}
-		return result, err
-	default:
-		return capability.Result{}, fmt.Errorf("unsupported pool %q", pool.Capability)
-	}
 }

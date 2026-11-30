@@ -16,9 +16,6 @@ import (
 
 const DefaultConcurrency = 16
 
-// Automatic and SMTP pools admit all selectable exits below this floor.
-const minimumQualifiedExits = 8
-
 type Options struct {
 	CorePath       string
 	RuntimeDir     string
@@ -69,7 +66,7 @@ func Prepare(ctx context.Context, input poolcontract.Input, pools []poolcontract
 		var failures error
 		for _, item := range pending {
 			result, err := item.result, item.err
-			if err == nil && !result.DiscardedEmpty {
+			if err == nil && result.ShouldPublish() {
 				err = writeProvider(item, input)
 				result.SnapshotPath = item.path
 			}

@@ -10,10 +10,7 @@ import (
 )
 
 const (
-	autoQualificationVersion    = 5
-	smtpQualificationVersion    = 2
-	chatGPTQualificationVersion = 3
-	StatsigCountryKey           = "x-localclash-statsig-country"
+	StatsigCountryKey = "x-localclash-statsig-country"
 )
 
 type providerDocument struct {
@@ -22,22 +19,13 @@ type providerDocument struct {
 }
 
 func PreparedProvider(pool Pool, path string) (bool, error) {
-	var version int
-	switch pool.Capability {
-	case SMTPCapability:
-		version = smtpQualificationVersion
-	case BulkCapability:
-		version = 1
-	case AutoCapability:
-		version = autoQualificationVersion
-	case ChatGPTCapability:
-		version = chatGPTQualificationVersion
-	default:
+	registered, ok := Lookup(pool.Capability)
+	if !ok {
 		_, err := os.Stat(path)
 		return err == nil, err
 	}
 	document, err := readProvider(path)
-	return document.QualificationVersion == version && len(document.Proxies) > 0, err
+	return document.QualificationVersion == registered.QualificationVersion && len(document.Proxies) > 0, err
 }
 
 // ReadProviderProxies reads definitions from a previously written pool.
@@ -90,15 +78,8 @@ func ProviderData(pool Pool, input Input, qualified []string, statsigCountries m
 		proxies = []map[string]any{Reject()}
 	}
 	document := providerDocument{Proxies: proxies}
-	switch pool.Capability {
-	case SMTPCapability:
-		document.QualificationVersion = smtpQualificationVersion
-	case BulkCapability:
-		document.QualificationVersion = 1
-	case AutoCapability:
-		document.QualificationVersion = autoQualificationVersion
-	case ChatGPTCapability:
-		document.QualificationVersion = chatGPTQualificationVersion
+	if registered, ok := Lookup(pool.Capability); ok {
+		document.QualificationVersion = registered.QualificationVersion
 	}
 	data, err := json.Marshal(document)
 	return data, names, err

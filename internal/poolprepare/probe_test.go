@@ -14,11 +14,22 @@ import (
 	"testing"
 	"time"
 
+	"localclash/internal/capability"
 	"localclash/internal/poolcontract"
 	"localclash/internal/proxyprobe"
 )
 
 type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func qualifyAutoWithProbe(ctx context.Context, input poolcontract.Input, names []string, opts Options,
+	probe func(context.Context, []map[string]any, []autoCandidate, int, Options) (autoBatchResult, error)) (capability.Result, error) {
+	definition, err := definitionFor(poolcontract.AutoCapability, opts)
+	if err != nil {
+		return capability.Result{}, err
+	}
+	definition.Prefilter = autoPrefilter{probe: probe}
+	return runPrefilter(ctx, ProbeRequest{Input: input, Names: names, Options: opts}, definition)
+}
 
 func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) {
 	return f(req)

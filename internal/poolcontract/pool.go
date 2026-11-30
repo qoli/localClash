@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"runtime"
+	"slices"
 )
 
 const (
@@ -24,23 +25,27 @@ const (
 )
 
 type Pool struct {
-	Capability string
-	Provider   string
+	Capability           string
+	Provider             string
+	QualificationVersion int
 }
 
+var registeredPools = []Pool{
+	{Capability: AutoCapability, Provider: "localclash-qualified-auto", QualificationVersion: 5},
+	{Capability: ChatGPTCapability, Provider: "localclash-qualified-chatgpt", QualificationVersion: 3},
+	{Capability: SMTPCapability, Provider: "localclash-qualified-smtp", QualificationVersion: 2},
+	{Capability: BulkCapability, Provider: "localclash-qualified-youtube-bulk", QualificationVersion: 2},
+}
+
+func All() []Pool { return slices.Clone(registeredPools) }
+
 func Lookup(capability string) (Pool, bool) {
-	switch capability {
-	case SMTPCapability:
-		return Pool{capability, "localclash-qualified-smtp"}, true
-	case BulkCapability:
-		return Pool{capability, "localclash-qualified-youtube-bulk"}, true
-	case AutoCapability:
-		return Pool{capability, "localclash-qualified-auto"}, true
-	case ChatGPTCapability:
-		return Pool{capability, "localclash-qualified-chatgpt"}, true
-	default:
-		return Pool{}, false
+	for _, pool := range registeredPools {
+		if pool.Capability == capability {
+			return pool, true
+		}
 	}
+	return Pool{}, false
 }
 
 func (pool Pool) Path(revision string) string {

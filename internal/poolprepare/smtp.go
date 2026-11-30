@@ -19,44 +19,37 @@ import (
 const smtpProbeAddress = "smtp.gmail.com:587"
 const smtpProbeTimeout = 10 * time.Second
 
-// Qualify SMTP independently of HTTP reachability and automatic-pool ranking.
-func qualifySMTP(ctx context.Context, input poolcontract.Input, names []string, opts Options) (capability.Result, error) {
-	return qualifySMTPWithProbe(ctx, input, names, opts, smtpBatch)
+type smtpPrefilter struct {
+	probe func(context.Context, poolcontract.Input, []string, Options) ([]string, error)
 }
 
-func qualifySMTPWithProbe(ctx context.Context, input poolcontract.Input, names []string, opts Options,
-	probe func(context.Context, poolcontract.Input, []string, Options) ([]string, error)) (capability.Result, error) {
-	start := time.Now()
+// Measure SMTP independently of HTTP reachability and admission policy.
+func (filter smtpPrefilter) Probe(ctx context.Context, request ProbeRequest) (ProbeReport, error) {
+	input, names, opts := request.Input, request.Names, request.Options
 	result := capability.Result{Profile: poolcontract.SMTPCapability, Candidates: len(names), SMTPQuality: &capability.SMTPQuality{}}
 	candidates, _, _, err := autoCandidates(input.Proxies, names, nil, nil)
 	if err != nil {
-		return result, err
+		return ProbeReport{}, err
 	}
 	result.DeduplicatedCount = len(names) - len(candidates)
+	var qualified []string
 	for batch := range slices.Chunk(candidates, proxyprobe.BatchSize) {
 		selected := make([]string, len(batch))
 		for i, candidate := range batch {
 			selected[i] = candidate.name
 		}
-		qualified, err := probe(ctx, input, selected, opts)
+		passed, err := filter.probe(ctx, input, selected, opts)
 		if err != nil {
-			return result, err
+			return ProbeReport{}, err
 		}
 		result.Probed += len(batch)
-		result.Qualified = append(result.Qualified, qualified...)
+		qualified = append(qualified, passed...)
 	}
-	result.ObservedQualifiedCount = len(result.Qualified)
+	result.ObservedQualifiedCount = len(qualified)
 	result.UnavailableCount = result.Probed - result.ObservedQualifiedCount
 	result.SMTPQuality.Probed = result.Probed
 	result.SMTPQuality.Passed = result.ObservedQualifiedCount
-	if result.ObservedQualifiedCount < minimumQualifiedExits {
-		result.Qualified = slices.Clone(names)
-		result.RetainedCount = len(result.Qualified) - result.ObservedQualifiedCount
-		result.SMTPQuality.UsedAllFallback = true
-	}
-	result.QualifiedCount = len(result.Qualified)
-	result.DurationMS = time.Since(start).Milliseconds()
-	return result, ctx.Err()
+	return ProbeReport{Stages: []ProbeStage{{ID: StageSMTP, Qualified: qualified, Measurements: result}}}, ctx.Err()
 }
 
 func smtpBatch(ctx context.Context, input poolcontract.Input, names []string, opts Options) ([]string, error) {

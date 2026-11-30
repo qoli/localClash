@@ -19,6 +19,10 @@ import (
 const bulkHDMbps = 5
 const bulk4KMbps = 20
 
+// Preserve the existing cold measurement budget (180 MiB), independently of
+// the admission floor. This is a sampling budget, not a pool membership limit.
+const bulkBootstrapProbeCount = 30
+
 // History belongs to a subscription revision, including its dialer definitions.
 type bulkObservation struct {
 	Checked      time.Time `json:"checked"`
@@ -41,8 +45,8 @@ func (o bulkObservation) tier() string {
 	}
 }
 
-// Start with up to 30 candidates. Subsequent rounds sample a member and a
-// challenger serially, including when too few exits ever meet the HD floor.
+// Subsequent rounds sample a member and a challenger serially, including when
+// too few exits ever meet the HD floor.
 // This avoids repeating a 180 MiB bootstrap on every short scheduler interval.
 func bulkCandidates(candidates []autoCandidate, history map[string]bulkObservation) []autoCandidate {
 	ordered := slices.Clone(candidates)
@@ -56,7 +60,7 @@ func bulkCandidates(candidates []autoCandidate, history map[string]bulkObservati
 		}
 	}
 	if len(history) == 0 {
-		return ordered[:min(len(ordered), poolcontract.BulkMinimum)]
+		return ordered[:min(len(ordered), bulkBootstrapProbeCount)]
 	}
 	var next []autoCandidate
 	if len(members) > 0 {
@@ -66,9 +70,15 @@ func bulkCandidates(candidates []autoCandidate, history map[string]bulkObservati
 	return next
 }
 
-func qualifyBulk(ctx context.Context, input poolcontract.Input, names []string, opts Options) (capability.Result, error) {
-	start := time.Now()
-	result := capability.Result{Profile: poolcontract.BulkCapability, Candidates: len(names), BulkQuality: &capability.BulkQuality{}}
+type bulkPrefilter struct{}
+
+func (bulkPrefilter) Probe(ctx context.Context, request ProbeRequest) (ProbeReport, error) {
+	input, names, opts := request.Input, request.Names, request.Options
+	result := capability.Result{Profile: poolcontract.BulkCapability, Candidates: len(names), BulkQuality: &capability.BulkQuality{}, BulkTiers: map[string]string{}}
+	if !opts.EnhancedFilter {
+		result.UnprobedCount = len(names)
+		return ProbeReport{Stages: []ProbeStage{{ID: StageYouTube, Measurements: result}}}, nil
+	}
 	pool, _ := poolcontract.Lookup(poolcontract.BulkCapability)
 	dir := filepath.Dir(filepath.Join(opts.RuntimeDir, pool.Path(input.Revision)))
 	path := filepath.Join(dir, "youtube-throughput-v1.json")
@@ -76,17 +86,17 @@ func qualifyBulk(ctx context.Context, input poolcontract.Input, names []string, 
 	data, err := os.ReadFile(path)
 	if err == nil {
 		if err := json.Unmarshal(data, &history); err != nil {
-			return result, err
+			return ProbeReport{}, err
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {
-		return result, err
+		return ProbeReport{}, err
 	}
 	if history == nil {
 		history = map[string]bulkObservation{}
 	}
 	candidates, _, _, err := autoCandidates(input.Proxies, names, nil, nil)
 	if err != nil {
-		return result, err
+		return ProbeReport{}, err
 	}
 	result.DeduplicatedCount = len(names) - len(candidates)
 	batch := bulkCandidates(candidates, history)
@@ -97,16 +107,16 @@ func qualifyBulk(ctx context.Context, input poolcontract.Input, names []string, 
 		}
 		session, err := proxyprobe.Start(ctx, proxyprobe.RequiredDefinitions(input.Proxies, testNames), testNames, proxyprobe.Options{CorePath: opts.CorePath, RuntimeParent: opts.ProbeDir, RuntimePrefix: "youtube-bulk-"})
 		if err != nil {
-			return result, err
+			return ProbeReport{}, err
 		}
 		defer session.Close()
 		for i, name := range testNames {
 			if err := ctx.Err(); err != nil {
-				return result, err
+				return ProbeReport{}, err
 			}
 			client, err := session.HTTPClient(i, 20*time.Second, true)
 			if err != nil {
-				return result, err
+				return ProbeReport{}, err
 			}
 			rate, stage := measureBulkVideo(ctx, client)
 			client.CloseIdleConnections()
@@ -131,65 +141,46 @@ func qualifyBulk(ctx context.Context, input poolcontract.Input, names []string, 
 			result.Probed++
 		}
 		if err := ctx.Err(); err != nil {
-			return result, err
+			return ProbeReport{}, err
 		}
 		if err := session.Err(); err != nil {
-			return result, err
+			return ProbeReport{}, err
 		}
 		if err := os.MkdirAll(dir, 0700); err != nil {
-			return result, err
+			return ProbeReport{}, err
 		}
 		data, err := json.Marshal(history)
 		if err != nil {
-			return result, err
+			return ProbeReport{}, err
 		}
 		if err := poolcontract.WriteFile(path, data); err != nil {
-			return result, err
+			return ProbeReport{}, err
 		}
 	}
 	result.UnprobedCount = len(candidates) - result.Probed
 	result.UnavailableCount = result.Probed - result.ObservedQualifiedCount
-	selectBulkMembers(&result, candidates, names, history)
-	result.DurationMS = time.Since(start).Milliseconds()
-	return result, nil
+	return bulkProbeReport(result, candidates, history), nil
 }
 
-func selectBulkMembers(result *capability.Result, candidates []autoCandidate, names []string, history map[string]bulkObservation) {
+func bulkProbeReport(result capability.Result, candidates []autoCandidate, history map[string]bulkObservation) ProbeReport {
 	result.BulkTiers = map[string]string{}
+	var qualified []string
 	for _, c := range candidates {
 		o := history[c.name]
 		if o.Mbps >= bulkHDMbps {
-			result.Qualified = append(result.Qualified, c.name)
+			qualified = append(qualified, c.name)
 			result.BulkTiers[c.name] = o.tier()
 		}
 	}
-	sort.SliceStable(result.Qualified, func(i, j int) bool {
-		a, b := result.Qualified[i], result.Qualified[j]
+	sort.SliceStable(qualified, func(i, j int) bool {
+		a, b := qualified[i], qualified[j]
 		wa, wb := poolcontract.BulkWeight(result.BulkTiers[a]), poolcontract.BulkWeight(result.BulkTiers[b])
 		if wa != wb {
 			return wa > wb
 		}
 		return history[a].Mbps > history[b].Mbps
 	})
-	result.BulkQuality.Measured = len(result.Qualified)
-	result.RetainedCount = len(result.Qualified) - result.ObservedQualifiedCount
-	// A completed slower transfer is better evidence for a reserve than an
-	// untested exit. Only promote it if a preferred position is still empty.
-	var fill []string
-	for _, c := range candidates {
-		rate := history[c.name].Mbps
-		if rate > 0 && rate < bulkHDMbps {
-			fill = append(fill, c.name)
-		}
-	}
-	sort.SliceStable(fill, func(i, j int) bool { return history[fill[i]].Mbps > history[fill[j]].Mbps })
-	for _, c := range candidates {
-		if history[c.name].Checked.IsZero() {
-			fill = append(fill, c.name)
-		}
-	}
-	for _, c := range candidates {
-		fill = append(fill, c.name)
-	}
-	poolcontract.FillBulk(result, append(fill, names...))
+	result.BulkQuality.Measured = len(qualified)
+	result.RetainedCount = len(qualified) - result.ObservedQualifiedCount
+	return ProbeReport{Stages: []ProbeStage{{ID: StageYouTube, Qualified: qualified, Measurements: result}}}
 }

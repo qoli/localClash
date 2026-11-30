@@ -8,7 +8,7 @@
         "mode": "auto",
         "capability": "youtube.sustained-download.v1",
         "optional": true,
-        "reason": "按 YouTube 视频分段的持续下载能力优选，实测不足时补足 30 个可选出口。",
+        "reason": "按 YouTube 视频分段的持续下载能力优选；合格至少 8 个时仅使用合格出口，不足 8 个时放行全部可选代理出口。",
         "boundary": "youtube_sustained_subscription_nodes"
       },
       "🎯 手动选择": {
@@ -32,7 +32,7 @@
           {"label": "US", "pattern": "(🇺🇸|美国|美國|(^|[^A-Za-z])US([^A-Za-z]|$)|United.?States|America)", "factor": 1.05},
           {"label": "Other", "pattern": ".*", "factor": 1}
         ],
-        "reason": "由独立探测进程验证 Cloudflare 204、YouTube 204 和海外 DoH，使用最多 50 个合格订阅节点。",
+        "reason": "由独立探测进程验证 Cloudflare 204、YouTube 204 和海外 DoH，使用最多 50 个合格订阅节点；增强合格不足 8 个时退回基础筛选，基础合格不足 8 个时放行全部可选代理出口。",
         "boundary": "qualified_doh_pool"
       },
       "🇹🇼 台湾节点": {

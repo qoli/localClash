@@ -134,7 +134,7 @@ func rebuild(ctx context.Context, input poolcontract.Input, pools []poolcontract
 				}
 			}
 			result, err := poolprepare.Qualify(ctx, pool, input, opts)
-			if err == nil && !result.DiscardedEmpty {
+			if err == nil && result.ShouldPublish() {
 				err = publish(ctx, live, pool, path, input, result)
 				result.SnapshotPath = path
 			}
@@ -166,17 +166,18 @@ func nextRun(now time.Time, period string) (time.Time, error) {
 }
 
 type scheduleStatus struct {
-	BulkQuality      *capability.BulkQuality          `json:"youtube_bulk,omitempty"`
-	EnhancedFilter   bool                             `json:"enhanced_filter"`
-	AutoQuality      *capability.AutoQuality          `json:"auto_quality,omitempty"`
-	SMTPQuality      *capability.SMTPQuality          `json:"smtp_quality,omitempty"`
-	ChatGPTStreaming *capability.EnhancedProbeSummary `json:"chatgpt_streaming,omitempty"`
-	DurationMS       int64                            `json:"duration_ms,omitempty"`
-	NextRunAt        *time.Time                       `json:"next_run_at,omitempty"`
-	LastRunAt        *time.Time                       `json:"last_run_at,omitempty"`
-	LastAutoProbeAt  *time.Time                       `json:"last_auto_probe_at,omitempty"`
-	Qualified        map[string]int                   `json:"qualified,omitempty"`
-	Error            string                           `json:"error,omitempty"`
+	BulkQuality      *capability.BulkQuality                  `json:"youtube_bulk,omitempty"`
+	EnhancedFilter   bool                                     `json:"enhanced_filter"`
+	AutoQuality      *capability.AutoQuality                  `json:"auto_quality,omitempty"`
+	SMTPQuality      *capability.SMTPQuality                  `json:"smtp_quality,omitempty"`
+	ChatGPTStreaming *capability.EnhancedProbeSummary         `json:"chatgpt_streaming,omitempty"`
+	DurationMS       int64                                    `json:"duration_ms,omitempty"`
+	NextRunAt        *time.Time                               `json:"next_run_at,omitempty"`
+	LastRunAt        *time.Time                               `json:"last_run_at,omitempty"`
+	LastAutoProbeAt  *time.Time                               `json:"last_auto_probe_at,omitempty"`
+	Qualified        map[string]int                           `json:"qualified,omitempty"`
+	Selections       map[string]*capability.SelectionDecision `json:"selections,omitempty"`
+	Error            string                                   `json:"error,omitempty"`
 	// Qualified counts this run's probe results even when publication was skipped.
 	ChatGPTDiscardedEmpty bool `json:"chatgpt_discarded_empty,omitempty"`
 }
@@ -242,8 +243,12 @@ func schedule(ctx context.Context, workDir, period string, enhancedFilter bool) 
 			fmt.Fprintln(os.Stderr, "refresh qualified pools:", err)
 		}
 		status.Qualified = make(map[string]int, len(results))
+		status.Selections = make(map[string]*capability.SelectionDecision, len(results))
 		for _, result := range results {
 			status.Qualified[result.Profile] = result.QualifiedCount
+			if result.Selection != nil {
+				status.Selections[result.Profile] = result.Selection
+			}
 			switch result.Profile {
 			case poolcontract.BulkCapability:
 				status.BulkQuality = result.BulkQuality

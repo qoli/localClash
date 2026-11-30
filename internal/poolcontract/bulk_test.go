@@ -2,53 +2,69 @@ package poolcontract
 
 import (
 	"fmt"
-	"reflect"
+	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
-
-	"localclash/internal/capability"
 )
 
-func TestBulkFillsFloorAndRetainsMeasuredMembers(t *testing.T) {
-	for _, tc := range []struct{ nodes, measured, want int }{{40, 0, 30}, {40, 5, 30}, {60, 35, 35}, {12, 2, 12}, {1, 0, 1}, {0, 0, 0}} {
+func TestBulkBootstrapPreservesEverySelectableExit(t *testing.T) {
+	for _, count := range []int{0, 1, 12, 40, 60} {
 		var input Input
 		var names []string
-		result := capability.Result{BulkQuality: &capability.BulkQuality{}, BulkTiers: map[string]string{}}
-		for i := 0; i < tc.nodes; i++ {
+		for i := range count {
 			name := fmt.Sprintf("exit %02d", i)
 			names = append(names, name)
 			input.Proxies = append(input.Proxies, map[string]any{"name": name, "type": "http"})
-			if i < tc.measured {
-				result.Qualified = append(result.Qualified, name)
-				result.BulkTiers[name] = "4K-stable"
-			}
 		}
-		FillBulk(&result, append(names, names...))
-		if result.QualifiedCount != tc.want || result.BulkQuality.Reserves != tc.want-tc.measured {
-			t.Fatalf("%+v: %+v", tc, result)
+		result := BulkSeed(names)
+		if !slices.Equal(result.Qualified, names) || result.QualifiedCount != count || result.BulkQuality.Reserves != count || result.ObservedQualifiedCount != 0 {
+			t.Fatalf("bootstrap changed the universe or fabricated measurements: %+v", result)
 		}
 		pool, _ := Lookup(BulkCapability)
 		data, published, err := ResultProviderData(pool, input, result)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if tc.want == 0 {
-			if !reflect.DeepEqual(published, []string{RejectName}) {
-				t.Fatal("zero candidates must reject")
+		if count == 0 {
+			if !slices.Equal(published, []string{RejectName}) {
+				t.Fatal("no candidates must remain an explicit reject")
 			}
 			continue
 		}
-		if len(published) != tc.want {
-			t.Fatalf("membership %d", len(published))
+		if len(published) != count {
+			t.Fatalf("bootstrap membership = %d, want %d", len(published), count)
 		}
 		for i, name := range published {
-			tier := "reserve"
-			if i < tc.measured {
-				tier = "4K-stable"
-			}
-			if name != "YT/"+tier+" "+names[i] || input.Proxies[i]["name"] != names[i] || !strings.Contains(string(data), name) {
-				t.Fatal("wrong rank, name, or input mutation", name)
+			if name != "YT/reserve "+names[i] || input.Proxies[i]["name"] != names[i] || !strings.Contains(string(data), name) {
+				t.Fatal("wrong name or input mutation", name)
 			}
 		}
+	}
+}
+
+func TestPreparedBulkProviderRejectsThirtyFloorSnapshot(t *testing.T) {
+	pool, _ := Lookup(BulkCapability)
+	path := filepath.Join(t.TempDir(), "bulk.yaml")
+	legacy := []byte(`{"x-localclash-qualification-version":1,"proxies":[{"name":"YT/reserve old","type":"http"}]}`)
+	if err := WriteFile(path, legacy); err != nil {
+		t.Fatal(err)
+	}
+	if ready, err := PreparedProvider(pool, path); err != nil || ready {
+		t.Fatalf("old thirty-floor provider reused: ready=%t error=%v", ready, err)
+	}
+	input, err := NewInput([]map[string]any{{"name": "exit", "type": "http"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, _, err := ResultProviderData(pool, input, BulkSeed([]string{"exit"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteFile(path, data); err != nil {
+		t.Fatal(err)
+	}
+	if ready, err := PreparedProvider(pool, path); err != nil || !ready {
+		t.Fatalf("current bulk provider not reusable: ready=%t error=%v", ready, err)
 	}
 }
