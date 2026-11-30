@@ -10,7 +10,7 @@ import (
 )
 
 const (
-	autoQualificationVersion    = 4
+	autoQualificationVersion    = 5
 	chatGPTQualificationVersion = 3
 	StatsigCountryKey           = "x-localclash-statsig-country"
 )

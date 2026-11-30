@@ -22,7 +22,7 @@ import (
 
 const (
 	autoYouTubeProbeURL = "https://www.youtube.com/generate_204"
-	autoEnhancedMinimum = 8
+	autoPoolMinimum     = 8
 )
 
 var overseasDoH = []string{"https://1.1.1.1/dns-query", "https://8.8.8.8/dns-query"}
@@ -111,13 +111,14 @@ func qualifyAutoWithProbe(ctx context.Context, input poolcontract.Input, names [
 			if attempt.qualified() {
 				qualified = append(qualified, attempt)
 			}
-			if opts.EnhancedFilter && attempt.basicQualified() {
+			if attempt.basicQualified() {
 				basicQualified = append(basicQualified, attempt)
 			}
 		}
 		offset += len(batch)
 	}
-	if opts.EnhancedFilter && len(qualified) < autoEnhancedMinimum {
+	result.AutoQuality.BasicQualifiedCount = len(basicQualified)
+	if opts.EnhancedFilter && len(qualified) < autoPoolMinimum {
 		qualified = basicQualified
 		result.AutoQuality.UsedBasicFallback = true
 	}
@@ -129,8 +130,17 @@ func qualifyAutoWithProbe(ctx context.Context, input poolcontract.Input, names [
 	rankByDoH(qualified)
 	selected := qualified[:limit]
 	result.AutoQuality.Selected = summarizeDoH(selected)
-	for _, entry := range selected {
-		result.Qualified = append(result.Qualified, probeCandidates[entry.index].name)
+	if len(qualified) < autoPoolMinimum {
+		// Admission falls back to every selectable subscription exit, including
+		// failed probes, equivalent definitions, and video-degraded exits. The
+		// filtered-pool cap must not turn this last tier into a partial pool.
+		result.Qualified = slices.Clone(names)
+		result.RetainedCount = len(result.Qualified) - result.ObservedQualifiedCount
+		result.AutoQuality.UsedAllFallback = true
+	} else {
+		for _, entry := range selected {
+			result.Qualified = append(result.Qualified, probeCandidates[entry.index].name)
+		}
 	}
 	result.QualifiedCount = len(result.Qualified)
 	if err := ctx.Err(); err != nil {

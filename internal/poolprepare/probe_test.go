@@ -35,13 +35,13 @@ func TestEnhancedAutoQualificationSkipsActiveVideoDegradation(t *testing.T) {
 	names := []string{"slow", "recovered"}
 	degraded := map[string]bool{"slow": true}
 	for _, enhanced := range []bool{false, true} {
-		want := names
+		probed := names
 		if enhanced {
-			want = names[1:]
+			probed = names[1:]
 		}
 		prober := func(_ context.Context, _ []map[string]any, candidates []autoCandidate, _ int, _ Options) (autoBatchResult, error) {
-			if got := candidateNames(candidates); !slices.Equal(got, want) {
-				t.Fatalf("enhanced=%t: probed %v, want %v", enhanced, got, want)
+			if got := candidateNames(candidates); !slices.Equal(got, probed) {
+				t.Fatalf("enhanced=%t: probed %v, want %v", enhanced, got, probed)
 			}
 			var measured autoBatchResult
 			for i := range candidates {
@@ -51,7 +51,8 @@ func TestEnhancedAutoQualificationSkipsActiveVideoDegradation(t *testing.T) {
 			return measured, nil
 		}
 		result, err := qualifyAutoWithProbe(t.Context(), input, names, Options{EnhancedFilter: enhanced, VideoDegraded: degraded}, prober)
-		if err != nil || !slices.Equal(result.Qualified, want) || result.UnprobedCount != 0 || result.UnavailableCount != 0 {
+		if err != nil || !slices.Equal(result.Qualified, names) || result.UnprobedCount != 0 || result.UnavailableCount != 0 ||
+			result.ObservedQualifiedCount != len(probed) || result.RetainedCount != len(names)-len(probed) {
 			t.Fatalf("enhanced=%t: result=%+v, error=%v", enhanced, result, err)
 		}
 		skipped := result.AutoQuality.VideoDegradedSkipped
@@ -61,7 +62,7 @@ func TestEnhancedAutoQualificationSkipsActiveVideoDegradation(t *testing.T) {
 	}
 }
 
-func TestEnhancedAutoQualificationUsesBasicResultsForShortRounds(t *testing.T) {
+func TestAutoQualificationFallsBackFromEnhancedToBasicToAll(t *testing.T) {
 	var names []string
 	var proxies []map[string]any
 	position := make(map[string]int)
@@ -75,7 +76,7 @@ func TestEnhancedAutoQualificationUsesBasicResultsForShortRounds(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	opts := Options{EnhancedFilter: true, RuntimeDir: t.TempDir()}
+	opts := Options{RuntimeDir: t.TempDir()}
 	if err := os.MkdirAll(filepath.Join(opts.RuntimeDir, poolcontract.Directory), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -83,20 +84,27 @@ func TestEnhancedAutoQualificationUsesBasicResultsForShortRounds(t *testing.T) {
 	slices.Reverse(fastestFirst)
 	for _, test := range []struct {
 		name           string
+		enhanced       bool
 		basicPassed    int
 		enhancedPassed int
 		want           []string
 		fallback       bool
+		allFallback    bool
 	}{
-		{"seven enhanced qualifiers use the complete basic result before the cap", len(names), 7, fastestFirst, true},
-		{"the next round with eight uses enhanced qualifiers", len(names), 8, fastestFirst[len(names)-8:], false},
-		{"only current basic qualifiers are eligible even below eight", 4, 0, fastestFirst[len(names)-4:], true},
-		{"zero basic qualifiers yield an empty result", 0, 0, nil, true},
+		{"seven enhanced qualifiers use basic results with the normal cap", true, len(names), 7, fastestFirst[:poolcontract.AutoLimit], true, false},
+		{"eight enhanced qualifiers keep enhanced results", true, len(names), 8, fastestFirst[len(names)-8:], false, false},
+		{"eight basic qualifiers stop the fallback", true, 8, 7, fastestFirst[len(names)-8:], true, false},
+		{"seven basic qualifiers restore every exit without the normal cap", true, 7, 0, names, true, true},
+		{"zero basic qualifiers restore every exit", true, 0, 0, names, true, true},
+		{"basic mode with seven qualifiers restores every exit", false, 7, 0, names, false, true},
+		{"basic mode with zero qualifiers restores every exit", false, 0, 0, names, false, true},
+		{"basic mode with eight qualifiers keeps only basic results", false, 8, 0, fastestFirst[len(names)-8:], false, false},
 	} {
 		t.Run(test.name, func(t *testing.T) {
+			opts.EnhancedFilter = test.enhanced
 			prober := func(_ context.Context, _ []map[string]any, candidates []autoCandidate, _ int, opts Options) (autoBatchResult, error) {
-				if !opts.EnhancedFilter {
-					t.Fatal("round skipped enhanced filtering")
+				if opts.EnhancedFilter != test.enhanced {
+					t.Fatal("round changed the requested filtering mode")
 				}
 				var measured autoBatchResult
 				for i, candidate := range candidates {
@@ -108,9 +116,11 @@ func TestEnhancedAutoQualificationUsesBasicResultsForShortRounds(t *testing.T) {
 					}
 					switch {
 					case index < test.basicPassed:
-						attempt.enhanced = &enhancedObservation{Checks: []networkObservation{{
-							Probe: "ubuntu_updates", Passed: index < test.enhancedPassed,
-						}}}
+						if opts.EnhancedFilter {
+							attempt.enhanced = &enhancedObservation{Checks: []networkObservation{{
+								Probe: "ubuntu_updates", Passed: index < test.enhancedPassed,
+							}}}
+						}
 					case index%2 == 0:
 						attempt.youtube.HTTPStatus = http.StatusForbidden
 					default:
@@ -124,20 +134,76 @@ func TestEnhancedAutoQualificationUsesBasicResultsForShortRounds(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			want := test.want[:min(len(test.want), poolcontract.AutoLimit)]
+			want := test.want
 			if !slices.Equal(result.Qualified, want) || result.QualifiedCount != len(want) {
 				t.Fatalf("qualified = %v (%d), want %v", result.Qualified, result.QualifiedCount, want)
 			}
+			observed, retained := test.basicPassed, 0
+			if test.enhanced && !test.fallback {
+				observed = test.enhancedPassed
+			}
+			if test.allFallback {
+				retained = len(names) - observed
+			}
 			if result.Probed != len(names) || result.UnprobedCount != 0 ||
-				result.ObservedQualifiedCount != len(test.want) || result.UnavailableCount != len(names)-len(test.want) {
+				result.ObservedQualifiedCount != observed || result.UnavailableCount != len(names)-observed || result.RetainedCount != retained {
 				t.Fatalf("unexpected probe counts: %+v", result)
 			}
 			quality := result.AutoQuality
-			if quality.UsedBasicFallback != test.fallback || quality.Enhanced.Probed != test.basicPassed ||
-				quality.Enhanced.Passed != test.enhancedPassed || quality.HistoryWarning != "" {
+			if quality.UsedBasicFallback != test.fallback || quality.UsedAllFallback != test.allFallback ||
+				quality.BasicQualifiedCount != test.basicPassed || quality.HistoryWarning != "" ||
+				(test.enhanced && (quality.Enhanced.Probed != test.basicPassed || quality.Enhanced.Passed != test.enhancedPassed)) ||
+				(!test.enhanced && quality.Enhanced != nil) {
 				t.Fatalf("unexpected qualification evidence: %+v, enhanced=%+v", quality, quality.Enhanced)
 			}
 		})
+	}
+}
+
+func TestAutoAllFallbackPublishesEverySelectableExit(t *testing.T) {
+	input, err := poolcontract.NewInput([]map[string]any{
+		{"name": "relay", "type": "ss", "server": "relay.example"},
+		{"name": "first", "type": "ss", "server": "shared.example"},
+		{"name": "alias", "type": "ss", "server": "shared.example"},
+		{"name": "chained", "type": "ss", "server": "exit.example", "dialer-proxy": "relay"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	names, err := proxyprobe.SelectableNames(input.Proxies)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"first", "alias", "chained"}
+	prober := func(_ context.Context, _ []map[string]any, candidates []autoCandidate, _ int, _ Options) (autoBatchResult, error) {
+		if got := candidateNames(candidates); !slices.Equal(got, []string{"chained"}) {
+			t.Fatalf("probed %v, want only the distinct exit without active video degradation", got)
+		}
+		return autoBatchResult{completed: []measurement{{}}}, nil
+	}
+	result, err := qualifyAutoWithProbe(t.Context(), input, names, Options{
+		EnhancedFilter: true, VideoDegraded: map[string]bool{"first": true},
+	}, prober)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(result.Qualified, want) || result.QualifiedCount != 3 || result.Probed != 1 ||
+		result.ObservedQualifiedCount != 0 || result.RetainedCount != 3 || result.UnavailableCount != 1 ||
+		result.DeduplicatedCount != 1 || !result.AutoQuality.UsedAllFallback {
+		t.Fatalf("all-exit fallback lost members or misreported probe results: %+v", result)
+	}
+	pool, _ := poolcontract.Lookup(poolcontract.AutoCapability)
+	data, published, err := poolcontract.ResultProviderData(pool, input, result)
+	if err != nil || !slices.Equal(published, want) {
+		t.Fatalf("published names = %v, error = %v, want %v", published, err, want)
+	}
+	path := filepath.Join(t.TempDir(), "auto.yaml")
+	if err := poolcontract.WriteFile(path, data); err != nil {
+		t.Fatal(err)
+	}
+	proxies, err := poolcontract.ReadProviderProxies(path)
+	if err != nil || len(proxies) != 3 || proxies[2]["dialer-proxy"] != "relay" {
+		t.Fatalf("published definitions lost an exit or its dialer reference: %v, %v", proxies, err)
 	}
 }
 

@@ -42,16 +42,18 @@ type Result struct {
 }
 
 type AutoQuality struct {
-	FirstQualified DoHLatencySummary     `json:"first_qualified"`
-	Selected       DoHLatencySummary     `json:"selected"`
-	YouTube        YouTubeProbeSummary   `json:"youtube"`
-	Enhanced       *EnhancedProbeSummary `json:"enhanced,omitempty"`
-	FillDurationMS int64                 `json:"fill_duration_ms,omitempty"`
-	DrainedCount   int                   `json:"drained_count"`
-	HistoryMatches int                   `json:"history_matches,omitempty"`
-	HistoryWarning string                `json:"history_warning,omitempty"`
-	// UsedBasicFallback reports which qualification criteria selected this round's automatic pool.
+	FirstQualified      DoHLatencySummary     `json:"first_qualified"`
+	Selected            DoHLatencySummary     `json:"selected"`
+	YouTube             YouTubeProbeSummary   `json:"youtube"`
+	Enhanced            *EnhancedProbeSummary `json:"enhanced,omitempty"`
+	FillDurationMS      int64                 `json:"fill_duration_ms,omitempty"`
+	DrainedCount        int                   `json:"drained_count"`
+	HistoryMatches      int                   `json:"history_matches,omitempty"`
+	HistoryWarning      string                `json:"history_warning,omitempty"`
+	BasicQualifiedCount int                   `json:"basic_qualified_count"`
+	// These flags record each fallback tier taken by this round's automatic pool.
 	UsedBasicFallback bool `json:"used_basic_fallback,omitempty"`
+	UsedAllFallback   bool `json:"used_all_fallback,omitempty"`
 	// Nil means the running core does not provide live YouTube degradation data.
 	VideoDegradedSkipped *int `json:"youtube_degraded_skipped,omitempty"`
 }

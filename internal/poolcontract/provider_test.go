@@ -8,10 +8,10 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-func TestPreparedAutoProviderRejectsPreSMTPSplitSnapshot(t *testing.T) {
+func TestPreparedAutoProviderRejectsSnapshotsWithoutAllExitFallback(t *testing.T) {
 	pool, _ := Lookup(AutoCapability)
 	path := filepath.Join(t.TempDir(), pool.Provider+".yaml")
-	legacy := []byte(`{"x-localclash-qualification-version":3,"proxies":[{"name":"old","type":"ss"}]}`)
+	legacy := []byte(`{"x-localclash-qualification-version":4,"proxies":[{"name":"localClash 无合格出口","type":"reject"}]}`)
 	if err := WriteFile(path, legacy); err != nil {
 		t.Fatal(err)
 	}
