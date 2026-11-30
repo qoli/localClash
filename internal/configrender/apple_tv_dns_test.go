@@ -10,7 +10,7 @@ import (
 	"localclash/internal/runtimeprofile"
 )
 
-func TestRenderBuiltinRouterAppleCDNDNSPolicy(t *testing.T) {
+func TestRenderBuiltinRouterProxiedDNSPolicies(t *testing.T) {
 	for _, core := range []string{runtimeprofile.CoreMeta, runtimeprofile.CoreSmart} {
 		t.Run(core, func(t *testing.T) {
 			paths := writeRenderFixture(t)
@@ -30,7 +30,7 @@ enabled_packs: []
 `)
 			result, err := Render(Options{
 				SourcePath:         paths.subscription,
-				OutputPath:         filepath.Join(paths.dir, "apple-cdn.yaml"),
+				OutputPath:         filepath.Join(paths.dir, "proxied-dns.yaml"),
 				PacksSelectionPath: paths.selection,
 				RulesCacheDir:      paths.cacheDir,
 				RuntimeProfilePath: profilePath,
@@ -42,13 +42,13 @@ enabled_packs: []
 			dns := config["dns"].(map[string]any)
 			policy := dns["nameserver-policy"].(map[string]any)
 			want := []any{"https://8.8.8.8/dns-query#DNSProxy&ecs=0.0.0.0/0&ecs-override=true"}
-			for _, key := range []string{"geosite:apple-tvplus", "hls-svod-aoc-ap1.itunes.g.aaplimg.com", "updates.cdn-apple.com"} {
+			for _, key := range []string{"geosite:geolocation-!cn", "geosite:apple-tvplus", "hls-svod-aoc-ap1.itunes.g.aaplimg.com", "updates.cdn-apple.com"} {
 				if !reflect.DeepEqual(policy[key], want) {
 					t.Errorf("rendered DNS policy[%q] = %#v, want %#v", key, policy[key], want)
 				}
 			}
 			if dns["direct-nameserver-follow-policy"] != true || dns["ipv6"] != true {
-				t.Fatalf("Apple CDN direct DNS must follow policy with IPv6 enabled: %#v", dns)
+				t.Fatalf("router direct DNS must follow policy with IPv6 enabled: %#v", dns)
 			}
 			if !reflect.DeepEqual(dns["direct-nameserver"], []any{"https://223.5.5.5/dns-query"}) {
 				t.Fatalf("unmatched direct domains changed DNS: %#v", dns["direct-nameserver"])
@@ -62,19 +62,22 @@ enabled_packs: []
 				t.Fatalf("DNS policy proxy references = %#v, want DNSProxy without ECS parameters", got)
 			}
 			if !proxyGroupNamesFromConfig(config)["DNSProxy"] {
-				t.Fatal("Apple CDN DNS references an unrendered proxy group")
+				t.Fatal("router DNS references an unrendered proxy group")
 			}
 			rules := testStringSlice(config["rules"])
 			if rules[len(rules)-1] != "MATCH,DIRECT" || proxyGroupNamesFromConfig(config)["DIRECT"] {
-				t.Fatal("Apple CDN DNS policy must retain builtin DIRECT and the direct catch-all")
+				t.Fatal("router DNS policies must retain builtin DIRECT and the direct catch-all")
 			}
 			data, err := os.ReadFile(result.OutputPath)
 			if err != nil {
 				t.Fatal(err)
 			}
 			text := string(data)
-			if strings.Index(text, "geosite:apple-tvplus:") >= strings.Index(text, "geosite:gfw:") {
-				t.Fatal("serialized Apple TV DNS policy must precede the broader GFW policy")
+			appleTV := strings.Index(text, "geosite:apple-tvplus:")
+			nonChina := strings.Index(text, "geosite:geolocation-!cn:")
+			gfw := strings.Index(text, "geosite:gfw:")
+			if appleTV >= nonChina || nonChina >= gfw {
+				t.Fatal("serialized DNS policy order must be Apple TV, non-China, then GFW")
 			}
 		})
 	}
