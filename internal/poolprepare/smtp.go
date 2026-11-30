@@ -21,8 +21,13 @@ const smtpProbeTimeout = 10 * time.Second
 
 // Qualify SMTP independently of HTTP reachability and automatic-pool ranking.
 func qualifySMTP(ctx context.Context, input poolcontract.Input, names []string, opts Options) (capability.Result, error) {
+	return qualifySMTPWithProbe(ctx, input, names, opts, smtpBatch)
+}
+
+func qualifySMTPWithProbe(ctx context.Context, input poolcontract.Input, names []string, opts Options,
+	probe func(context.Context, poolcontract.Input, []string, Options) ([]string, error)) (capability.Result, error) {
 	start := time.Now()
-	result := capability.Result{Profile: poolcontract.SMTPCapability, Candidates: len(names)}
+	result := capability.Result{Profile: poolcontract.SMTPCapability, Candidates: len(names), SMTPQuality: &capability.SMTPQuality{}}
 	candidates, _, _, err := autoCandidates(input.Proxies, names, nil, nil)
 	if err != nil {
 		return result, err
@@ -33,16 +38,23 @@ func qualifySMTP(ctx context.Context, input poolcontract.Input, names []string, 
 		for i, candidate := range batch {
 			selected[i] = candidate.name
 		}
-		qualified, err := smtpBatch(ctx, input, selected, opts)
+		qualified, err := probe(ctx, input, selected, opts)
 		if err != nil {
 			return result, err
 		}
 		result.Probed += len(batch)
 		result.Qualified = append(result.Qualified, qualified...)
 	}
+	result.ObservedQualifiedCount = len(result.Qualified)
+	result.UnavailableCount = result.Probed - result.ObservedQualifiedCount
+	result.SMTPQuality.Probed = result.Probed
+	result.SMTPQuality.Passed = result.ObservedQualifiedCount
+	if result.ObservedQualifiedCount < minimumQualifiedExits {
+		result.Qualified = slices.Clone(names)
+		result.RetainedCount = len(result.Qualified) - result.ObservedQualifiedCount
+		result.SMTPQuality.UsedAllFallback = true
+	}
 	result.QualifiedCount = len(result.Qualified)
-	result.ObservedQualifiedCount = result.QualifiedCount
-	result.UnavailableCount = result.Probed - result.QualifiedCount
 	result.DurationMS = time.Since(start).Milliseconds()
 	return result, ctx.Err()
 }

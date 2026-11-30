@@ -4,16 +4,131 @@ import (
 	"bufio"
 	"context"
 	"crypto/tls"
+	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"localclash/internal/poolcontract"
+	"localclash/internal/proxyprobe"
 )
+
+func TestSMTPQualificationFallsBackToAllBelowEight(t *testing.T) {
+	var proxies []map[string]any
+	var names []string
+	position := make(map[string]int)
+	for i := range proxyprobe.BatchSize + 3 {
+		name := fmt.Sprintf("smtp-%03d", i)
+		names = append(names, name)
+		position[name] = i
+		proxies = append(proxies, map[string]any{"name": name, "type": "ss", "server": name + ".example"})
+	}
+	input, err := poolcontract.NewInput(proxies)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, enhanced := range []bool{false, true} {
+		for _, passed := range []int{0, 7, 8, len(names)} {
+			t.Run(fmt.Sprintf("enhanced=%t/passed=%d", enhanced, passed), func(t *testing.T) {
+				probe := func(_ context.Context, _ poolcontract.Input, selected []string, _ Options) ([]string, error) {
+					var qualified []string
+					for _, name := range selected {
+						if position[name] < passed {
+							qualified = append(qualified, name)
+						}
+					}
+					return qualified, nil
+				}
+				result, err := qualifySMTPWithProbe(t.Context(), input, names, Options{EnhancedFilter: enhanced}, probe)
+				if err != nil {
+					t.Fatal(err)
+				}
+				want, retained := names[:passed], 0
+				if passed < 8 {
+					want, retained = names, len(names)-passed
+				}
+				if !slices.Equal(result.Qualified, want) || result.QualifiedCount != len(want) {
+					t.Fatalf("published %d exits, want %d", result.QualifiedCount, len(want))
+				}
+				if result.Probed != len(names) || result.ObservedQualifiedCount != passed ||
+					result.UnavailableCount != len(names)-passed || result.RetainedCount != retained {
+					t.Fatalf("incorrect observed/admitted counts: %+v", result)
+				}
+				quality := result.SMTPQuality
+				if quality == nil || quality.Probed != len(names) || quality.Passed != passed || quality.UsedAllFallback != (passed < 8) {
+					t.Fatalf("incorrect SMTP qualification evidence: %+v", quality)
+				}
+			})
+		}
+	}
+}
+
+func TestSMTPAllFallbackRestoresAliasesAndExcludesDialerHelpers(t *testing.T) {
+	input, err := poolcontract.NewInput([]map[string]any{
+		{"name": "relay", "type": "ss", "server": "relay.example"},
+		{"name": "exit", "type": "ss", "server": "exit.example", "dialer-proxy": "relay"},
+		{"name": "alias", "type": "ss", "server": "exit.example", "dialer-proxy": "relay"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	names, err := proxyprobe.SelectableNames(input.Proxies)
+	if err != nil {
+		t.Fatal(err)
+	}
+	probe := func(_ context.Context, _ poolcontract.Input, selected []string, _ Options) ([]string, error) {
+		if !slices.Equal(selected, []string{"exit"}) {
+			t.Fatalf("probed %v, want one distinct non-helper exit", selected)
+		}
+		return nil, nil
+	}
+	result, err := qualifySMTPWithProbe(t.Context(), input, names, Options{}, probe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"exit", "alias"}
+	if !slices.Equal(result.Qualified, want) || result.Probed != 1 || result.DeduplicatedCount != 1 ||
+		result.ObservedQualifiedCount != 0 || result.RetainedCount != 2 || result.UnavailableCount != 1 {
+		t.Fatalf("fallback lost an exit or hid failed probes: %+v", result)
+	}
+	pool, _ := poolcontract.Lookup(poolcontract.SMTPCapability)
+	data, published, err := poolcontract.ResultProviderData(pool, input, result)
+	if err != nil || !slices.Equal(published, want) {
+		t.Fatalf("published %v, error %v, want %v", published, err, want)
+	}
+	path := filepath.Join(t.TempDir(), "smtp.yaml")
+	if err := poolcontract.WriteFile(path, data); err != nil {
+		t.Fatal(err)
+	}
+	definitions, err := poolcontract.ReadProviderProxies(path)
+	if err != nil || len(definitions) != 2 || definitions[1]["dialer-proxy"] != "relay" {
+		t.Fatalf("published definitions lost the dialer reference: %v, %v", definitions, err)
+	}
+}
+
+func TestSMTPQualificationDoesNotHideProbeFailureOrCancellation(t *testing.T) {
+	input, err := poolcontract.NewInput([]map[string]any{{"name": "exit", "type": "ss", "server": "exit.example"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, failure := range []error{errors.New("isolated core failed"), context.Canceled} {
+		probe := func(context.Context, poolcontract.Input, []string, Options) ([]string, error) {
+			return nil, failure
+		}
+		result, err := qualifySMTPWithProbe(t.Context(), input, []string{"exit"}, Options{}, probe)
+		if !errors.Is(err, failure) || len(result.Qualified) != 0 {
+			t.Fatalf("probe failure became admitted exits: %+v, %v", result, err)
+		}
+	}
+}
 
 func TestSMTPRequiresGreetingSTARTTLSAndVerifiedCertificate(t *testing.T) {
 	certificateServer := httptest.NewTLSServer(http.NotFoundHandler())

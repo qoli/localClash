@@ -35,6 +35,32 @@ func TestPreparedAutoProviderRejectsSnapshotsWithoutAllExitFallback(t *testing.T
 	}
 }
 
+func TestPreparedSMTPProviderRejectsSnapshotsWithoutAllExitFallback(t *testing.T) {
+	pool, _ := Lookup(SMTPCapability)
+	path := filepath.Join(t.TempDir(), pool.Provider+".yaml")
+	legacy := []byte(`{"x-localclash-qualification-version":1,"proxies":[{"name":"localClash 无合格出口","type":"reject"}]}`)
+	if err := WriteFile(path, legacy); err != nil {
+		t.Fatal(err)
+	}
+	if ready, err := PreparedProvider(pool, path); err != nil || ready {
+		t.Fatalf("old SMTP provider ready = %v, error %v", ready, err)
+	}
+	input, err := NewInput([]map[string]any{{"name": "exit", "type": "ss"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, _, err := ProviderData(pool, input, []string{"exit"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteFile(path, data); err != nil {
+		t.Fatal(err)
+	}
+	if ready, err := PreparedProvider(pool, path); err != nil || !ready {
+		t.Fatalf("new SMTP provider ready = %v, error %v", ready, err)
+	}
+}
+
 func TestProviderDataKeepsSourceOrderAndRejectsEmptyPool(t *testing.T) {
 	pool, _ := Lookup(AutoCapability)
 	input, err := NewInput([]map[string]any{

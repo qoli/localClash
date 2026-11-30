@@ -169,6 +169,7 @@ type scheduleStatus struct {
 	BulkQuality      *capability.BulkQuality          `json:"youtube_bulk,omitempty"`
 	EnhancedFilter   bool                             `json:"enhanced_filter"`
 	AutoQuality      *capability.AutoQuality          `json:"auto_quality,omitempty"`
+	SMTPQuality      *capability.SMTPQuality          `json:"smtp_quality,omitempty"`
 	ChatGPTStreaming *capability.EnhancedProbeSummary `json:"chatgpt_streaming,omitempty"`
 	DurationMS       int64                            `json:"duration_ms,omitempty"`
 	NextRunAt        *time.Time                       `json:"next_run_at,omitempty"`
@@ -231,6 +232,7 @@ func schedule(ctx context.Context, workDir, period string, enhancedFilter bool) 
 		status.DurationMS = finished.Sub(started).Milliseconds()
 		status.BulkQuality = nil
 		status.AutoQuality = nil
+		status.SMTPQuality = nil
 		status.ChatGPTStreaming = nil
 		status.ChatGPTDiscardedEmpty = false
 		status.LastRunAt = &finished
@@ -253,6 +255,8 @@ func schedule(ctx context.Context, workDir, period string, enhancedFilter bool) 
 			case poolcontract.ChatGPTCapability:
 				status.ChatGPTStreaming = result.ChatGPTStreaming
 				status.ChatGPTDiscardedEmpty = result.DiscardedEmpty
+			case poolcontract.SMTPCapability:
+				status.SMTPQuality = result.SMTPQuality
 			}
 		}
 		due, _ = nextRun(due, period)

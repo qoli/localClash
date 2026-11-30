@@ -35,10 +35,17 @@ type Result struct {
 	UnavailableCount       int               `json:"unavailable_count"`
 	DurationMS             int64             `json:"duration_ms"`
 	AutoQuality            *AutoQuality      `json:"auto_quality,omitempty"`
+	SMTPQuality            *SMTPQuality      `json:"smtp_quality,omitempty"`
 	// ChatGPTStreaming counts distinct tested exits. Its per-check counters count attempts.
 	ChatGPTStreaming *EnhancedProbeSummary `json:"chatgpt_streaming,omitempty"`
 	// DiscardedEmpty marks an empty enhanced ChatGPT result skipped at publication.
 	DiscardedEmpty bool `json:"discarded_empty,omitempty"`
+}
+
+type SMTPQuality struct {
+	Probed          int  `json:"probed"`
+	Passed          int  `json:"passed"`
+	UsedAllFallback bool `json:"used_all_fallback,omitempty"`
 }
 
 type AutoQuality struct {

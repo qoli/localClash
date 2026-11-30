@@ -16,6 +16,9 @@ import (
 
 const DefaultConcurrency = 16
 
+// Automatic and SMTP pools admit all selectable exits below this floor.
+const minimumQualifiedExits = 8
+
 type Options struct {
 	CorePath       string
 	RuntimeDir     string

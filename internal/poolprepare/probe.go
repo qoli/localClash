@@ -20,10 +20,7 @@ import (
 	"localclash/internal/proxyprobe"
 )
 
-const (
-	autoYouTubeProbeURL = "https://www.youtube.com/generate_204"
-	autoPoolMinimum     = 8
-)
+const autoYouTubeProbeURL = "https://www.youtube.com/generate_204"
 
 var overseasDoH = []string{"https://1.1.1.1/dns-query", "https://8.8.8.8/dns-query"}
 
@@ -118,7 +115,7 @@ func qualifyAutoWithProbe(ctx context.Context, input poolcontract.Input, names [
 		offset += len(batch)
 	}
 	result.AutoQuality.BasicQualifiedCount = len(basicQualified)
-	if opts.EnhancedFilter && len(qualified) < autoPoolMinimum {
+	if opts.EnhancedFilter && len(qualified) < minimumQualifiedExits {
 		qualified = basicQualified
 		result.AutoQuality.UsedBasicFallback = true
 	}
@@ -130,7 +127,7 @@ func qualifyAutoWithProbe(ctx context.Context, input poolcontract.Input, names [
 	rankByDoH(qualified)
 	selected := qualified[:limit]
 	result.AutoQuality.Selected = summarizeDoH(selected)
-	if len(qualified) < autoPoolMinimum {
+	if len(qualified) < minimumQualifiedExits {
 		// Admission falls back to every selectable subscription exit, including
 		// failed probes, equivalent definitions, and video-degraded exits. The
 		// filtered-pool cap must not turn this last tier into a partial pool.

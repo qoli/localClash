@@ -11,6 +11,7 @@ import (
 
 const (
 	autoQualificationVersion    = 5
+	smtpQualificationVersion    = 2
 	chatGPTQualificationVersion = 3
 	StatsigCountryKey           = "x-localclash-statsig-country"
 )
@@ -23,7 +24,9 @@ type providerDocument struct {
 func PreparedProvider(pool Pool, path string) (bool, error) {
 	var version int
 	switch pool.Capability {
-	case SMTPCapability, BulkCapability:
+	case SMTPCapability:
+		version = smtpQualificationVersion
+	case BulkCapability:
 		version = 1
 	case AutoCapability:
 		version = autoQualificationVersion
@@ -88,7 +91,9 @@ func ProviderData(pool Pool, input Input, qualified []string, statsigCountries m
 	}
 	document := providerDocument{Proxies: proxies}
 	switch pool.Capability {
-	case SMTPCapability, BulkCapability:
+	case SMTPCapability:
+		document.QualificationVersion = smtpQualificationVersion
+	case BulkCapability:
 		document.QualificationVersion = 1
 	case AutoCapability:
 		document.QualificationVersion = autoQualificationVersion

@@ -1537,21 +1537,31 @@ func captureStdoutAllowError(t *testing.T, fn func() error) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	defer func() {
+		os.Stdout = original
+		_ = writer.Close()
+		_ = reader.Close()
+	}()
+	type capturedOutput struct {
+		data []byte
+		err  error
+	}
+	read := make(chan capturedOutput, 1)
+	go func() {
+		data, readErr := io.ReadAll(reader)
+		read <- capturedOutput{data: data, err: readErr}
+	}()
 	os.Stdout = writer
 	err = fn()
 	if closeErr := writer.Close(); closeErr != nil && err == nil {
 		err = closeErr
 	}
 	os.Stdout = original
-	t.Cleanup(func() {
-		os.Stdout = original
-		_ = reader.Close()
-	})
-	data, readErr := io.ReadAll(reader)
-	if readErr != nil {
-		return "", readErr
+	output := <-read
+	if output.err != nil {
+		return "", output.err
 	}
-	return string(data), err
+	return string(output.data), err
 }
 
 func writeMainTestFile(t *testing.T, path string, content string) {
