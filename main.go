@@ -68,7 +68,7 @@ Advanced/internal commands:
   localclash reset [flags]
 
 Flags for core download:
-  --version string   Meta core GitHub release tag, or "latest" (default "latest")
+  --version string   selected core release tag, or "latest" (Smart includes Alpha; all applies tag to Meta)
   --flavor string    core flavor: meta, smart, or explicit all (default selected runtime profile)
   --target string    download target: host or router (default "host")
   --os string        target OS (default current OS for host, linux for router)
@@ -278,7 +278,7 @@ func runCoreDownload(args []string, state appinit.RuntimeState) error {
 	fs.SetOutput(os.Stderr)
 
 	opts := coredownload.Options{}
-	fs.StringVar(&opts.Version, "version", "latest", "Meta core GitHub release tag, or latest")
+	fs.StringVar(&opts.Version, "version", "latest", "selected core release tag, or latest (Smart includes Alpha; all applies tag to Meta)")
 	fs.StringVar(&opts.Flavor, "flavor", "", "core flavor: meta or smart (default: selected runtime profile); all explicitly downloads both router cores")
 	fs.StringVar(&opts.Target, "target", coredownload.TargetHost, "download target: host or router")
 	fs.StringVar(&opts.TargetOS, "os", "", "target OS")
@@ -315,6 +315,9 @@ func runCoreDownload(args []string, state appinit.RuntimeState) error {
 	if opts.DryRun {
 		for _, result := range results {
 			fmt.Printf("target: %s\nflavor: %s\nrelease: %s\nasset: %s\nurl: %s\noutput: %s\n", result.Target, result.Flavor, result.Version, result.AssetName, result.DownloadURL, result.OutputPath)
+			if source := result.Provenance; source != nil {
+				fmt.Printf("repository: %s\ncore-version: %s\nupstream: %s\npatch-manifest-sha256: %s\nbinary-sha256: %s\n", source.Repository, source.CoreVersion, source.UpstreamCommit, source.PatchManifestSHA, source.BinarySHA)
+			}
 		}
 		return nil
 	}

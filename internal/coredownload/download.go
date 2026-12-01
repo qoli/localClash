@@ -41,16 +41,21 @@ type Result struct {
 	OutputPath  string
 	Flavor      string
 	Target      string
+	Provenance  *SmartProvenance `json:"provenance,omitempty"`
 }
 
 type release struct {
-	TagName string  `json:"tag_name"`
-	Assets  []asset `json:"assets"`
+	TagName    string  `json:"tag_name"`
+	Draft      bool    `json:"draft"`
+	Prerelease bool    `json:"prerelease"`
+	Assets     []asset `json:"assets"`
 }
 
 type asset struct {
 	Name               string `json:"name"`
 	BrowserDownloadURL string `json:"browser_download_url"`
+	Size               int64  `json:"size"`
+	Digest             string `json:"digest"`
 }
 
 type assetSelection struct {
@@ -94,6 +99,9 @@ func Download(ctx context.Context, opts Options) ([]Result, error) {
 }
 
 func downloadFlavor(ctx context.Context, opts Options, flavor string) (Result, error) {
+	if flavor == FlavorSmart {
+		return downloadSmart(ctx, opts)
+	}
 	if flavor == FlavorMeta && shouldUseOpenClashMeta(opts) {
 		result, err := downloadOpenClashCore(ctx, opts, FlavorMeta)
 		if err == nil {
@@ -101,20 +109,12 @@ func downloadFlavor(ctx context.Context, opts Options, flavor string) (Result, e
 		}
 		fmt.Fprintf(os.Stderr, "download: openclash meta core failed, falling back to github release: %v\n", err)
 	}
-	repo, version, targetArch := opts.Repo, opts.Version, opts.TargetArch
-	if flavor == FlavorSmart {
-		// The fork publishes a rolling prerelease, which /releases/latest excludes.
-		repo, version = "qoli/mihomo-Alpha", "Prerelease-Alpha"
-		if targetArch == "mips" || targetArch == "mipsle" {
-			targetArch += "-softfloat"
-		}
-	}
-	rel, err := fetchRelease(ctx, repo, version)
+	rel, err := fetchRelease(ctx, opts.Repo, opts.Version)
 	if err != nil {
 		return Result{}, err
 	}
 
-	selected, err := selectAssetForTarget(rel.Assets, opts.TargetOS, targetArch)
+	selected, err := selectAssetForTarget(rel.Assets, opts.TargetOS, opts.TargetArch)
 	if err != nil {
 		return Result{}, fmt.Errorf("%w for %s/%s in %s", err, opts.TargetOS, opts.TargetArch, rel.TagName)
 	}

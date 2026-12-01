@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/gob"
 	"encoding/json"
 	"errors"
@@ -1121,13 +1122,28 @@ func TestCoreDownloadDefaultsToSelectedSmartFlavor(t *testing.T) {
 	dir := t.TempDir()
 	profile := filepath.Join(dir, runtimeprofile.DefaultPath)
 	writeMainTestFile(t, profile, `{"version":2,"mode":"router","core":"smart"}`)
+	catalog, err := os.ReadFile("internal/coredownload/testdata/smart-catalog.json")
+	if err != nil {
+		t.Fatal(err)
+	}
 	requests := 0
-	metadata := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	var metadata *httptest.Server
+	metadata = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		requests++
-		if r.URL.Path != "/repos/qoli/mihomo-Alpha/releases/tags/Prerelease-Alpha" {
+		if r.URL.Path == "/catalog.json" {
+			w.Write(catalog)
+			return
+		}
+		if r.URL.Path != "/repos/qoli/mihomo-smart-maintenance/releases" {
 			t.Errorf("unexpected release request %s", r.URL.Path)
 		}
-		_, _ = io.WriteString(w, `{"tag_name":"Prerelease-Alpha","assets":[{"name":"mihomo-linux-arm64-alpha-smart-test.gz","browser_download_url":"https://example.com/smart.gz"}]}`)
+		json.NewEncoder(w).Encode([]any{map[string]any{
+			"tag_name": "smart-test", "prerelease": true,
+			"assets": []any{
+				map[string]any{"name": "catalog.json", "browser_download_url": metadata.URL + "/catalog.json", "size": len(catalog), "digest": fmt.Sprintf("sha256:%x", sha256.Sum256(catalog))},
+				map[string]any{"name": "mihomo-linux-arm64-smart-ud7c67333617e-p179750a4e000.gz", "browser_download_url": "https://example.com/smart.gz", "size": 100, "digest": "sha256:" + strings.Repeat("a", 64)},
+			},
+		}})
 	}))
 	defer metadata.Close()
 	t.Setenv("LOCALCLASH_GITHUB_MIRROR", "")
@@ -1135,7 +1151,7 @@ func TestCoreDownloadDefaultsToSelectedSmartFlavor(t *testing.T) {
 	output := captureStdout(t, func() error {
 		return runCoreDownload([]string{"--target", "router", "--arch", "arm64", "--dry-run"}, appinit.RuntimeState{Paths: appinit.RuntimePaths{RuntimeProfilePath: profile}})
 	})
-	if requests != 1 || !strings.Contains(output, "flavor: smart\n") || strings.Contains(output, "flavor: meta") {
+	if requests != 2 || !strings.Contains(output, "flavor: smart\n") || strings.Contains(output, "flavor: meta") || !strings.Contains(output, "repository: qoli/mihomo-smart-maintenance\n") {
 		t.Fatalf("core download requests=%d output=%s", requests, output)
 	}
 }

@@ -1,0 +1,20 @@
+{
+  "schema_version": 1,
+  "status": "complete-artifact-set",
+  "missing_targets": [],
+  "identity": {
+    "upstream_commit": "d7c67333617e162f698a1339bb0b7fc9aa7547d6",
+    "manifest_sha256": "179750a4e0000c978f360fefa7be6d3cc5066de9f566c1524fff6e219e920803",
+    "source_tree": "53cf031a40af72d66daac95955791b832dee26a5"
+  },
+  "recipe": {"sha256": "9a4fa5bc9311efe1e001c47f6759064f07312152d742ca77bdba4202000cdf1b"},
+  "build_source_tree": "7d8cb32ac5e7656fdc56b0b949d6011164466ed1",
+  "cores": {
+    "linux-arm64": {
+      "archive": {"file": "mihomo-linux-arm64-smart-ud7c67333617e-p179750a4e000.gz", "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "bytes": 100},
+      "binary": {"file": "mihomo", "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "bytes": 200},
+      "version": "smart-ud7c67333617e-p179750a4e000",
+      "target": {"id": "linux-arm64", "goos": "linux", "output": "arm64"}
+    }
+  }
+}
