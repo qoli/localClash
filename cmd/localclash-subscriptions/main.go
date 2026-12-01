@@ -126,7 +126,8 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 			}
 			refreshed, err := subscriptions.Refresh(ctx, subscriptions.RefreshOptions{
 				ConfigPath: paths.ConfigPath, MergedPath: paths.MergedPath, RuntimeDir: paths.RuntimeDir,
-				Force: true,
+				MihomoConfigPath: filepath.Join(runtime, "mihomo", "config.yaml"),
+				Force:            true,
 				OnStage: func(event subscriptions.StageEvent) {
 					_ = progress.Encode(subscriptions.StageEvent{
 						Stage: event.Stage, Event: event.Event, DurationMS: event.DurationMS,

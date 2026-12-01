@@ -23,6 +23,8 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"localclash/internal/mihomoapi"
+
 	"gopkg.in/yaml.v3"
 )
 
@@ -71,13 +73,15 @@ type ConfigureOptions struct {
 }
 
 type RefreshOptions struct {
-	ConfigPath string
-	IDs        []string
-	RuntimeDir string
-	MergedPath string
-	Force      bool
-	UserAgent  string
-	OnStage    func(StageEvent) `json:"-"`
+	ConfigPath       string
+	IDs              []string
+	RuntimeDir       string
+	MergedPath       string
+	MihomoConfigPath string
+	Force            bool
+	UserAgent        string
+	OnStage          func(StageEvent) `json:"-"`
+	proxyURL         *url.URL
 }
 
 type StageEvent struct {
@@ -393,6 +397,16 @@ func Refresh(ctx context.Context, opts RefreshOptions) (RefreshResult, error) {
 	}
 	finish(nil, nil)
 
+	for _, source := range config.Sources {
+		if selected[source.ID] && sourceType(source) == sourceTypeRemoteSubscription {
+			opts.proxyURL = discoverSubscriptionProxy(ctx, opts.MihomoConfigPath, stage)
+			break
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return RefreshResult{}, err
+	}
+
 	outcomes, docs, err := refreshSelectedSources(ctx, config.Sources, selected, opts, stage)
 	if err != nil {
 		return RefreshResult{}, err
@@ -586,7 +600,7 @@ func refreshSelectedSources(ctx context.Context, sources []Source, selected map[
 func refreshOneSource(ctx context.Context, source Source, opts RefreshOptions, stage func(string, map[string]any) func(error, map[string]any)) sourceRefreshOutcome {
 	identity := sourceStageFields(source)
 	finish := stage("refresh_source", identity)
-	doc, err := refreshSource(ctx, source, opts.UserAgent, stage)
+	doc, err := refreshSource(ctx, source, opts.UserAgent, opts.proxyURL, stage)
 	if err != nil {
 		if ctx.Err() != nil {
 			finish(err, nil)
@@ -737,6 +751,9 @@ func normalizeRefreshOptions(opts RefreshOptions) RefreshOptions {
 	}
 	if strings.TrimSpace(opts.MergedPath) == "" {
 		opts.MergedPath = "subscription.gob"
+	}
+	if strings.TrimSpace(opts.MihomoConfigPath) == "" {
+		opts.MihomoConfigPath = filepath.Join(filepath.Dir(opts.RuntimeDir), "mihomo", "config.yaml")
 	}
 	if strings.TrimSpace(opts.UserAgent) == "" {
 		opts.UserAgent = DefaultUserAgent
@@ -1015,10 +1032,10 @@ func selectedSourceIDs(sources []Source, ids []string) (map[string]bool, error) 
 	return selected, nil
 }
 
-func refreshSource(ctx context.Context, source Source, userAgent string, stage func(string, map[string]any) func(error, map[string]any)) (subscriptionDoc, error) {
+func refreshSource(ctx context.Context, source Source, userAgent string, proxyURL *url.URL, stage func(string, map[string]any) func(error, map[string]any)) (subscriptionDoc, error) {
 	switch sourceType(source) {
 	case sourceTypeRemoteSubscription:
-		return fetchSource(ctx, source, userAgent, stage)
+		return fetchSource(ctx, source, userAgent, proxyURL, stage)
 	case sourceTypeInlineProxyURIs:
 		fields := mergeStageFields(sourceStageFields(source), map[string]any{"uri_count": len(source.URIs)})
 		finish := stage("parse_inline_source", fields)
@@ -1041,8 +1058,19 @@ type subscriptionHTTPError struct {
 
 func (e *subscriptionHTTPError) Error() string { return e.message }
 
-func fetchSource(ctx context.Context, source Source, userAgent string, stage func(string, map[string]any) func(error, map[string]any)) (subscriptionDoc, error) {
+func fetchSource(ctx context.Context, source Source, userAgent string, proxyURL *url.URL, stage func(string, map[string]any) func(error, map[string]any)) (subscriptionDoc, error) {
 	client := subscriptionHTTPClient()
+	if proxyURL != nil {
+		fallback := client.Transport.(*http.Transport)
+		preferred := fallback.Clone()
+		preferred.Proxy = http.ProxyURL(proxyURL)
+		// Keep the original dial/TLS budgets. Only bound the wait for response
+		// headers so an unresponsive proxy can yield to the existing transport.
+		preferred.ResponseHeaderTimeout = mihomoapi.DefaultTimeout
+		client.Transport = &subscriptionProxyTransport{
+			preferred: preferred, fallback: fallback, source: source, stage: stage,
+		}
+	}
 	defer client.CloseIdleConnections()
 
 	identity := sourceStageFields(source)
@@ -1066,6 +1094,7 @@ func fetchSource(ctx context.Context, source Source, userAgent string, stage fun
 	}
 	defer resp.Body.Close()
 	responseFields := map[string]any{
+		"connection_route":  subscriptionConnectionRoute(client),
 		"status":            resp.Status,
 		"status_code":       resp.StatusCode,
 		"protocol":          resp.Proto,

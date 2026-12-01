@@ -250,12 +250,13 @@ func runProductSubscription(args []string, state appinit.RuntimeState) error {
 			return fmt.Errorf("refresh selected policy template: %w", err)
 		}
 		result, err := subscriptions.Refresh(ctx, subscriptions.RefreshOptions{
-			ConfigPath: state.Paths.SubscriptionConfig,
-			RuntimeDir: state.Paths.SubscriptionRuntime,
-			MergedPath: state.Paths.SubscriptionPath,
-			Force:      true,
-			UserAgent:  subscriptions.DefaultUserAgent,
-			OnStage:    productSubscriptionStageLogger(os.Stderr),
+			ConfigPath:       state.Paths.SubscriptionConfig,
+			RuntimeDir:       state.Paths.SubscriptionRuntime,
+			MergedPath:       state.Paths.SubscriptionPath,
+			MihomoConfigPath: state.Paths.GeneratedConfig,
+			Force:            true,
+			UserAgent:        subscriptions.DefaultUserAgent,
+			OnStage:          productSubscriptionStageLogger(os.Stderr),
 		})
 		if err != nil {
 			return err
@@ -804,11 +805,12 @@ func executeDesiredState(input desiredStateInput, state appinit.RuntimeState) ([
 	}
 	if input.Subscriptions != nil && input.Subscriptions.Refresh != nil && *input.Subscriptions.Refresh {
 		result, err := subscriptions.Refresh(ctx, subscriptions.RefreshOptions{
-			ConfigPath: state.Paths.SubscriptionConfig,
-			RuntimeDir: state.Paths.SubscriptionRuntime,
-			MergedPath: state.Paths.SubscriptionPath,
-			Force:      true,
-			UserAgent:  subscriptions.DefaultUserAgent,
+			ConfigPath:       state.Paths.SubscriptionConfig,
+			RuntimeDir:       state.Paths.SubscriptionRuntime,
+			MergedPath:       state.Paths.SubscriptionPath,
+			MihomoConfigPath: state.Paths.GeneratedConfig,
+			Force:            true,
+			UserAgent:        subscriptions.DefaultUserAgent,
 		})
 		if err != nil {
 			return changes, warnings, err
@@ -1438,12 +1440,13 @@ func applyTemplateTransaction(ctx context.Context, input configInput, state appi
 			return fmt.Errorf("apply policy template: %w", err)
 		}
 		refreshResult, err = subscriptions.Refresh(ctx, subscriptions.RefreshOptions{
-			ConfigPath: state.Paths.SubscriptionConfig,
-			RuntimeDir: state.Paths.SubscriptionRuntime,
-			MergedPath: state.Paths.SubscriptionPath,
-			Force:      true,
-			UserAgent:  subscriptions.DefaultUserAgent,
-			OnStage:    productSubscriptionStageLogger(os.Stderr),
+			ConfigPath:       state.Paths.SubscriptionConfig,
+			RuntimeDir:       state.Paths.SubscriptionRuntime,
+			MergedPath:       state.Paths.SubscriptionPath,
+			MihomoConfigPath: state.Paths.GeneratedConfig,
+			Force:            true,
+			UserAgent:        subscriptions.DefaultUserAgent,
+			OnStage:          productSubscriptionStageLogger(os.Stderr),
 		})
 		if err != nil {
 			return fmt.Errorf("refresh subscriptions for policy template: %w", err)

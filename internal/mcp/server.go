@@ -2368,13 +2368,14 @@ func (s *Server) callSubscriptionsRefresh(ctx context.Context, args json.RawMess
 	})
 	finishTaskStage(finish, nil, map[string]any{"node_count": len(beforeNodes)})
 	result, err := subscriptions.Refresh(ctx, subscriptions.RefreshOptions{
-		ConfigPath: in.Config,
-		IDs:        in.IDs,
-		RuntimeDir: in.RuntimeDir,
-		MergedPath: in.Merged,
-		Force:      in.Force,
-		UserAgent:  in.UserAgent,
-		OnStage:    subscriptionsTaskLogger(ctx),
+		ConfigPath:       in.Config,
+		IDs:              in.IDs,
+		RuntimeDir:       in.RuntimeDir,
+		MergedPath:       in.Merged,
+		MihomoConfigPath: in.Output,
+		Force:            in.Force,
+		UserAgent:        in.UserAgent,
+		OnStage:          subscriptionsTaskLogger(ctx),
 	})
 	if err != nil {
 		return toolResult{}, err
