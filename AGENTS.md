@@ -8,9 +8,58 @@ Treat `.runtime/`, `generated/`, `bin/`, `subscription*.gob`, and `localclash-su
 
 `/Volumes/Data/Github/localclash-luci` is the sibling OpenWrt integration project. Keep ownership explicit: this repository owns subscriptions, Mihomo config rendering/testing, Mihomo runtime lifecycle, release manifests, and versioned runtime facts. The LuCI repository owns UI, package, ACL, OpenWrt takeover desired state, fw4/nft/policy-routing/DNS-hijack implementation, ownership markers, boot/hotplug reconciliation, and cross-module runtime/takeover transactions. Core must not execute `fw4`, `nft`, `uci`, or `ip rule`. Start future LuCI maintenance tasks from this core project so agents first verify the current Core facts contract and release compatibility before changing the LuCI layer.
 
-## Mihomo Core Source Checkouts
+## Mihomo Core Maintenance
 
-The local source checkout for the Mihomo Meta core is `/Volumes/Data/Github/mihomo-Meta`. The local source checkout for the Mihomo Alpha Smart core is `/Volumes/Data/Github/mihomo-Alpha`. Use these sibling repositories for source inspection, upstream behavior checks, and core-specific debugging only; localClash still owns runtime selection, config rendering, lifecycle commands, and managed binary paths such as `bin/*/lc-mihomo-meta` and `bin/*/lc-mihomo-smart`.
+The default target for localClash Mihomo maintenance is
+`/Volumes/Data/Github/mihomo-smart-maintenance`
+(`qoli/mihomo-smart-maintenance`).
+
+Unless the user explicitly specifies another target, perform Mihomo source
+updates, bug fixes, patch adaptation, contract testing and core distribution
+maintenance in that repository. Read its `AGENTS.md` and
+`Docs/MAINTENANCE.md` before starting.
+
+Use these paths only for source inspection, historical comparison and
+upstream provenance research:
+
+- `/Volumes/Data/Github/mihomo-Meta`
+- `/Volumes/Data/Github/mihomo-Alpha`
+
+Follow these maintenance principles:
+
+- The direct upstream is `vernesong/mihomo`, branch `Alpha`.
+  MetaCubeX is transitive upstream. Verify repository URLs rather than
+  trusting a remote named `upstream`.
+- `Upstream.lock.json` owns the exact source pin. The patch series,
+  registry, manifest and contracts own patch order, intent, integrity
+  and required behavior. Keep their current values in those sources.
+- For an authorized upstream update, resolve the latest direct Alpha HEAD
+  to a full SHA. Compare source commits and common ancestors, including
+  inherited MetaCubeX changes. A recent private patch or maintenance
+  commit does not establish upstream freshness.
+- Use the repository's maintenance tools and SOP for comparison, strict
+  replay, affected-contract tests, shared-dependency review and essential
+  builds before adopting a new pin.
+- Preserve failures and establish responsibility through differential
+  evidence. Proven upstream, environment or product-layer failures are
+  tracked independently and do not by themselves require freezing the
+  source pin. Investigate unexplained failures and demonstrated regressions.
+- Preserve authorized behavior through routine compatibility adaptation.
+  Prefer upstream-equivalent implementations and retire redundant patches
+  while retaining independent contract tests. Present concrete choices
+  before adopting changes that alter required user-visible behavior.
+- Record source adoption, distribution validation, product acceptance and
+  publication separately. Build or release success does not establish
+  router acceptance. Use localClash's test Skill for affected integration
+  acceptance and record the exact versions actually tested.
+- Consume published Smart releases through localClash's existing catalog,
+  checksum and provenance download flow. Perform publication, installation
+  and live runtime changes within the user's authorized scope.
+
+localClash owns subscriptions, node pools, config rendering/testing,
+core selection, managed binary paths and runtime lifecycle. LuCI owns
+OpenWrt takeover. Keep these responsibilities in their owning projects;
+runtime selection and switching continue through localClash's product flow.
 
 ## Build, Test, and Development Commands
 
