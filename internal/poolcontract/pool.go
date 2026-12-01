@@ -15,7 +15,7 @@ const (
 	SMTPCapability       = "smtp.gmail.starttls.v1"
 	AutoCapability       = "network.doh.qualified.v1"
 	ChatGPTCapability    = "openai.chatgpt.oauth_statsig.v1"
-	AutoLimit            = 50
+	QualifiedLimit       = 50
 	AutoHTTPSProbeURL    = "https://cp.cloudflare.com/generate_204"
 	AutoHTTPSProbeStatus = 204
 	RevisionKey          = "x-localclash-pool-revision"
@@ -32,9 +32,9 @@ type Pool struct {
 
 var registeredPools = []Pool{
 	{Capability: AutoCapability, Provider: "localclash-qualified-auto", QualificationVersion: 5},
-	{Capability: ChatGPTCapability, Provider: "localclash-qualified-chatgpt", QualificationVersion: 3},
-	{Capability: SMTPCapability, Provider: "localclash-qualified-smtp", QualificationVersion: 2},
-	{Capability: BulkCapability, Provider: "localclash-qualified-youtube-bulk", QualificationVersion: 2},
+	{Capability: ChatGPTCapability, Provider: "localclash-qualified-chatgpt", QualificationVersion: 4},
+	{Capability: SMTPCapability, Provider: "localclash-qualified-smtp", QualificationVersion: 3},
+	{Capability: BulkCapability, Provider: "localclash-qualified-youtube-bulk", QualificationVersion: 3},
 }
 
 func All() []Pool { return slices.Clone(registeredPools) }

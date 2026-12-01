@@ -145,9 +145,15 @@ func TestYouTubeSelectionUsesQualificationFloorInsteadOfThirtyReserves(t *testin
 			want := names[:measured]
 			if measured < 8 {
 				want = names
+			} else {
+				want = want[:min(len(want), poolcontract.QualifiedLimit)]
+			}
+			reserves := 0
+			if measured < 8 {
+				reserves = len(names) - measured
 			}
 			if err != nil || !slices.Equal(result.Qualified, want) || result.QualifiedCount != len(want) ||
-				result.BulkQuality.Measured != measured || result.BulkQuality.Reserves != len(want)-measured ||
+				result.BulkQuality.Measured != measured || result.BulkQuality.Reserves != reserves ||
 				result.BulkQuality.UsedAllFallback != (measured < 8) {
 				t.Fatalf("unexpected selected members or evidence: %+v, %v", result, err)
 			}

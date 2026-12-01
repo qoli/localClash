@@ -16,19 +16,22 @@ var definitions = map[string]PoolDefinition{
 	poolcontract.AutoCapability: {
 		Prefilter: autoPrefilter{probe: probeAutoBatch},
 		Policy: SelectionPolicy{Stages: []string{StageEnhanced, StageBasic}, Minimum: minimumQualifiedExits,
-			QualifiedLimit: poolcontract.AutoLimit, OnInsufficient: UseAll},
+			QualifiedLimit: poolcontract.QualifiedLimit, OnInsufficient: UseAll},
 	},
 	poolcontract.SMTPCapability: {
 		Prefilter: smtpPrefilter{probe: smtpBatch},
-		Policy:    SelectionPolicy{Stages: []string{StageSMTP}, Minimum: minimumQualifiedExits, OnInsufficient: UseAll},
+		Policy: SelectionPolicy{Stages: []string{StageSMTP}, Minimum: minimumQualifiedExits,
+			QualifiedLimit: poolcontract.QualifiedLimit, OnInsufficient: UseAll},
 	},
 	poolcontract.BulkCapability: {
 		Prefilter: bulkPrefilter{},
-		Policy:    SelectionPolicy{Stages: []string{StageYouTube}, Minimum: minimumQualifiedExits, OnInsufficient: UseAll},
+		Policy: SelectionPolicy{Stages: []string{StageYouTube}, Minimum: minimumQualifiedExits,
+			QualifiedLimit: poolcontract.QualifiedLimit, OnInsufficient: UseAll},
 	},
 	poolcontract.ChatGPTCapability: {
 		Prefilter: chatGPTPrefilter{},
-		Policy:    SelectionPolicy{Stages: []string{StageChatGPT}, Minimum: 1, OnInsufficient: PublishEmpty},
+		Policy: SelectionPolicy{Stages: []string{StageChatGPT}, Minimum: 1,
+			QualifiedLimit: poolcontract.QualifiedLimit, OnInsufficient: PublishEmpty},
 	},
 }
 

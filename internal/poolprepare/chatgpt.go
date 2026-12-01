@@ -23,6 +23,7 @@ func (chatGPTPrefilter) Probe(ctx context.Context, request ProbeRequest) (ProbeR
 	pool, _ := poolcontract.Lookup(poolcontract.ChatGPTCapability)
 	result, err := chatgptavailable.RebuildSelected(ctx, request.Input.Proxies, request.Names, prober, chatgptavailable.Options{
 		SnapshotPath: filepath.Join(opts.ProbeDir, pool.Provider+".json"), VerifyStreaming: opts.EnhancedFilter,
+		QualifiedLimit: request.Policy.QualifiedLimit,
 	})
 	if err != nil {
 		return ProbeReport{}, err

@@ -18,6 +18,114 @@ type fakeProber struct {
 	err          error
 }
 
+type proberFunc func(context.Context, []Candidate, int) ([]Observation, error)
+
+func (probe proberFunc) Probe(ctx context.Context, candidates []Candidate, limit int) ([]Observation, error) {
+	return probe(ctx, candidates, limit)
+}
+
+func TestRebuildLimitedProbeSeparatesUnprobedNodesFromFailuresAndHistory(t *testing.T) {
+	var proxies []map[string]any
+	available := make(map[string]Observation)
+	for i := range 60 {
+		name := fmt.Sprintf("exit-%02d", i)
+		proxies = append(proxies, map[string]any{"name": name, "type": "ss", "server": name + ".example"})
+		available[name] = Observation{Available: true}
+	}
+	path := filepath.Join(t.TempDir(), "snapshot.json")
+	if _, err := Rebuild(t.Context(), proxies, fakeProber{observations: available}, Options{SnapshotPath: path}); err != nil {
+		t.Fatal(err)
+	}
+	probe := proberFunc(func(_ context.Context, candidates []Candidate, limit int) ([]Observation, error) {
+		if limit != 50 {
+			t.Errorf("probe target=%d, want 50", limit)
+		}
+		var observed []Observation
+		for i, candidate := range candidates[:55] {
+			observed = append(observed, Observation{Fingerprint: candidate.Fingerprint, Available: i >= 5})
+		}
+		return observed, nil
+	})
+	result, err := Rebuild(t.Context(), proxies, probe, Options{SnapshotPath: path, QualifiedLimit: 50})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Probed != 55 || result.UnprobedCount != 5 || result.UnavailableCount != 5 || result.QualifiedCount != 50 || result.RetainedCount != 0 {
+		t.Fatalf("wrong limited-probe evidence: %+v", result)
+	}
+	if result.Qualified[0] != "exit-05" || result.Qualified[49] != "exit-54" {
+		t.Fatalf("unprobed history was admitted: %v", result.Qualified)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var snapshot Snapshot
+	if err := json.Unmarshal(data, &snapshot); err != nil {
+		t.Fatal(err)
+	}
+	if len(snapshot.Nodes) != 55 || strings.Contains(string(data), "exit-59") {
+		t.Fatal("snapshot claimed a current observation for an unprobed candidate")
+	}
+}
+
+func TestRebuildRejectsPartialProbeBeforeDistinctQuotaIsFilled(t *testing.T) {
+	var proxies []map[string]any
+	for i := range 60 {
+		name := fmt.Sprintf("exit-%02d", i)
+		proxies = append(proxies, map[string]any{"name": name, "type": "ss", "server": name + ".example"})
+	}
+	// Aliases of one passing fingerprint must not satisfy the distinct-probe quota.
+	for i := range 50 {
+		proxies = append(proxies, map[string]any{"name": fmt.Sprintf("alias-%02d", i), "type": "ss", "server": "exit-00.example"})
+	}
+	for _, limit := range []int{0, 50} {
+		t.Run(fmt.Sprint(limit), func(t *testing.T) {
+			probe := proberFunc(func(_ context.Context, candidates []Candidate, _ int) ([]Observation, error) {
+				var observed []Observation
+				for _, candidate := range candidates[:49] {
+					observed = append(observed, Observation{Fingerprint: candidate.Fingerprint, Available: true})
+				}
+				return observed, nil
+			})
+			path := filepath.Join(t.TempDir(), "snapshot.json")
+			_, err := Rebuild(t.Context(), proxies, probe, Options{SnapshotPath: path, QualifiedLimit: limit})
+			if err == nil || !strings.Contains(err.Error(), "before filling") {
+				t.Fatalf("incomplete probe accepted before quota: %v", err)
+			}
+			if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("invalid partial probe published a snapshot: %v", err)
+			}
+		})
+	}
+}
+
+func TestLimitedRebuildKeepsAliasesBehindDistinctQualifiedExits(t *testing.T) {
+	var proxies []map[string]any
+	available := make(map[string]Observation)
+	for i := range 60 {
+		name := fmt.Sprintf("exit-%02d", i)
+		proxies = append(proxies, map[string]any{"name": name, "type": "ss", "server": name + ".example"})
+		available[name] = Observation{Available: true}
+		if i == 0 {
+			for alias := range 50 {
+				proxies = append(proxies, map[string]any{"name": fmt.Sprintf("alias-%02d", alias), "type": "ss", "server": "exit-00.example"})
+			}
+		}
+	}
+	result, err := Rebuild(t.Context(), proxies, fakeProber{observations: available}, Options{
+		SnapshotPath: filepath.Join(t.TempDir(), "snapshot.json"), QualifiedLimit: 50,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, name := range result.Qualified[:50] {
+		if want := fmt.Sprintf("exit-%02d", i); name != want {
+			t.Fatalf("alias crowded out a distinct qualified exit at %d: %s, want %s", i, name, want)
+		}
+	}
+}
+
 func TestSelectableProxyNamesKeepsAllProtocolsAndExcludesOnlyDialerHelpers(t *testing.T) {
 	proxies := []map[string]any{
 		{"name": "entry", "type": "ss", "server": "same.example", "port": 443},
@@ -33,7 +141,7 @@ func TestSelectableProxyNamesKeepsAllProtocolsAndExcludesOnlyDialerHelpers(t *te
 	}
 }
 
-func (p fakeProber) Probe(_ context.Context, candidates []Candidate) ([]Observation, error) {
+func (p fakeProber) Probe(_ context.Context, candidates []Candidate, _ int) ([]Observation, error) {
 	if p.err != nil {
 		return nil, p.err
 	}

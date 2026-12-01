@@ -102,7 +102,7 @@ func TestAutoQualificationFallsBackFromEnhancedToBasicToAll(t *testing.T) {
 		fallback       bool
 		allFallback    bool
 	}{
-		{"seven enhanced qualifiers use basic results with the normal cap", true, len(names), 7, fastestFirst[:poolcontract.AutoLimit], true, false},
+		{"seven enhanced qualifiers use basic results with the normal cap", true, len(names), 7, fastestFirst[:poolcontract.QualifiedLimit], true, false},
 		{"eight enhanced qualifiers keep enhanced results", true, len(names), 8, fastestFirst[len(names)-8:], false, false},
 		{"eight basic qualifiers stop the fallback", true, 8, 7, fastestFirst[len(names)-8:], true, false},
 		{"seven basic qualifiers restore every exit without the normal cap", true, 7, 0, names, true, true},

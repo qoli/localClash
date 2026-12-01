@@ -53,7 +53,9 @@ type Observation struct {
 }
 
 type Prober interface {
-	Probe(context.Context, []Candidate) ([]Observation, error)
+	// A positive limit permits a partial result once that many distinct
+	// candidates are available. Zero requests observations for every candidate.
+	Probe(context.Context, []Candidate, int) ([]Observation, error)
 }
 
 type NodeState struct {
@@ -98,6 +100,7 @@ type Options struct {
 	SnapshotPath         string
 	PreviousSnapshotPath string
 	VerifyStreaming      bool
+	QualifiedLimit       int
 	Now                  func() time.Time
 }
 
@@ -129,15 +132,16 @@ func Rebuild(ctx context.Context, proxies []map[string]any, prober Prober, opts 
 	if err != nil {
 		return Result{}, err
 	}
-	observations, err := prober.Probe(ctx, candidates)
+	observations, err := prober.Probe(ctx, candidates, opts.QualifiedLimit)
 	if err != nil {
 		return Result{}, fmt.Errorf("probe ChatGPT capability: %w", err)
 	}
-	if len(observations) != len(candidates) {
+	if len(observations) > len(candidates) {
 		return Result{}, fmt.Errorf("probe ChatGPT capability returned %d observations for %d candidates", len(observations), len(candidates))
 	}
 
 	observed := make(map[string]Observation, len(observations))
+	available := 0
 	for _, observation := range observations {
 		if _, ok := byFingerprint[observation.Fingerprint]; !ok {
 			return Result{}, fmt.Errorf("probe ChatGPT capability returned unknown fingerprint %q", observation.Fingerprint)
@@ -146,6 +150,15 @@ func Rebuild(ctx context.Context, proxies []map[string]any, prober Prober, opts 
 			return Result{}, fmt.Errorf("probe ChatGPT capability returned duplicate fingerprint %q", observation.Fingerprint)
 		}
 		observed[observation.Fingerprint] = observation
+		if observation.Available {
+			available++
+		}
+	}
+	if len(observations) < len(candidates) && (opts.QualifiedLimit <= 0 || available < opts.QualifiedLimit) {
+		return Result{}, fmt.Errorf("probe ChatGPT capability returned %d observations for %d candidates before filling the qualified pool", len(observations), len(candidates))
+	}
+	if err := ctx.Err(); err != nil {
+		return Result{}, err
 	}
 
 	now := opts.Now().UTC()
@@ -160,10 +173,12 @@ func Rebuild(ctx context.Context, proxies []map[string]any, prober Prober, opts 
 	observedQualifiedSet := map[string]bool{}
 	retainedSet := map[string]bool{}
 	streaming := newStreamingSummary(opts.VerifyStreaming)
+	unprobedNames := 0
 	for _, candidate := range candidates {
 		observation, ok := observed[candidate.Fingerprint]
 		if !ok {
-			return Result{}, fmt.Errorf("probe ChatGPT capability omitted fingerprint %q", candidate.Fingerprint)
+			unprobedNames += len(byFingerprint[candidate.Fingerprint])
+			continue
 		}
 		if observation.Streaming != nil && streaming != nil {
 			observation.Streaming.record(streaming)
@@ -224,6 +239,16 @@ func Rebuild(ctx context.Context, proxies []map[string]any, prober Prober, opts 
 	}
 
 	qualified := make([]string, 0, len(qualifiedSet))
+	if opts.QualifiedLimit > 0 {
+		// Keep distinct tested exits ahead of aliases when the pool runner caps
+		// membership, so aliases cannot crowd out the exits that filled its quota.
+		for _, candidate := range candidates {
+			if qualifiedSet[candidate.Name] {
+				qualified = append(qualified, candidate.Name)
+				delete(qualifiedSet, candidate.Name)
+			}
+		}
+	}
 	for _, proxy := range proxies {
 		name := strings.TrimSpace(stringValue(proxy["name"]))
 		if qualifiedSet[name] {
@@ -239,13 +264,15 @@ func Rebuild(ctx context.Context, proxies []map[string]any, prober Prober, opts 
 		Profile:                ProfileID,
 		SnapshotPath:           opts.SnapshotPath,
 		Candidates:             len(proxies),
-		Probed:                 len(candidates),
+		Probed:                 len(observations),
+		UnprobedCount:          len(candidates) - len(observations),
+		DeduplicatedCount:      len(proxies) - len(candidates),
 		Qualified:              qualified,
 		StatsigCountries:       statsigCountries,
 		QualifiedCount:         len(qualified),
 		ObservedQualifiedCount: len(observedQualifiedSet),
 		RetainedCount:          len(retainedSet),
-		UnavailableCount:       len(proxies) - len(qualified),
+		UnavailableCount:       len(proxies) - len(qualified) - unprobedNames,
 		DurationMS:             time.Since(started).Milliseconds(),
 		ChatGPTStreaming:       streaming,
 	}, nil

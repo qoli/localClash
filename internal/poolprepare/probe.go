@@ -212,36 +212,15 @@ func probeAutoBatch(ctx context.Context, proxies []map[string]any, candidates []
 }
 
 func runAutoProbes(ctx context.Context, count, concurrency, needed int, probe func(context.Context, int) measurement) autoBatchResult {
-	completed := make(chan measurement)
-	var measured autoBatchResult
-	next, inFlight, qualified := 0, 0, 0
-	dispatch := func() {
-		index := next
-		next++
-		inFlight++
-		go func() {
-			result := probe(ctx, index)
-			result.index = index
-			completed <- result
-		}()
-	}
-	for next < min(concurrency, count) && ctx.Err() == nil {
-		dispatch()
-	}
-	for inFlight > 0 {
-		attempt := <-completed
-		inFlight--
-		measured.completed = append(measured.completed, attempt)
-		if attempt.qualified() {
-			qualified++
-			if qualified == needed {
-				measured.filledAt = time.Now()
-				measured.drainedCount = inFlight
-			}
-		}
-		if qualified < needed && next < count && ctx.Err() == nil {
-			dispatch()
-		}
+	attempts := make([]measurement, count)
+	batch := proxyprobe.RunUntilQualified(ctx, count, concurrency, needed, func(ctx context.Context, index int) bool {
+		attempts[index] = probe(ctx, index)
+		attempts[index].index = index
+		return attempts[index].qualified()
+	})
+	measured := autoBatchResult{filledAt: batch.FilledAt, drainedCount: batch.DrainedCount}
+	for _, index := range batch.Completed {
+		measured.completed = append(measured.completed, attempts[index])
 	}
 	return measured
 }

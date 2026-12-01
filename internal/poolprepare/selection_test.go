@@ -125,3 +125,26 @@ func TestEveryRegisteredPoolHasPrefilter(t *testing.T) {
 		}
 	}
 }
+
+func TestEveryRegisteredPoolCapsQualifiedMembershipAtFifty(t *testing.T) {
+	names := make([]string, 75)
+	for i := range names {
+		names[i] = fmt.Sprintf("exit-%03d", i)
+	}
+	for _, pool := range poolcontract.All() {
+		t.Run(pool.Capability, func(t *testing.T) {
+			definition, err := definitionFor(pool.Capability, Options{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			stage := definition.Policy.Stages[len(definition.Policy.Stages)-1]
+			definition.Prefilter = prefilterFunc(func(context.Context, ProbeRequest) (ProbeReport, error) {
+				return ProbeReport{Stages: []ProbeStage{{ID: stage, Qualified: names}}}, nil
+			})
+			result, err := runPrefilter(t.Context(), ProbeRequest{Names: names}, definition)
+			if err != nil || !slices.Equal(result.Qualified, names[:50]) || result.Selection.QualifiedCount != 75 {
+				t.Fatalf("qualified membership was not capped or measured qualifiers were lost: %+v, %v", result, err)
+			}
+		})
+	}
+}

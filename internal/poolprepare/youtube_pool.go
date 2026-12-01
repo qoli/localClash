@@ -99,6 +99,12 @@ func (bulkPrefilter) Probe(ctx context.Context, request ProbeRequest) (ProbeRepo
 		return ProbeReport{}, err
 	}
 	result.DeduplicatedCount = len(names) - len(candidates)
+	qualified := 0
+	for _, candidate := range candidates {
+		if history[candidate.name].Mbps >= bulkHDMbps {
+			qualified++
+		}
+	}
 	batch := bulkCandidates(candidates, history)
 	if len(batch) > 0 {
 		testNames := make([]string, len(batch))
@@ -121,6 +127,7 @@ func (bulkPrefilter) Probe(ctx context.Context, request ProbeRequest) (ProbeRepo
 			rate, stage := measureBulkVideo(ctx, client)
 			client.CloseIdleConnections()
 			current := history[name]
+			wasQualified := current.Mbps >= bulkHDMbps
 			current.Checked = time.Now().UTC()
 			switch stage {
 			case "resolve":
@@ -139,6 +146,15 @@ func (bulkPrefilter) Probe(ctx context.Context, request ProbeRequest) (ProbeRepo
 			}
 			history[name] = current
 			result.Probed++
+			if wasQualified {
+				qualified--
+			}
+			if current.Mbps >= bulkHDMbps {
+				qualified++
+			}
+			if request.Policy.QualifiedLimit > 0 && qualified >= max(request.Policy.QualifiedLimit, request.Policy.Minimum) {
+				break
+			}
 		}
 		if err := ctx.Err(); err != nil {
 			return ProbeReport{}, err

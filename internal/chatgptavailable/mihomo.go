@@ -12,7 +12,6 @@ import (
 	"os"
 	"slices"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/andybalholm/brotli"
@@ -147,7 +146,7 @@ func NewMihomoProber(options MihomoOptions) (*MihomoProber, error) {
 	return prober, nil
 }
 
-func (p *MihomoProber) Probe(ctx context.Context, candidates []Candidate) ([]Observation, error) {
+func (p *MihomoProber) Probe(ctx context.Context, candidates []Candidate, qualifiedLimit int) ([]Observation, error) {
 	if len(candidates) == 0 {
 		return nil, errors.New("ChatGPT capability probe candidates are required")
 	}
@@ -163,17 +162,30 @@ func (p *MihomoProber) Probe(ctx context.Context, candidates []Candidate) ([]Obs
 		}
 		p.recordTiming(ctx, started, probeTiming{Phase: "geoip_lookup", Outcome: outcome}, nil)
 	}
+	qualified := 0
 	for batch := range slices.Chunk(candidates, proxyprobe.BatchSize) {
-		result, err := p.probeBatch(ctx, batch, len(observations), countries)
+		remaining := 0
+		if qualifiedLimit > 0 {
+			remaining = qualifiedLimit - qualified
+			if remaining <= 0 {
+				break
+			}
+		}
+		result, err := p.probeBatch(ctx, batch, len(observations), remaining, countries)
 		if err != nil {
 			return nil, err
 		}
 		observations = append(observations, result...)
+		for _, observation := range result {
+			if observation.Available {
+				qualified++
+			}
+		}
 	}
 	return observations, nil
 }
 
-func (p *MihomoProber) probeBatch(ctx context.Context, candidates []Candidate, offset int, countries map[netip.Addr]string) ([]Observation, error) {
+func (p *MihomoProber) probeBatch(ctx context.Context, candidates []Candidate, offset, needed int, countries map[netip.Addr]string) ([]Observation, error) {
 	started := time.Now()
 	names := make([]string, len(candidates))
 	definitions := p.options.Definitions
@@ -203,61 +215,44 @@ func (p *MihomoProber) probeBatch(ctx context.Context, candidates []Candidate, o
 	defer session.Close()
 
 	observations := make([]Observation, len(candidates))
-	jobs := make(chan int)
-	var wg sync.WaitGroup
-	workers := p.options.Concurrency
-	if workers > len(candidates) {
-		workers = len(candidates)
-	}
-	for worker := 0; worker < workers; worker++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for index := range jobs {
-				started := time.Now()
-				candidate := candidates[index]
-				candidateCtx := ctx
-				if p.timings != nil {
-					candidateCtx = context.WithValue(ctx, timingCandidate, offset+index+1)
-				}
-				client, clientErr := session.HTTPClient(index, p.options.RequestTimeout, true)
-				if clientErr != nil {
-					observation := Observation{Fingerprint: candidate.Fingerprint}
-					if p.options.EnhancedFilter {
-						observation.StatsigStatus, observation.StatsigError = statsigTransportFailure, clientErr.Error()
-					} else {
-						observation.OAuthAdmissionStatus, observation.OAuthError = oauthTransportFailure, clientErr.Error()
-					}
-					observations[index] = observation
-				} else {
-					observations[index] = p.probeCandidate(candidateCtx, candidate, client)
-					client.CloseIdleConnections()
-				}
-				if p.timings != nil {
-					p.recordTiming(candidateCtx, started, candidateTiming(candidate, countries, observations[index]), nil)
-				}
-			}
-		}()
-	}
-	for index := range candidates {
-		select {
-		case jobs <- index:
-		case <-ctx.Done():
-			close(jobs)
-			wg.Wait()
-			return nil, ctx.Err()
+	batch := proxyprobe.RunUntilQualified(ctx, len(candidates), p.options.Concurrency, needed, func(ctx context.Context, index int) bool {
+		started := time.Now()
+		candidate := candidates[index]
+		candidateCtx := ctx
+		if p.timings != nil {
+			candidateCtx = context.WithValue(ctx, timingCandidate, offset+index+1)
 		}
-	}
-	close(jobs)
-	wg.Wait()
+		client, clientErr := session.HTTPClient(index, p.options.RequestTimeout, true)
+		if clientErr != nil {
+			observation := Observation{Fingerprint: candidate.Fingerprint}
+			if p.options.EnhancedFilter {
+				observation.StatsigStatus, observation.StatsigError = statsigTransportFailure, clientErr.Error()
+			} else {
+				observation.OAuthAdmissionStatus, observation.OAuthError = oauthTransportFailure, clientErr.Error()
+			}
+			observations[index] = observation
+		} else {
+			observations[index] = p.probeCandidate(candidateCtx, candidate, client)
+			client.CloseIdleConnections()
+		}
+		if p.timings != nil {
+			p.recordTiming(candidateCtx, started, candidateTiming(candidate, countries, observations[index]), nil)
+		}
+		return observations[index].Available
+	})
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	if err := session.Err(); err != nil {
 		return nil, err
 	}
-	p.recordTiming(ctx, started, probeTiming{Phase: "batch", Candidates: len(candidates)}, nil)
-	return observations, nil
+	slices.Sort(batch.Completed)
+	completed := make([]Observation, 0, len(batch.Completed))
+	for _, index := range batch.Completed {
+		completed = append(completed, observations[index])
+	}
+	p.recordTiming(ctx, started, probeTiming{Phase: "batch", Candidates: len(completed)}, nil)
+	return completed, nil
 }
 
 func SelectableProxyNames(proxies []map[string]any) ([]string, error) {

@@ -23,7 +23,7 @@ import (
 )
 
 func qualifySMTPWithProbe(ctx context.Context, input poolcontract.Input, names []string, opts Options,
-	probe func(context.Context, poolcontract.Input, []string, Options) ([]string, error)) (capability.Result, error) {
+	probe func(context.Context, poolcontract.Input, []string, int, Options) (smtpBatchResult, error)) (capability.Result, error) {
 	definition, err := definitionFor(poolcontract.SMTPCapability, opts)
 	if err != nil {
 		return capability.Result{}, err
@@ -49,14 +49,18 @@ func TestSMTPQualificationFallsBackToAllBelowEight(t *testing.T) {
 	for _, enhanced := range []bool{false, true} {
 		for _, passed := range []int{0, 7, 8, len(names)} {
 			t.Run(fmt.Sprintf("enhanced=%t/passed=%d", enhanced, passed), func(t *testing.T) {
-				probe := func(_ context.Context, _ poolcontract.Input, selected []string, _ Options) ([]string, error) {
-					var qualified []string
+				probe := func(_ context.Context, _ poolcontract.Input, selected []string, needed int, _ Options) (smtpBatchResult, error) {
+					var measured smtpBatchResult
 					for _, name := range selected {
+						measured.probed++
 						if position[name] < passed {
-							qualified = append(qualified, name)
+							measured.qualified = append(measured.qualified, name)
+						}
+						if len(measured.qualified) == needed {
+							break
 						}
 					}
-					return qualified, nil
+					return measured, nil
 				}
 				result, err := qualifySMTPWithProbe(t.Context(), input, names, Options{EnhancedFilter: enhanced}, probe)
 				if err != nil {
@@ -65,20 +69,54 @@ func TestSMTPQualificationFallsBackToAllBelowEight(t *testing.T) {
 				want, retained := names[:passed], 0
 				if passed < 8 {
 					want, retained = names, len(names)-passed
+				} else {
+					want = want[:min(len(want), poolcontract.QualifiedLimit)]
 				}
 				if !slices.Equal(result.Qualified, want) || result.QualifiedCount != len(want) {
 					t.Fatalf("published %d exits, want %d", result.QualifiedCount, len(want))
 				}
-				if result.Probed != len(names) || result.ObservedQualifiedCount != passed ||
-					result.UnavailableCount != len(names)-passed || result.RetainedCount != retained {
+				probed, observed := len(names), passed
+				if passed >= poolcontract.QualifiedLimit {
+					probed, observed = poolcontract.QualifiedLimit, poolcontract.QualifiedLimit
+				}
+				if result.Probed != probed || result.UnprobedCount != len(names)-probed || result.ObservedQualifiedCount != observed ||
+					result.UnavailableCount != probed-observed || result.RetainedCount != retained {
 					t.Fatalf("incorrect observed/admitted counts: %+v", result)
 				}
 				quality := result.SMTPQuality
-				if quality == nil || quality.Probed != len(names) || quality.Passed != passed || quality.UsedAllFallback != (passed < 8) {
+				if quality == nil || quality.Probed != probed || quality.Passed != observed || quality.UsedAllFallback != (passed < 8) {
 					t.Fatalf("incorrect SMTP qualification evidence: %+v", quality)
 				}
 			})
 		}
+	}
+}
+
+func TestSMTPQualificationCarriesRemainingTargetAcrossBatches(t *testing.T) {
+	var proxies []map[string]any
+	var names []string
+	for i := range 2*proxyprobe.BatchSize + 3 {
+		name := fmt.Sprintf("smtp-%04d", i)
+		names = append(names, name)
+		proxies = append(proxies, map[string]any{"name": name, "type": "ss", "server": name + ".example"})
+	}
+	input, err := poolcontract.NewInput(proxies)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var targets []int
+	probe := func(_ context.Context, _ poolcontract.Input, selected []string, needed int, _ Options) (smtpBatchResult, error) {
+		targets = append(targets, needed)
+		if len(targets) == 1 {
+			return smtpBatchResult{qualified: selected[:49], probed: len(selected)}, nil
+		}
+		return smtpBatchResult{qualified: selected[:1], probed: 1}, nil
+	}
+	result, err := qualifySMTPWithProbe(t.Context(), input, names, Options{}, probe)
+	if err != nil || !slices.Equal(targets, []int{50, 1}) || result.QualifiedCount != 50 ||
+		result.Probed != proxyprobe.BatchSize+1 || result.UnprobedCount != len(names)-result.Probed ||
+		result.UnavailableCount != proxyprobe.BatchSize-49 {
+		t.Fatalf("targets=%v result=%+v error=%v", targets, result, err)
 	}
 }
 
@@ -95,11 +133,11 @@ func TestSMTPAllFallbackRestoresAliasesAndExcludesDialerHelpers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	probe := func(_ context.Context, _ poolcontract.Input, selected []string, _ Options) ([]string, error) {
+	probe := func(_ context.Context, _ poolcontract.Input, selected []string, _ int, _ Options) (smtpBatchResult, error) {
 		if !slices.Equal(selected, []string{"exit"}) {
 			t.Fatalf("probed %v, want one distinct non-helper exit", selected)
 		}
-		return nil, nil
+		return smtpBatchResult{probed: len(selected)}, nil
 	}
 	result, err := qualifySMTPWithProbe(t.Context(), input, names, Options{}, probe)
 	if err != nil {
@@ -131,8 +169,8 @@ func TestSMTPQualificationDoesNotHideProbeFailureOrCancellation(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, failure := range []error{errors.New("isolated core failed"), context.Canceled} {
-		probe := func(context.Context, poolcontract.Input, []string, Options) ([]string, error) {
-			return nil, failure
+		probe := func(context.Context, poolcontract.Input, []string, int, Options) (smtpBatchResult, error) {
+			return smtpBatchResult{}, failure
 		}
 		result, err := qualifySMTPWithProbe(t.Context(), input, []string{"exit"}, Options{}, probe)
 		if !errors.Is(err, failure) || len(result.Qualified) != 0 {
