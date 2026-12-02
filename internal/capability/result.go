@@ -92,6 +92,8 @@ func (result Result) ShouldPublish() bool {
 type AutoQuality struct {
 	FirstQualified      DoHLatencySummary     `json:"first_qualified"`
 	Selected            DoHLatencySummary     `json:"selected"`
+	TTFB                *AutoTTFBQuality      `json:"ttfb,omitempty"`
+	ExploredCount       int                   `json:"explored_count"`
 	YouTube             YouTubeProbeSummary   `json:"youtube"`
 	Enhanced            *EnhancedProbeSummary `json:"enhanced,omitempty"`
 	FillDurationMS      int64                 `json:"fill_duration_ms,omitempty"`
@@ -104,6 +106,26 @@ type AutoQuality struct {
 	UsedAllFallback   bool `json:"used_all_fallback,omitempty"`
 	// Nil means the running core does not provide live YouTube degradation data.
 	VideoDegradedSkipped *int `json:"youtube_degraded_skipped,omitempty"`
+}
+
+// AutoTTFBQuality compares admission rankings over the same qualified probes.
+// Attempts and timeouts count all Cloudflare/YouTube requests, including exits
+// that failed qualification. They do not measure application traffic.
+type AutoTTFBQuality struct {
+	Attempts        int                `json:"attempts"`
+	Timeouts        int                `json:"timeouts"`
+	TransportErrors int                `json:"transport_errors"`
+	DoHSelected     TTFBLatencySummary `json:"doh_selected"`
+	Selected        TTFBLatencySummary `json:"selected"`
+}
+
+// TTFBLatencySummary uses the slower of each exit's two HTTPS first-byte times.
+// Missing observations are excluded and remain visible through the sample count.
+type TTFBLatencySummary struct {
+	Samples int   `json:"samples"`
+	P50MS   int64 `json:"p50_ms"`
+	P90MS   int64 `json:"p90_ms"`
+	MaxMS   int64 `json:"max_ms"`
 }
 
 type YouTubeProbeSummary struct {

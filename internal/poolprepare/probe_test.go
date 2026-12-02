@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httptrace"
 	"os"
 	"path/filepath"
 	"slices"
@@ -57,7 +58,7 @@ func TestEnhancedAutoQualificationSkipsActiveVideoDegradation(t *testing.T) {
 			var measured autoBatchResult
 			for i := range candidates {
 				measured.completed = append(measured.completed, measurement{index: i, worstDoH: time.Millisecond,
-					youtube: &youtubeObservation{HTTPStatus: http.StatusNoContent}})
+					youtube: &httpObservation{HTTPStatus: http.StatusNoContent}})
 			}
 			return measured, nil
 		}
@@ -123,7 +124,7 @@ func TestAutoQualificationFallsBackFromEnhancedToBasicToAll(t *testing.T) {
 					attempt := measurement{
 						index:    i,
 						worstDoH: time.Duration(len(names)-index) * time.Millisecond,
-						youtube:  &youtubeObservation{HTTPStatus: http.StatusNoContent},
+						youtube:  &httpObservation{HTTPStatus: http.StatusNoContent},
 					}
 					switch {
 					case index < test.basicPassed:
@@ -221,7 +222,7 @@ func TestAutoAllFallbackPublishesEverySelectableExit(t *testing.T) {
 func TestRunAutoProbesDrainsAfterEnoughQualified(t *testing.T) {
 	started := make(chan struct{})
 	release := make(chan struct{})
-	youtube := &youtubeObservation{HTTPStatus: http.StatusNoContent}
+	youtube := &httpObservation{HTTPStatus: http.StatusNoContent}
 	measured := runAutoProbes(t.Context(), 4, 2, 2, func(ctx context.Context, index int) measurement {
 		switch index {
 		case 0:
@@ -255,9 +256,9 @@ func TestRunAutoProbesDrainsAfterEnoughQualified(t *testing.T) {
 
 func TestRunAutoProbesExhaustsCandidatesWhenPoolIsShort(t *testing.T) {
 	want := []measurement{
-		{index: 0, youtube: &youtubeObservation{HTTPStatus: http.StatusNoContent}},
-		{index: 1, worstDoH: time.Millisecond, youtube: &youtubeObservation{Error: "timeout"}},
-		{index: 2, worstDoH: time.Millisecond, youtube: &youtubeObservation{HTTPStatus: http.StatusOK}},
+		{index: 0, youtube: &httpObservation{HTTPStatus: http.StatusNoContent}},
+		{index: 1, worstDoH: time.Millisecond, youtube: &httpObservation{Error: "timeout"}},
+		{index: 2, worstDoH: time.Millisecond, youtube: &httpObservation{HTTPStatus: http.StatusOK}},
 		{index: 3},
 	}
 	measured := runAutoProbes(t.Context(), len(want), 1, 1, func(_ context.Context, index int) measurement {
@@ -318,12 +319,14 @@ func TestMeasureAutoRequiresHTTPSAndBothAddressFamiliesOnBothResolvers(t *testin
 	client.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
 		switch req.URL.String() {
 		case poolcontract.AutoHTTPSProbeURL:
+			httptrace.ContextClientTrace(req.Context()).GotFirstResponseByte()
 			if req.Method != http.MethodHead {
 				t.Errorf("Cloudflare probe used %s, want HEAD", req.Method)
 			}
 			httpsRequests++
 			return &http.Response{StatusCode: httpsStatus, Body: http.NoBody}, nil
 		case autoYouTubeProbeURL:
+			httptrace.ContextClientTrace(req.Context()).GotFirstResponseByte()
 			if req.Method != http.MethodHead {
 				t.Errorf("YouTube probe used %s, want HEAD", req.Method)
 			}
@@ -351,13 +354,14 @@ func TestMeasureAutoRequiresHTTPSAndBothAddressFamiliesOnBothResolvers(t *testin
 	missingIPv6.Store(false)
 	httpsStatus = http.StatusOK
 	got = measureAuto(ctx, client)
-	if got != (measurement{}) || httpsRequests != 3 || youtubeRequests != 2 || requests.Load() != 8 {
+	if got.qualified() || got.cloudflare == nil || got.cloudflare.HTTPStatus != http.StatusOK ||
+		got.youtube != nil || got.worstDoH != 0 || httpsRequests != 3 || youtubeRequests != 2 || requests.Load() != 8 {
 		t.Fatalf("Cloudflare returned 200, got %+v and %d Cloudflare, %d YouTube, %d DNS requests",
 			got, httpsRequests, youtubeRequests, requests.Load())
 	}
 	httpsStatus = http.StatusNoContent
 	got = measureAuto(ctx, client)
-	if !got.qualified() || httpsRequests != 4 || youtubeRequests != 3 || requests.Load() != 12 {
+	if !got.qualified() || got.worstTTFB() <= 0 || httpsRequests != 4 || youtubeRequests != 3 || requests.Load() != 12 {
 		t.Fatalf("Cloudflare, YouTube and DoH passed, got %+v and %d Cloudflare, %d YouTube, %d DNS requests",
 			got, httpsRequests, youtubeRequests, requests.Load())
 	}

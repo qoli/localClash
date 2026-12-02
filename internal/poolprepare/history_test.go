@@ -18,13 +18,13 @@ func TestAutoHistoryKeepsSkippedObservationsAndDropsRemovedCandidates(t *testing
 	if err != nil {
 		t.Fatal(err)
 	}
-	history["failed"] = autoObservation{WorstDoHNS: int64(time.Second)}.afterProbe(measurement{})
+	history["failed"] = autoObservation{WorstDoHNS: int64(time.Second)}.afterProbe(measurement{}, time.Time{})
 	history["skipped"] = autoObservation{WorstDoHNS: int64(time.Millisecond)}
 	history["removed"] = autoObservation{ConsecutiveFailures: 1}
-	youtube := &youtubeObservation{HTTPStatus: http.StatusNoContent}
+	youtube := &httpObservation{HTTPStatus: http.StatusNoContent}
 	history["recovered"] = autoObservation{ConsecutiveFailures: 2}.afterProbe(measurement{
 		worstDoH: 20 * time.Millisecond, youtube: youtube,
-	})
+	}, time.Time{})
 	candidates := []autoCandidate{
 		{fingerprint: "failed"}, {fingerprint: "skipped"},
 		{fingerprint: "recovered"}, {fingerprint: "unmeasured"},
@@ -50,14 +50,14 @@ func TestAutoHistoryPreservesLastEnhancedObservationDuringBasicPreparation(t *te
 	}
 	enhanced := &enhancedObservation{CheckedAt: time.Now().UTC(), DurationMS: 123,
 		Checks: []networkObservation{{Probe: "smtp_starttls", Target: smtpProbeAddress, Error: "timeout"}}}
-	base := measurement{worstDoH: time.Millisecond, youtube: &youtubeObservation{HTTPStatus: http.StatusNoContent}}
+	base := measurement{worstDoH: time.Millisecond, youtube: &httpObservation{HTTPStatus: http.StatusNoContent}}
 	failed := base
 	failed.enhanced = enhanced
-	observed := (autoObservation{}).afterProbe(failed)
+	observed := (autoObservation{}).afterProbe(failed, time.Time{})
 	if observed.ConsecutiveFailures != 1 {
 		t.Fatalf("enhanced failure history = %+v", observed)
 	}
-	observed = observed.afterProbe(base)
+	observed = observed.afterProbe(base, time.Time{})
 	if observed.ConsecutiveFailures != 0 || observed.Enhanced != enhanced {
 		t.Fatalf("basic preparation lost the previous enhanced observation: %+v", observed)
 	}
@@ -83,14 +83,14 @@ func TestAutoHistoryRecordsLatestYouTubeAttemptWithLegacyHistory(t *testing.T) {
 	if err != nil || history["candidate"].WorstDoHNS != time.Millisecond.Nanoseconds() || history["candidate"].YouTube != nil {
 		t.Fatalf("legacy history = %+v, %v", history, err)
 	}
-	youtube := youtubeObservation{
+	youtube := httpObservation{
 		Node: "example", CheckedAt: time.Date(2026, 11, 12, 8, 0, 0, 0, time.UTC), DurationMS: 5000, Error: "timeout",
 	}
-	observed := history["candidate"].afterProbe(measurement{worstDoH: 20 * time.Millisecond, youtube: &youtube})
+	observed := history["candidate"].afterProbe(measurement{worstDoH: 20 * time.Millisecond, youtube: &youtube}, time.Time{})
 	if observed.ConsecutiveFailures != 1 {
 		t.Fatalf("YouTube timed out with healthy DoH, got %d consecutive failures, want 1", observed.ConsecutiveFailures)
 	}
-	history["candidate"] = observed.afterProbe(measurement{})
+	history["candidate"] = observed.afterProbe(measurement{}, time.Time{})
 	if err := writeAutoHistory(runtimeDir, []autoCandidate{{fingerprint: "candidate"}}, history); err != nil {
 		t.Fatal(err)
 	}

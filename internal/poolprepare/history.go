@@ -11,19 +11,23 @@ import (
 	"localclash/internal/poolcontract"
 )
 
-const autoHistoryVersion = 2
+const autoHistoryVersion = 3
 
 type autoObservation struct {
 	WorstDoHNS          int64                `json:"worst_doh_ns,omitempty"`
+	WorstTTFBNS         int64                `json:"worst_ttfb_ns,omitempty"`
+	LastProbedAt        time.Time            `json:"last_probed_at,omitempty"`
 	ConsecutiveFailures int                  `json:"consecutive_failures,omitempty"`
-	YouTube             *youtubeObservation  `json:"youtube,omitempty"`
+	Cloudflare          *httpObservation     `json:"cloudflare,omitempty"`
+	YouTube             *httpObservation     `json:"youtube,omitempty"`
 	Enhanced            *enhancedObservation `json:"enhanced,omitempty"`
 }
 
-type youtubeObservation struct {
+type httpObservation struct {
 	Node       string    `json:"node"`
 	CheckedAt  time.Time `json:"checked_at"`
 	DurationMS int64     `json:"duration_ms"`
+	TTFBNS     int64     `json:"ttfb_ns,omitempty"`
 	HTTPStatus int       `json:"http_status,omitempty"`
 	Error      string    `json:"error,omitempty"`
 }
@@ -50,7 +54,7 @@ func readAutoHistory(runtimeDir string) (map[string]autoObservation, error) {
 	if err := json.Unmarshal(data, &saved); err != nil {
 		return observations, fmt.Errorf("decode automatic probe history: %w", err)
 	}
-	if saved.Version != 1 && saved.Version != autoHistoryVersion {
+	if saved.Version != 1 && saved.Version != 2 && saved.Version != autoHistoryVersion {
 		return observations, fmt.Errorf("unsupported automatic probe history version %d", saved.Version)
 	}
 	for fingerprint, observation := range saved.Nodes {
@@ -60,8 +64,16 @@ func readAutoHistory(runtimeDir string) (map[string]autoObservation, error) {
 		if saved.Version == 1 && observation.ConsecutiveFailures > 0 && observation.Enhanced.failedOnlySMTP() {
 			observation.ConsecutiveFailures = 0
 		}
-		if observation.WorstDoHNS >= 0 && observation.ConsecutiveFailures >= 0 &&
-			(observation.WorstDoHNS > 0 || observation.ConsecutiveFailures > 0) {
+		if observation.LastProbedAt.IsZero() {
+			if observation.YouTube != nil {
+				observation.LastProbedAt = observation.YouTube.CheckedAt
+			}
+			if observation.Enhanced != nil && observation.Enhanced.CheckedAt.After(observation.LastProbedAt) {
+				observation.LastProbedAt = observation.Enhanced.CheckedAt
+			}
+		}
+		if observation.WorstDoHNS >= 0 && observation.WorstTTFBNS >= 0 && observation.ConsecutiveFailures >= 0 &&
+			(observation.WorstDoHNS > 0 || observation.WorstTTFBNS > 0 || observation.ConsecutiveFailures > 0) {
 			observations[fingerprint] = observation
 		}
 	}
@@ -105,7 +117,11 @@ func autoHistoryPath(runtimeDir string) string {
 	return filepath.Join(runtimeDir, poolcontract.Directory, "auto-probe-history.json")
 }
 
-func (observation autoObservation) afterProbe(result measurement) autoObservation {
+func (observation autoObservation) afterProbe(result measurement, checkedAt time.Time) autoObservation {
+	observation.LastProbedAt = checkedAt
+	if result.cloudflare != nil {
+		observation.Cloudflare = result.cloudflare
+	}
 	if result.youtube != nil {
 		observation.YouTube = result.youtube
 	}
@@ -114,6 +130,9 @@ func (observation autoObservation) afterProbe(result measurement) autoObservatio
 	}
 	if result.worstDoH > 0 {
 		observation.WorstDoHNS = result.worstDoH.Nanoseconds()
+	}
+	if ttfb := result.worstTTFB(); ttfb > 0 {
+		observation.WorstTTFBNS = ttfb.Nanoseconds()
 	}
 	if result.qualified() {
 		observation.ConsecutiveFailures = 0

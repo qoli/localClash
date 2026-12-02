@@ -8,8 +8,10 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptrace"
 	"slices"
 	"sort"
+	"sync/atomic"
 	"time"
 
 	"localclash/internal/capability"
@@ -22,10 +24,18 @@ const autoYouTubeProbeURL = "https://www.youtube.com/generate_204"
 var overseasDoH = []string{"https://1.1.1.1/dns-query", "https://8.8.8.8/dns-query"}
 
 type measurement struct {
-	index    int
-	worstDoH time.Duration
-	youtube  *youtubeObservation
-	enhanced *enhancedObservation
+	index      int
+	worstDoH   time.Duration
+	cloudflare *httpObservation
+	youtube    *httpObservation
+	enhanced   *enhancedObservation
+}
+
+func (result measurement) worstTTFB() time.Duration {
+	if result.cloudflare == nil || result.youtube == nil || result.cloudflare.TTFBNS <= 0 || result.youtube.TTFBNS <= 0 {
+		return 0
+	}
+	return time.Duration(max(result.cloudflare.TTFBNS, result.youtube.TTFBNS))
 }
 
 func (result measurement) basicQualified() bool {
@@ -59,7 +69,7 @@ func (filter autoPrefilter) Probe(ctx context.Context, request ProbeRequest) (Pr
 		Profile: poolcontract.AutoCapability, Candidates: len(names),
 		PrioritizedCount:  prioritized,
 		DeduplicatedCount: len(names) - len(representatives),
-		AutoQuality:       &capability.AutoQuality{HistoryMatches: matches},
+		AutoQuality:       &capability.AutoQuality{HistoryMatches: matches, TTFB: &capability.AutoTTFBQuality{}},
 	}
 	if opts.EnhancedFilter {
 		result.AutoQuality.Enhanced = &capability.EnhancedProbeSummary{Checks: make(map[string]capability.NetworkProbeSummary)}
@@ -72,6 +82,7 @@ func (filter autoPrefilter) Probe(ctx context.Context, request ProbeRequest) (Pr
 		skipped := len(representatives) - len(probeCandidates)
 		result.AutoQuality.VideoDegradedSkipped = &skipped
 	}
+	probeCandidates = interleaveOldest(probeCandidates, history)
 	var qualified, basicQualified []measurement
 	target := len(probeCandidates)
 	if request.Policy.QualifiedLimit > 0 {
@@ -94,8 +105,23 @@ func (filter autoPrefilter) Probe(ctx context.Context, request ProbeRequest) (Pr
 		}
 		for _, attempt := range measured.completed {
 			candidate := batch[attempt.index]
+			if candidate.exploration {
+				result.AutoQuality.ExploredCount++
+			}
+			for _, observation := range []*httpObservation{attempt.cloudflare, attempt.youtube} {
+				if observation == nil {
+					continue
+				}
+				observation.Node = candidate.name
+				result.AutoQuality.TTFB.Attempts++
+				switch observation.Error {
+				case "timeout":
+					result.AutoQuality.TTFB.Timeouts++
+				case "transport_error":
+					result.AutoQuality.TTFB.TransportErrors++
+				}
+			}
 			if attempt.youtube != nil {
-				attempt.youtube.Node = candidate.name
 				result.AutoQuality.YouTube.Probed++
 				if attempt.youtube.HTTPStatus == http.StatusNoContent {
 					result.AutoQuality.YouTube.Passed++
@@ -104,7 +130,7 @@ func (filter autoPrefilter) Probe(ctx context.Context, request ProbeRequest) (Pr
 			if attempt.enhanced != nil {
 				attempt.enhanced.record(result.AutoQuality.Enhanced)
 			}
-			history[candidate.fingerprint] = history[candidate.fingerprint].afterProbe(attempt)
+			history[candidate.fingerprint] = history[candidate.fingerprint].afterProbe(attempt, start.UTC())
 			attempt.index += offset
 			if attempt.qualified() {
 				qualified = append(qualified, attempt)
@@ -129,6 +155,8 @@ func (filter autoPrefilter) Probe(ctx context.Context, request ProbeRequest) (Pr
 	stage := func(id string, measurements []measurement) ProbeStage {
 		metrics := result
 		quality := *result.AutoQuality
+		ttfb := *quality.TTFB
+		quality.TTFB = &ttfb
 		metrics.AutoQuality = &quality
 		metrics.ObservedQualifiedCount = len(measurements)
 		metrics.UnavailableCount = metrics.Probed - metrics.ObservedQualifiedCount
@@ -139,7 +167,10 @@ func (filter autoPrefilter) Probe(ctx context.Context, request ProbeRequest) (Pr
 		quality.FirstQualified = summarizeDoH(measurements[:limit])
 		ordered := slices.Clone(measurements)
 		rankByDoH(ordered)
+		ttfb.DoHSelected = summarizeTTFB(ordered[:limit])
+		rankByTTFB(ordered)
 		quality.Selected = summarizeDoH(ordered[:limit])
+		ttfb.Selected = summarizeTTFB(ordered[:limit])
 		members := make([]string, 0, len(ordered))
 		for _, entry := range ordered {
 			members = append(members, probeCandidates[entry.index].name)
@@ -152,6 +183,42 @@ func (filter autoPrefilter) Probe(ctx context.Context, request ProbeRequest) (Pr
 	}
 	report.Stages = append(report.Stages, stage(StageBasic, basicQualified))
 	return report, nil
+}
+
+func rankByTTFB(measured []measurement) {
+	sort.Slice(measured, func(i, j int) bool {
+		a, b := measured[i].worstTTFB(), measured[j].worstTTFB()
+		if a != b {
+			if a == 0 || b == 0 {
+				return a > b
+			}
+			return a < b
+		}
+		if measured[i].worstDoH != measured[j].worstDoH {
+			return measured[i].worstDoH < measured[j].worstDoH
+		}
+		return measured[i].index < measured[j].index
+	})
+}
+
+func summarizeTTFB(measured []measurement) capability.TTFBLatencySummary {
+	var latencies []time.Duration
+	for _, entry := range measured {
+		if ttfb := entry.worstTTFB(); ttfb > 0 {
+			latencies = append(latencies, ttfb)
+		}
+	}
+	if len(latencies) == 0 {
+		return capability.TTFBLatencySummary{}
+	}
+	slices.Sort(latencies)
+	count := len(latencies)
+	return capability.TTFBLatencySummary{
+		Samples: count,
+		P50MS:   latencies[(count+1)/2-1].Milliseconds(),
+		P90MS:   latencies[(count*9+9)/10-1].Milliseconds(),
+		MaxMS:   latencies[count-1].Milliseconds(),
+	}
 }
 
 func rankByDoH(measured []measurement) {
@@ -226,42 +293,43 @@ func runAutoProbes(ctx context.Context, count, concurrency, needed int, probe fu
 }
 
 func measureAuto(ctx context.Context, client *http.Client) measurement {
-	status, err := headStatus(ctx, client, poolcontract.AutoHTTPSProbeURL)
-	if err != nil || status != poolcontract.AutoHTTPSProbeStatus {
-		return measurement{}
+	cloudflare := measureHTTPHead(ctx, client, poolcontract.AutoHTTPSProbeURL)
+	if cloudflare.Error != "" || cloudflare.HTTPStatus != poolcontract.AutoHTTPSProbeStatus {
+		return measurement{cloudflare: &cloudflare}
 	}
 
-	youtube := make(chan youtubeObservation, 1)
+	youtube := make(chan httpObservation, 1)
 	go func() {
-		youtube <- measureYouTube(ctx, client)
+		youtube <- measureHTTPHead(ctx, client, autoYouTubeProbeURL)
 	}()
 	worstDoH := measureDoH(ctx, client)
 	observation := <-youtube
-	return measurement{worstDoH: worstDoH, youtube: &observation}
+	return measurement{worstDoH: worstDoH, cloudflare: &cloudflare, youtube: &observation}
 }
 
-func headStatus(ctx context.Context, client *http.Client, target string) (int, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodHead, target, nil)
-	if err != nil {
-		return 0, err
-	}
-	resp, err := client.Do(req)
-	if err != nil {
-		return 0, err
-	}
-	resp.Body.Close()
-	return resp.StatusCode, nil
-}
-
-func measureYouTube(ctx context.Context, client *http.Client) youtubeObservation {
+// TTFB starts before Client.Do, so dialing, proxy negotiation and TLS count.
+// The trace stops at the first response byte, even if later headers stall.
+func measureHTTPHead(ctx context.Context, client *http.Client, target string) httpObservation {
 	start := time.Now()
-	status, err := headStatus(ctx, client, autoYouTubeProbeURL)
-	finished := time.Now()
-	result := youtubeObservation{
-		CheckedAt:  finished.UTC(),
-		DurationMS: finished.Sub(start).Milliseconds(),
-		HTTPStatus: status,
+	var firstByteNS atomic.Int64
+	trace := &httptrace.ClientTrace{GotFirstResponseByte: func() {
+		firstByteNS.CompareAndSwap(0, time.Since(start).Nanoseconds())
+	}}
+	ctx = httptrace.WithClientTrace(ctx, trace)
+	req, err := http.NewRequestWithContext(ctx, http.MethodHead, target, nil)
+	result := httpObservation{}
+	if err == nil {
+		var resp *http.Response
+		resp, err = client.Do(req)
+		if resp != nil {
+			result.HTTPStatus = resp.StatusCode
+			resp.Body.Close()
+		}
 	}
+	finished := time.Now()
+	result.CheckedAt = finished.UTC()
+	result.DurationMS = finished.Sub(start).Milliseconds()
+	result.TTFBNS = firstByteNS.Load()
 	if err != nil {
 		var networkError net.Error
 		if errors.Is(err, context.DeadlineExceeded) || (errors.As(err, &networkError) && networkError.Timeout()) {

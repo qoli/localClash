@@ -110,7 +110,7 @@ func TestEnhancedProbesRunConcurrentlyAndAffectQualification(t *testing.T) {
 	if summary.Probed != 1 || summary.Passed != 0 || len(summary.Checks) != 4 || summary.Checks["ubuntu_updates"].Passed != 0 || summary.Checks["tmdb_image"].Passed != 1 {
 		t.Fatalf("summary = %+v", summary)
 	}
-	measured := measurement{worstDoH: time.Millisecond, youtube: &youtubeObservation{HTTPStatus: http.StatusNoContent}}
+	measured := measurement{worstDoH: time.Millisecond, youtube: &httpObservation{HTTPStatus: http.StatusNoContent}}
 	if !measured.qualified() {
 		t.Fatal("base qualification failed before optional checks")
 	}

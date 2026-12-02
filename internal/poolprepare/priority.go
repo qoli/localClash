@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -19,6 +20,7 @@ type autoCandidate struct {
 	name        string
 	fingerprint string
 	previous    bool
+	exploration bool
 }
 
 func autoCandidates(proxies []map[string]any, eligible []string, previous map[string]bool, history map[string]autoObservation) ([]autoCandidate, int, int, error) {
@@ -57,7 +59,7 @@ func autoCandidates(proxies []map[string]any, eligible []string, previous map[st
 		if observed {
 			matches++
 		}
-		if observation.ConsecutiveFailures == 0 && (observation.WorstDoHNS > 0 || previous[definition]) {
+		if observation.ConsecutiveFailures == 0 && (observation.WorstTTFBNS > 0 || observation.WorstDoHNS > 0 || previous[definition]) {
 			prioritized++
 		}
 		candidates = append(candidates, autoCandidate{name: name, fingerprint: fingerprint, previous: previous[definition]})
@@ -72,6 +74,12 @@ func autoCandidates(proxies []map[string]any, eligible []string, previous map[st
 		if oldA.ConsecutiveFailures != oldB.ConsecutiveFailures {
 			return oldA.ConsecutiveFailures < oldB.ConsecutiveFailures
 		}
+		if oldA.WorstTTFBNS != oldB.WorstTTFBNS {
+			if oldA.WorstTTFBNS == 0 || oldB.WorstTTFBNS == 0 {
+				return oldA.WorstTTFBNS > oldB.WorstTTFBNS
+			}
+			return oldA.WorstTTFBNS < oldB.WorstTTFBNS
+		}
 		if oldA.WorstDoHNS == 0 || oldB.WorstDoHNS == 0 {
 			return oldA.WorstDoHNS > oldB.WorstDoHNS
 		}
@@ -84,13 +92,43 @@ func autoPriority(candidate autoCandidate, observation autoObservation) int {
 	switch {
 	case observation.ConsecutiveFailures > 0:
 		return 3
-	case observation.WorstDoHNS > 0:
+	case observation.WorstTTFBNS > 0 || observation.WorstDoHNS > 0:
 		return 0
 	case candidate.previous:
 		return 1
 	default:
 		return 2
 	}
+}
+
+// One in five scheduled candidates revisits the oldest observation, including
+// never-probed and failed exits. Reordering within the existing queue keeps the
+// normal concurrency and qualification target while preventing starvation.
+func interleaveOldest(candidates []autoCandidate, history map[string]autoObservation) []autoCandidate {
+	oldest := slices.Clone(candidates)
+	sort.SliceStable(oldest, func(i, j int) bool {
+		return history[oldest[i].fingerprint].LastProbedAt.Before(history[oldest[j].fingerprint].LastProbedAt)
+	})
+	ordered := make([]autoCandidate, 0, len(candidates))
+	used := make(map[string]bool, len(candidates))
+	fastIndex, oldIndex := 0, 0
+	for index := range len(candidates) {
+		for used[candidates[fastIndex].fingerprint] {
+			fastIndex++
+		}
+		candidate := candidates[fastIndex]
+		exploration := (index+1)%5 == 0
+		if exploration {
+			for used[oldest[oldIndex].fingerprint] {
+				oldIndex++
+			}
+			candidate = oldest[oldIndex]
+		}
+		candidate.exploration = exploration
+		ordered = append(ordered, candidate)
+		used[candidate.fingerprint] = true
+	}
+	return ordered
 }
 
 func autoConnectionFingerprint(leaf string, proxy map[string]any, definitions map[string]map[string]any, helpers map[string]string) (string, error) {

@@ -118,6 +118,27 @@ func TestAutoCandidatesKeepHistoryAfterRenameAndDropItAfterDialerChange(t *testi
 	}
 }
 
+func TestAutoCandidatesPreferHTTPSFirstByteHistoryOverDoH(t *testing.T) {
+	names := []string{"fast DNS", "fast HTTPS", "DoH only"}
+	proxies := make([]map[string]any, 0, len(names))
+	for _, name := range names {
+		proxies = append(proxies, map[string]any{"name": name, "server": name + ".invalid", "type": "ss"})
+	}
+	candidates, _, _, err := autoCandidates(proxies, names, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	history := map[string]autoObservation{
+		candidates[0].fingerprint: {WorstDoHNS: 10, WorstTTFBNS: 900},
+		candidates[1].fingerprint: {WorstDoHNS: 200, WorstTTFBNS: 100},
+		candidates[2].fingerprint: {WorstDoHNS: 1},
+	}
+	ordered, _, _, err := autoCandidates(proxies, names, nil, history)
+	if err != nil || !slices.Equal(candidateNames(ordered), []string{"fast HTTPS", "fast DNS", "DoH only"}) {
+		t.Fatalf("TTFB history did not order the next round: %v, %v", candidateNames(ordered), err)
+	}
+}
+
 func candidateNames(candidates []autoCandidate) []string {
 	names := make([]string, 0, len(candidates))
 	for _, candidate := range candidates {
