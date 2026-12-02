@@ -1,5 +1,5 @@
 {
-  "description": "Router transparent proxy profile with encrypted DNS, explicit CIDR-filtered fallback, and Apple CDN ECS /0 policies.",
+  "description": "Router transparent proxy profile with clean DIRECT DNS over DNSProxy, encrypted DNS, explicit CIDR-filtered fallback, and Apple CDN ECS /0 policies.",
   "mihomo": {
     "mixed-port": 7893,
     "redir-port": 7892,
@@ -54,6 +54,10 @@
       "proxy-server-nameserver": [
         "https://223.5.5.5/dns-query",
         "https://doh.pub/dns-query"
+      ],
+      "direct-nameserver-clean": [
+        "https://8.8.8.8/dns-query#DNSProxy&ecs=0.0.0.0/0&ecs-override=true",
+        "https://1.1.1.1/dns-query#DNSProxy&ecs=0.0.0.0/0&ecs-override=true"
       ],
       "direct-nameserver": [
         "https://223.5.5.5/dns-query"

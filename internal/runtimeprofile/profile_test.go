@@ -146,6 +146,13 @@ func TestDefaultRouterProfileMatchesRouterReferencePreferences(t *testing.T) {
 
 	assertMainlandReachableDNS(t, mihomo, "0.0.0.0:7874", "router")
 	dns := mihomo["dns"].(map[string]any)
+	cleanResolvers := []any{
+		"https://8.8.8.8/dns-query#DNSProxy&ecs=0.0.0.0/0&ecs-override=true",
+		"https://1.1.1.1/dns-query#DNSProxy&ecs=0.0.0.0/0&ecs-override=true",
+	}
+	if !reflect.DeepEqual(dns["direct-nameserver-clean"], cleanResolvers) {
+		t.Fatalf("router clean DIRECT DNS = %#v, want %#v", dns["direct-nameserver-clean"], cleanResolvers)
+	}
 	policy := dns["nameserver-policy"].(map[string]any)
 	for _, key := range []string{"*", "geosite:private"} {
 		if want := []any{"192.168.6.1#DIRECT"}; !reflect.DeepEqual(policy[key], want) {

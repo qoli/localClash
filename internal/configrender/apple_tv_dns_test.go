@@ -40,6 +40,16 @@ enabled_packs: []
 			}
 			config := readTestYAML(t, result.OutputPath)
 			dns := config["dns"].(map[string]any)
+			cleanResolvers := []any{
+				"https://8.8.8.8/dns-query#DNSProxy&ecs=0.0.0.0/0&ecs-override=true",
+				"https://1.1.1.1/dns-query#DNSProxy&ecs=0.0.0.0/0&ecs-override=true",
+			}
+			if !reflect.DeepEqual(dns["direct-nameserver-clean"], cleanResolvers) {
+				t.Fatalf("rendered clean DIRECT DNS = %#v, want %#v", dns["direct-nameserver-clean"], cleanResolvers)
+			}
+			if got := dnsProxyGroupReferences(dns["direct-nameserver-clean"]); !reflect.DeepEqual(got, []string{"DNSProxy"}) {
+				t.Fatalf("clean DIRECT DNS proxy references = %#v, want DNSProxy without ECS parameters", got)
+			}
 			policy := dns["nameserver-policy"].(map[string]any)
 			want := []any{"https://8.8.8.8/dns-query#DNSProxy&ecs=0.0.0.0/0&ecs-override=true"}
 			for _, key := range []string{"geosite:geolocation-!cn", "geosite:apple-tvplus", "hls-svod-aoc-ap1.itunes.g.aaplimg.com", "updates.cdn-apple.com"} {
@@ -51,7 +61,7 @@ enabled_packs: []
 				t.Fatalf("router direct DNS must follow policy with IPv6 enabled: %#v", dns)
 			}
 			if !reflect.DeepEqual(dns["direct-nameserver"], []any{"https://223.5.5.5/dns-query"}) {
-				t.Fatalf("unmatched direct domains changed DNS: %#v", dns["direct-nameserver"])
+				t.Fatalf("direct fallback DNS = %#v, want AliDNS DoH", dns["direct-nameserver"])
 			}
 			for _, broad := range []string{"geosite:apple", "+.apple.com", "+.aaplimg.com", "+.itunes.g.aaplimg.com", "+.cdn-apple.com"} {
 				if _, exists := policy[broad]; exists {
