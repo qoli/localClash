@@ -23,8 +23,12 @@ type autoCandidate struct {
 	exploration bool
 }
 
-// Automatic sampling counts the complete selectable name universe. Other pools
-// retain autoCandidates' existing connection deduplication and ranking contract.
+func minimumPoolSample(universe, target int) int {
+	return min(universe, max(target, (universe+9)/10))
+}
+
+// GEO sampling counts the complete selectable name universe. The definition and
+// dialer fingerprint reuses local history without collapsing selectable aliases.
 func autoPoolCandidates(proxies []map[string]any, names []string) ([]autoCandidate, error) {
 	definitions := make(map[string]map[string]any, len(proxies))
 	for _, proxy := range proxies {
@@ -57,6 +61,12 @@ func localAutoHistory(observation autoObservation, now time.Time) bool {
 }
 
 func orderAutomaticCandidates(candidates []autoCandidate, history map[string]autoObservation, geography map[string]autoGeography, now time.Time) (string, int, int) {
+	return orderProbeCandidates(candidates, history, geography, now, nil)
+}
+
+// Pool-specific quality may order successful local priors before their latency.
+// Unknown/failed priors, GEO cold start and oldest-slot rotation stay shared.
+func orderProbeCandidates(candidates []autoCandidate, history map[string]autoObservation, geography map[string]autoGeography, now time.Time, compareQuality func(autoCandidate, autoCandidate) int) (string, int, int) {
 	matches, preferred := 0, 0
 	for _, candidate := range candidates {
 		observation := history[candidate.fingerprint]
@@ -88,6 +98,11 @@ func orderAutomaticCandidates(candidates []autoCandidate, history map[string]aut
 				return ta - tb
 			}
 			if ta == 0 {
+				if compareQuality != nil {
+					if quality := compareQuality(a, b); quality != 0 {
+						return quality
+					}
+				}
 				aTime, bTime := history[a.fingerprint].WorstTTFBNS, history[b.fingerprint].WorstTTFBNS
 				if aTime < bTime {
 					return -1
@@ -197,19 +212,19 @@ func autoPriority(candidate autoCandidate, observation autoObservation) int {
 // never-probed and failed exits. Reordering within the existing queue keeps the
 // normal concurrency and qualification target while preventing starvation.
 func interleaveOldest(candidates []autoCandidate, history map[string]autoObservation) []autoCandidate {
-	oldest := slices.Clone(candidates)
 	now := time.Now()
-	sort.SliceStable(oldest, func(i, j int) bool {
-		a, b := history[oldest[i].fingerprint], history[oldest[j].fingerprint]
-		var timeA, timeB time.Time
-		if localAutoHistory(a, now) {
-			timeA = a.LastProbedAt
+	return interleaveOldestBy(candidates, 0, func(candidate autoCandidate) time.Time {
+		observation := history[candidate.fingerprint]
+		if localAutoHistory(observation, now) {
+			return observation.LastProbedAt
 		}
-		if localAutoHistory(b, now) {
-			timeB = b.LastProbedAt
-		}
-		return timeA.Before(timeB)
+		return time.Time{}
 	})
+}
+
+func interleaveOldestBy(candidates []autoCandidate, offset int, observedAt func(autoCandidate) time.Time) []autoCandidate {
+	oldest := slices.Clone(candidates)
+	sort.SliceStable(oldest, func(i, j int) bool { return observedAt(oldest[i]).Before(observedAt(oldest[j])) })
 	ordered := make([]autoCandidate, 0, len(candidates))
 	used := make(map[string]bool, len(candidates))
 	fastIndex, oldIndex := 0, 0
@@ -218,7 +233,7 @@ func interleaveOldest(candidates []autoCandidate, history map[string]autoObserva
 			fastIndex++
 		}
 		candidate := candidates[fastIndex]
-		exploration := (index+1)%5 == 0
+		exploration := (offset+index+1)%5 == 0
 		if exploration {
 			for used[oldest[oldIndex].name] {
 				oldIndex++

@@ -93,6 +93,11 @@ func runPrefilter(ctx context.Context, request ProbeRequest, definition PoolDefi
 			return capability.Result{}, fmt.Errorf("record automatic pool qualification: %w", err)
 		}
 	}
+	if result.Profile == poolcontract.BulkCapability && request.Options.RuntimeDir != "" {
+		if err := writeProbeEvidence(bulkProbeEvidencePath(request.Options.RuntimeDir), request.Input.Revision, result); err != nil {
+			return capability.Result{}, fmt.Errorf("record YouTube pool qualification: %w", err)
+		}
+	}
 	return result, nil
 }
 

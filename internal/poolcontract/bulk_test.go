@@ -43,15 +43,17 @@ func TestBulkBootstrapPreservesEverySelectableExit(t *testing.T) {
 	}
 }
 
-func TestPreparedBulkProviderRejectsThirtyFloorSnapshot(t *testing.T) {
+func TestPreparedBulkProviderRejectsPreSamplingSnapshots(t *testing.T) {
 	pool, _ := Lookup(BulkCapability)
 	path := filepath.Join(t.TempDir(), "bulk.yaml")
-	legacy := []byte(`{"x-localclash-qualification-version":1,"proxies":[{"name":"YT/reserve old","type":"http"}]}`)
-	if err := WriteFile(path, legacy); err != nil {
-		t.Fatal(err)
-	}
-	if ready, err := PreparedProvider(pool, path); err != nil || ready {
-		t.Fatalf("old thirty-floor provider reused: ready=%t error=%v", ready, err)
+	for _, version := range []int{1, 2, 3} {
+		legacy := []byte(fmt.Sprintf(`{"x-localclash-qualification-version":%d,"proxies":[{"name":"YT/reserve old","type":"http"}]}`, version))
+		if err := WriteFile(path, legacy); err != nil {
+			t.Fatal(err)
+		}
+		if ready, err := PreparedProvider(pool, path); err != nil || ready {
+			t.Fatalf("pre-sampling v%d provider reused: ready=%t error=%v", version, ready, err)
+		}
 	}
 	input, err := NewInput([]map[string]any{{"name": "exit", "type": "http"}})
 	if err != nil {

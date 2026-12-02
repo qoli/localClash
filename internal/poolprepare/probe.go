@@ -83,7 +83,7 @@ func (filter autoPrefilter) Probe(ctx context.Context, request ProbeRequest) (Pr
 	mode, prioritized, matches := orderAutomaticCandidates(representatives, history, geo.locations, start)
 	geo.summary.Strategy = mode
 	geo.summary.Universe = len(names)
-	geo.summary.MinimumProbes = min(len(names), max(request.Policy.QualifiedLimit, (len(names)+9)/10))
+	geo.summary.MinimumProbes = minimumPoolSample(len(names), request.Policy.QualifiedLimit)
 	result := capability.Result{
 		Profile: poolcontract.AutoCapability, Candidates: len(names),
 		PrioritizedCount:  prioritized,

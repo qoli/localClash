@@ -8,12 +8,27 @@ import (
 const ChatGPTProbeTimingsEnv = "LOCALCLASH_CHATGPT_PROBE_TIMINGS"
 
 type BulkQuality struct {
-	BelowTarget     int  `json:"below_target"`
-	ResolveFailures int  `json:"resolve_failures"`
-	RangeFailures   int  `json:"range_failures"`
-	Measured        int  `json:"measured"`
-	Reserves        int  `json:"reserves"`
-	UsedAllFallback bool `json:"used_all_fallback,omitempty"`
+	Sampling           *PoolSamplingQuality `json:"sampling,omitempty"`
+	TTFB               TTFBLatencySummary   `json:"ttfb"`
+	YouTube            YouTubeProbeSummary  `json:"youtube"`
+	HTTPSAttempts      int                  `json:"https_attempts"`
+	HTTPTimeouts       int                  `json:"http_timeouts"`
+	TransportErrors    int                  `json:"transport_errors"`
+	MediaProbed        int                  `json:"media_probed"`
+	MediaUnprobed      int                  `json:"media_unprobed"`
+	MediaExploredCount int                  `json:"media_explored_count"`
+	HTTPDurationMS     int64                `json:"http_duration_ms"`
+	MediaDurationMS    int64                `json:"media_duration_ms"`
+	HistoryMatches     int                  `json:"history_matches"`
+	ExploredCount      int                  `json:"explored_count"`
+	// Distinct definition/dialer fingerprints with reused local egress-only data.
+	EgressHistoryReused int  `json:"egress_history_reused"`
+	BelowTarget         int  `json:"below_target"`
+	ResolveFailures     int  `json:"resolve_failures"`
+	RangeFailures       int  `json:"range_failures"`
+	Measured            int  `json:"measured"`
+	Reserves            int  `json:"reserves"`
+	UsedAllFallback     bool `json:"used_all_fallback,omitempty"`
 }
 
 type PublicationAction string
@@ -109,9 +124,9 @@ type AutoQuality struct {
 	VideoDegradedSkipped *int `json:"youtube_degraded_skipped,omitempty"`
 }
 
-// AutoSamplingQuality separates geography acquisition from fresh qualification.
+// PoolSamplingQuality separates geography acquisition from fresh qualification.
 // Neither cached geography nor previous latency is evidence of current admission.
-type AutoSamplingQuality struct {
+type PoolSamplingQuality struct {
 	Strategy                string              `json:"strategy"`
 	Universe                int                 `json:"universe"`
 	MinimumProbes           int                 `json:"minimum_probes"`
@@ -123,18 +138,26 @@ type AutoSamplingQuality struct {
 	EgressDiscoveryFailed   int                 `json:"egress_discovery_failed"`
 	GeographyDurationMS     int64               `json:"geography_duration_ms"`
 	QualificationDurationMS int64               `json:"qualification_duration_ms"`
-	Probes                  []AutoProbeEvidence `json:"probes"`
+	Probes                  []PoolProbeEvidence `json:"probes"`
 }
 
-type AutoProbeEvidence struct {
-	Name           string   `json:"name"`
-	Position       int      `json:"position"`
-	Exploration    bool     `json:"exploration"`
-	Country        string   `json:"country,omitempty"`
-	DistanceKM     *float64 `json:"distance_km,omitempty"`
-	Qualified      bool     `json:"qualified"`
-	BasicQualified bool     `json:"basic_qualified"`
-	WorstTTFBNS    int64    `json:"worst_ttfb_ns"`
+// Keep the automatic pool's existing Go interface and JSON contract.
+type AutoSamplingQuality = PoolSamplingQuality
+type AutoProbeEvidence = PoolProbeEvidence
+
+type PoolProbeEvidence struct {
+	Name             string   `json:"name"`
+	Position         int      `json:"position"`
+	Exploration      bool     `json:"exploration"`
+	Country          string   `json:"country,omitempty"`
+	DistanceKM       *float64 `json:"distance_km,omitempty"`
+	Qualified        bool     `json:"qualified"`
+	BasicQualified   bool     `json:"basic_qualified"`
+	WorstTTFBNS      int64    `json:"worst_ttfb_ns"`
+	ThroughputMbps   *float64 `json:"throughput_mbps,omitempty"`
+	ThroughputTier   string   `json:"throughput_tier,omitempty"`
+	MediaStage       string   `json:"media_stage,omitempty"`
+	MediaExploration bool     `json:"media_exploration,omitempty"`
 }
 
 // AutoTTFBQuality compares admission rankings over the same qualified probes.

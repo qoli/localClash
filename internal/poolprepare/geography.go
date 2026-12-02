@@ -40,6 +40,14 @@ type autoGeoResult struct {
 // WAN uses DIRECT; exits use their own isolated listeners. Server IPs and
 // Mihomo's latency histories never substitute for observed egress addresses.
 func prepareAutoGeography(ctx context.Context, proxies []map[string]any, candidates []autoCandidate, history map[string]autoObservation, opts Options) (autoGeoResult, error) {
+	return preparePoolGeography(ctx, proxies, candidates, history, opts, func() error {
+		return writeAutoHistory(opts.RuntimeDir, candidates, history)
+	})
+}
+
+// Each pool owns its qualification history. Only the egress discovery and GEO
+// calculation are shared; persistence must not write another pool's history.
+func preparePoolGeography(ctx context.Context, proxies []map[string]any, candidates []autoCandidate, history map[string]autoObservation, opts Options, saveHistory func() error) (autoGeoResult, error) {
 	started := time.Now()
 	result := autoGeoResult{locations: make(map[string]autoGeography), fresh: make(map[string]bool)}
 	if len(candidates) == 0 {
@@ -97,7 +105,7 @@ func prepareAutoGeography(ctx context.Context, proxies []map[string]any, candida
 	if len(missing) > 0 && opts.RuntimeDir != "" {
 		// IP-only records survive a later qualification failure, but cannot
 		// activate warm ranking or qualify an admitted pool member.
-		if err := writeAutoHistory(opts.RuntimeDir, candidates, history); err != nil {
+		if err := saveHistory(); err != nil {
 			return result, err
 		}
 	}

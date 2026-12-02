@@ -8,7 +8,7 @@
         "mode": "auto",
         "capability": "youtube.sustained-download.v1",
         "optional": true,
-        "reason": "按 YouTube 视频分段的持续下载能力优选；合格至少 8 个时仅使用合格出口，不足 8 个时放行全部可选代理出口。",
+        "reason": "冷启动按实测出口与 WAN 的 GEO 距离安排探测，有本地历史后结合吞吐、首包记录、GEO 与最久未测轮替。先对全局至少 10% 且不少于 50 个候选测 Cloudflare 204、YouTube 204 与首包时间，再按排序逐个测视频分段，满 50 个合格出口即停止视频探测；不足时继续扩大探测。入池须通过当轮 HTTP 与视频测试，按吞吐稳定等级及两项 HTTPS 中较慢的首包时间排序；全局合格不足 8 个时放行全部可选代理出口。",
         "boundary": "youtube_sustained_subscription_nodes"
       },
       "🎯 手动选择": {

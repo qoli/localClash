@@ -2,16 +2,13 @@ package poolprepare
 
 import (
 	"bytes"
-	"context"
 	"fmt"
 	"io"
 	"net/http"
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
-	"localclash/internal/capability"
 	"localclash/internal/poolcontract"
 )
 
@@ -84,83 +81,12 @@ func TestYouTubeWarmRanges(t *testing.T) {
 	}
 }
 
-func TestBulkRotationAndStability(t *testing.T) {
-	early := time.Unix(1, 0)
-	nodes := []autoCandidate{{name: "steady"}, {name: "unseen"}, {name: "old failure"}}
-	history := map[string]bulkObservation{"steady": {Checked: early, Mbps: 25, PreviousMbps: 22}, "old failure": {Checked: early}}
-	next := bulkCandidates(nodes, history)
-	if len(next) != 2 || next[0].name != "steady" || next[1].name != "unseen" {
-		t.Fatalf("short subscription rotation: %+v", next)
-	}
-	if got := bulkCandidates(nodes[:1], history); len(got) != 1 || got[0].name != "steady" {
-		t.Fatal("small completed subscription stopped rechecking")
-	}
-	for i := 0; i < bulkBootstrapProbeCount; i++ {
-		name := fmt.Sprint(i)
-		nodes = append(nodes, autoCandidate{name: name})
-		history[name] = bulkObservation{Checked: early.Add(time.Hour), Mbps: 10}
-	}
-	if cold := bulkCandidates(nodes, nil); len(cold) != bulkBootstrapProbeCount {
-		t.Fatal("cold start size", len(cold))
-	}
-	next = bulkCandidates(nodes, history)
-	if len(next) != 2 || next[0].name != "steady" || next[1].name != "unseen" {
-		t.Fatalf("full pool rotation: %+v", next)
-	}
+func TestBulkThroughputStabilityTiers(t *testing.T) {
 	tiers := []bulkObservation{{Mbps: 21, PreviousMbps: 24}, {Mbps: 8, PreviousMbps: 40}, {Mbps: 45}, {Mbps: 8}, {Mbps: 2}}
 	if !slices.IsSortedFunc(tiers, func(a, b bulkObservation) int {
 		return int(10 * (poolcontract.BulkWeight(b.tier()) - poolcontract.BulkWeight(a.tier())))
 	}) {
 		t.Fatal("unstable tier outranks consistently sustained tier")
-	}
-}
-
-func TestYouTubeSelectionUsesQualificationFloorInsteadOfThirtyReserves(t *testing.T) {
-	var nodes []autoCandidate
-	var names []string
-	history := map[string]bulkObservation{}
-	for i := 0; i < 60; i++ {
-		name := fmt.Sprint(i)
-		names = append(names, name)
-		nodes = append(nodes, autoCandidate{name: name})
-		history[name] = bulkObservation{Mbps: 2 + float64(i)/100}
-	}
-	definition, err := definitionFor(poolcontract.BulkCapability, Options{EnhancedFilter: true})
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, measured := range []int{0, 7, 8, 12, len(names)} {
-		t.Run(fmt.Sprint(measured), func(t *testing.T) {
-			for i, name := range names {
-				history[name] = bulkObservation{Mbps: 2 + float64(i)/100}
-				if i < measured {
-					history[name] = bulkObservation{Mbps: 30, PreviousMbps: 28}
-				}
-			}
-			definition.Prefilter = prefilterFunc(func(context.Context, ProbeRequest) (ProbeReport, error) {
-				return bulkProbeReport(capability.Result{Profile: poolcontract.BulkCapability, Probed: len(names),
-					ObservedQualifiedCount: measured, UnavailableCount: len(names) - measured, BulkQuality: &capability.BulkQuality{}}, nodes, history), nil
-			})
-			result, err := runPrefilter(t.Context(), ProbeRequest{Names: names}, definition)
-			want := names[:measured]
-			if measured < 8 {
-				want = names
-			} else {
-				want = want[:min(len(want), poolcontract.QualifiedLimit)]
-			}
-			reserves := 0
-			if measured < 8 {
-				reserves = len(names) - measured
-			}
-			if err != nil || !slices.Equal(result.Qualified, want) || result.QualifiedCount != len(want) ||
-				result.BulkQuality.Measured != measured || result.BulkQuality.Reserves != reserves ||
-				result.BulkQuality.UsedAllFallback != (measured < 8) {
-				t.Fatalf("unexpected selected members or evidence: %+v, %v", result, err)
-			}
-			if measured < 8 && result.BulkTiers["59"] != "reserve" {
-				t.Fatal("unqualified admitted member lacks its reserve marker")
-			}
-		})
 	}
 }
 
@@ -187,44 +113,5 @@ func TestYouTubeBasicQualificationPreservesAliasesAndExcludesHelpers(t *testing.
 	_, published, err := poolcontract.ResultProviderData(pool, input, result)
 	if err != nil || len(published) != len(names) || published[59] != "YT/reserve alias-59" {
 		t.Fatalf("wrong fallback publication: %v, %v", published, err)
-	}
-}
-
-func TestYouTubeHistoryQualificationRemainsDistinctFromCurrentProbes(t *testing.T) {
-	var names []string
-	var nodes []autoCandidate
-	history := make(map[string]bulkObservation)
-	for i := range 12 {
-		name := fmt.Sprint(i)
-		names = append(names, name)
-		nodes = append(nodes, autoCandidate{name: name})
-		if i < 8 {
-			history[name] = bulkObservation{Mbps: 30, PreviousMbps: 28}
-		}
-	}
-	definition, err := definitionFor(poolcontract.BulkCapability, Options{EnhancedFilter: true})
-	if err != nil {
-		t.Fatal(err)
-	}
-	definition.Prefilter = prefilterFunc(func(context.Context, ProbeRequest) (ProbeReport, error) {
-		return bulkProbeReport(capability.Result{Profile: poolcontract.BulkCapability, Probed: 2,
-			ObservedQualifiedCount: 1, UnavailableCount: 1, BulkQuality: &capability.BulkQuality{}}, nodes, history), nil
-	})
-	result, err := runPrefilter(t.Context(), ProbeRequest{Names: names}, definition)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !slices.Equal(result.Qualified, names[:8]) || result.Selection.Stage != StageYouTube || result.Selection.QualifiedCount != 8 ||
-		result.ObservedQualifiedCount != 1 || result.RetainedCount != 7 || result.BulkQuality.Measured != 8 || result.BulkQuality.Reserves != 0 {
-		t.Fatalf("history evidence or current measurements became reserve fills: %+v / %+v", result, result.Selection)
-	}
-	input := poolcontract.Input{}
-	for _, name := range names {
-		input.Proxies = append(input.Proxies, map[string]any{"name": name, "type": "http"})
-	}
-	pool, _ := poolcontract.Lookup(poolcontract.BulkCapability)
-	_, published, err := poolcontract.ResultProviderData(pool, input, result)
-	if err != nil || len(published) != 8 || published[0] != "YT/4K-stable 0" || published[7] != "YT/4K-stable 7" {
-		t.Fatalf("qualified membership or measured tiers changed: %v, %v", published, err)
 	}
 }
