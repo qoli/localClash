@@ -53,6 +53,18 @@ func Qualify(ctx context.Context, pool poolcontract.Pool, input poolcontract.Inp
 	if opts.Concurrency == 0 {
 		opts.Concurrency = DefaultConcurrency
 	}
+	if pool.Capability == poolcontract.BulkCapability && !opts.EnhancedFilter {
+		if err := ctx.Err(); err != nil {
+			return capability.Result{}, err
+		}
+		result := poolcontract.BulkSeed(names)
+		if opts.RuntimeDir != "" {
+			if err := writeProbeEvidence(bulkProbeEvidencePath(opts.RuntimeDir), input.Revision, result); err != nil {
+				return capability.Result{}, fmt.Errorf("record YouTube pool bootstrap: %w", err)
+			}
+		}
+		return result, nil
+	}
 	definition, err := definitionFor(pool.Capability, opts)
 	if err != nil {
 		return capability.Result{}, err
@@ -78,6 +90,9 @@ func runPrefilter(ctx context.Context, request ProbeRequest, definition PoolDefi
 		return capability.Result{}, err
 	}
 	result := report.Stages[decision.stage].Measurements
+	if result.Profile == poolcontract.BulkCapability {
+		result.Phase = capability.PhaseQualification
+	}
 	result.Qualified = decision.Members
 	result.QualifiedCount = len(decision.Members)
 	result.RetainedCount += decision.Summary.FallbackCount

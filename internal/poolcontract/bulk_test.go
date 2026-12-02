@@ -6,6 +6,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"localclash/internal/capability"
 )
 
 func TestBulkBootstrapPreservesEverySelectableExit(t *testing.T) {
@@ -20,6 +22,9 @@ func TestBulkBootstrapPreservesEverySelectableExit(t *testing.T) {
 		result := BulkSeed(names)
 		if !slices.Equal(result.Qualified, names) || result.QualifiedCount != count || result.BulkQuality.Reserves != count || result.ObservedQualifiedCount != 0 {
 			t.Fatalf("bootstrap changed the universe or fabricated measurements: %+v", result)
+		}
+		if result.Phase != capability.PhaseBootstrap || result.BulkQuality.UsedAllFallback || result.Selection.Reason != "awaiting_enhanced_probe" || result.Selection.FallbackCount != 0 {
+			t.Fatalf("unmeasured bootstrap was reported as a failed qualification: %+v", result)
 		}
 		pool, _ := Lookup(BulkCapability)
 		data, published, err := ResultProviderData(pool, input, result)
@@ -46,7 +51,7 @@ func TestBulkBootstrapPreservesEverySelectableExit(t *testing.T) {
 func TestPreparedBulkProviderRejectsPreSamplingSnapshots(t *testing.T) {
 	pool, _ := Lookup(BulkCapability)
 	path := filepath.Join(t.TempDir(), "bulk.yaml")
-	for _, version := range []int{1, 2, 3} {
+	for _, version := range []int{1, 2, 3, 4} {
 		legacy := []byte(fmt.Sprintf(`{"x-localclash-qualification-version":%d,"proxies":[{"name":"YT/reserve old","type":"http"}]}`, version))
 		if err := WriteFile(path, legacy); err != nil {
 			t.Fatal(err)
@@ -66,7 +71,18 @@ func TestPreparedBulkProviderRejectsPreSamplingSnapshots(t *testing.T) {
 	if err := WriteFile(path, data); err != nil {
 		t.Fatal(err)
 	}
+	if ready, err := PreparedProvider(pool, path); err != nil || ready {
+		t.Fatalf("unmeasured bootstrap reused as qualification: ready=%t error=%v", ready, err)
+	}
+	measured := capability.Result{Phase: capability.PhaseQualification, Qualified: []string{"exit"}, BulkTiers: map[string]string{"exit": "HD"}}
+	data, _, err = ResultProviderData(pool, input, measured)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteFile(path, data); err != nil {
+		t.Fatal(err)
+	}
 	if ready, err := PreparedProvider(pool, path); err != nil || !ready {
-		t.Fatalf("current bulk provider not reusable: ready=%t error=%v", ready, err)
+		t.Fatalf("current measured bulk provider not reusable: ready=%t error=%v", ready, err)
 	}
 }

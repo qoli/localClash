@@ -35,9 +35,11 @@ func BulkSmartPriority() []smartpolicy.Rule { return smartpolicy.Clone(bulkPrior
 // BulkSeed is an unfiltered bootstrap. It preserves every selectable exit and
 // makes no throughput qualification claim.
 func BulkSeed(names []string) capability.Result {
-	result := capability.Result{Profile: BulkCapability, Candidates: len(names), UnprobedCount: len(names),
+	result := capability.Result{Profile: BulkCapability, Phase: capability.PhaseBootstrap, Candidates: len(names), UnprobedCount: len(names),
 		Qualified: slices.Clone(names), QualifiedCount: len(names), RetainedCount: len(names),
-		BulkQuality: &capability.BulkQuality{Reserves: len(names), UsedAllFallback: true}, BulkTiers: map[string]string{}}
+		BulkQuality: &capability.BulkQuality{Reserves: len(names)}, BulkTiers: map[string]string{},
+		Selection: &capability.SelectionDecision{Stage: capability.PhaseBootstrap, SelectedCount: len(names),
+			Reason: "awaiting_enhanced_probe", Action: capability.Publish}}
 	for _, name := range names {
 		result.BulkTiers[name] = "reserve"
 	}
@@ -47,7 +49,7 @@ func BulkSeed(names []string) capability.Result {
 // Materialize the measured rank in provider order for Meta fallback and in
 // the provider-local adapter name for Smart policy-priority.
 func ResultProviderData(pool Pool, input Input, result capability.Result) ([]byte, []string, error) {
-	if pool.Capability != BulkCapability || len(result.Qualified) == 0 {
+	if pool.Capability != BulkCapability {
 		return ProviderData(pool, input, result.Qualified, result.StatsigCountries)
 	}
 
@@ -56,7 +58,8 @@ func ResultProviderData(pool Pool, input Input, result capability.Result) ([]byt
 		return nil, nil, err
 	}
 	registered, _ := Lookup(pool.Capability)
-	data, err := json.Marshal(providerDocument{QualificationVersion: registered.QualificationVersion, Proxies: proxies})
+	data, err := json.Marshal(providerDocument{QualificationVersion: registered.QualificationVersion,
+		QualificationPhase: result.Phase, Proxies: proxies})
 	return data, names, err
 }
 

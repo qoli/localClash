@@ -7,6 +7,11 @@ import (
 
 const ChatGPTProbeTimingsEnv = "LOCALCLASH_CHATGPT_PROBE_TIMINGS"
 
+const (
+	PhaseBootstrap     = "bootstrap"
+	PhaseQualification = "qualification"
+)
+
 type BulkQuality struct {
 	Sampling           *PoolSamplingQuality `json:"sampling,omitempty"`
 	TTFB               TTFBLatencySummary   `json:"ttfb"`
@@ -62,6 +67,7 @@ type GeoIPOrder struct {
 }
 
 type Result struct {
+	Phase               string            `json:"phase,omitempty"`
 	BulkQuality         *BulkQuality      `json:"youtube_bulk,omitempty"`
 	BulkTiers           map[string]string `json:"-"`
 	Profile             string            `json:"profile"`

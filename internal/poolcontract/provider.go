@@ -7,6 +7,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"localclash/internal/capability"
 )
 
 const (
@@ -16,6 +18,7 @@ const (
 type providerDocument struct {
 	Proxies              []map[string]any `json:"proxies"`
 	QualificationVersion int              `json:"x-localclash-qualification-version,omitempty"`
+	QualificationPhase   string           `json:"x-localclash-qualification-phase,omitempty"`
 }
 
 func PreparedProvider(pool Pool, path string) (bool, error) {
@@ -25,7 +28,11 @@ func PreparedProvider(pool Pool, path string) (bool, error) {
 		return err == nil, err
 	}
 	document, err := readProvider(path)
-	return document.QualificationVersion == registered.QualificationVersion && len(document.Proxies) > 0, err
+	ready := document.QualificationVersion == registered.QualificationVersion && len(document.Proxies) > 0
+	if pool.Capability == BulkCapability {
+		ready = ready && document.QualificationPhase == capability.PhaseQualification
+	}
+	return ready, err
 }
 
 // ReadProviderProxies reads definitions from a previously written pool.

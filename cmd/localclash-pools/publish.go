@@ -98,6 +98,12 @@ func (live *activeRuntime) smartVideoDegradations(ctx context.Context, name stri
 }
 
 func refresh(ctx context.Context, workDir string, enhancedFilter bool, since time.Time) ([]capability.Result, error) {
+	return refreshProfiles(ctx, workDir, enhancedFilter, since, nil)
+}
+
+// A startup catch-up refreshes only missing qualifications; periodic rounds
+// continue to refresh every enabled pool.
+func refreshProfiles(ctx context.Context, workDir string, enhancedFilter bool, since time.Time, profiles []string) ([]capability.Result, error) {
 	live, data, err := readActiveRuntime(workDir)
 	if err != nil {
 		return nil, err
@@ -106,6 +112,11 @@ func refresh(ctx context.Context, workDir string, enhancedFilter bool, since tim
 	input, pools, err := decodePoolConfig(data)
 	if err != nil || len(pools) == 0 {
 		return nil, err
+	}
+	if len(profiles) > 0 {
+		pools = slices.DeleteFunc(pools, func(pool poolcontract.Pool) bool {
+			return !slices.Contains(profiles, pool.Capability)
+		})
 	}
 	for _, pool := range pools {
 		if _, err := live.members(ctx, pool); err != nil {

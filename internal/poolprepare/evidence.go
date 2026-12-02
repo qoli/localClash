@@ -33,7 +33,11 @@ func bulkProbeEvidencePath(runtimeDir string) string {
 }
 
 func writeProbeEvidence(path, revision string, result capability.Result) error {
-	data, err := json.Marshal(autoProbeEvidence{Version: 1, Phase: "qualification", InputRevision: revision,
+	phase := result.Phase
+	if phase == "" {
+		phase = capability.PhaseQualification
+	}
+	data, err := json.Marshal(autoProbeEvidence{Version: 1, Phase: phase, InputRevision: revision,
 		CompletedAt: time.Now().UTC(), Result: result})
 	if err != nil {
 		return err

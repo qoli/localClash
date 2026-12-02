@@ -38,7 +38,7 @@ var registeredPools = []Pool{
 	{Capability: ChatGPTUSCapability, Provider: "localclash-qualified-chatgpt-us", QualificationVersion: 1},
 	{Capability: ChatGPTTWCapability, Provider: "localclash-qualified-chatgpt-tw", QualificationVersion: 1},
 	{Capability: SMTPCapability, Provider: "localclash-qualified-smtp", QualificationVersion: 3},
-	{Capability: BulkCapability, Provider: "localclash-qualified-youtube-bulk", QualificationVersion: 4},
+	{Capability: BulkCapability, Provider: "localclash-qualified-youtube-bulk", QualificationVersion: 5},
 }
 
 func All() []Pool { return slices.Clone(registeredPools) }

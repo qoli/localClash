@@ -27,10 +27,6 @@ func (filter bulkPrefilter) Probe(ctx context.Context, request ProbeRequest) (Pr
 	input, names, opts := request.Input, request.Names, request.Options
 	result := capability.Result{Profile: poolcontract.BulkCapability, Candidates: len(names),
 		BulkQuality: &capability.BulkQuality{}, BulkTiers: map[string]string{}}
-	if !opts.EnhancedFilter {
-		result.UnprobedCount = len(names)
-		return ProbeReport{Stages: []ProbeStage{{ID: StageYouTube, Measurements: result}}}, nil
-	}
 	candidates, err := autoPoolCandidates(input.Proxies, names)
 	if err != nil {
 		return ProbeReport{}, err

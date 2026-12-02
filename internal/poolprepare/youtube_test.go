@@ -2,9 +2,13 @@ package poolprepare
 
 import (
 	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -90,7 +94,7 @@ func TestBulkThroughputStabilityTiers(t *testing.T) {
 	}
 }
 
-func TestYouTubeBasicQualificationPreservesAliasesAndExcludesHelpers(t *testing.T) {
+func TestYouTubeBootstrapPreservesAliasesWithoutClaimingQualification(t *testing.T) {
 	proxies := []map[string]any{{"name": "relay", "type": "ss", "server": "relay.example"}}
 	var names []string
 	for i := range 60 {
@@ -103,15 +107,32 @@ func TestYouTubeBasicQualificationPreservesAliasesAndExcludesHelpers(t *testing.
 		t.Fatal(err)
 	}
 	pool, _ := poolcontract.Lookup(poolcontract.BulkCapability)
-	result, err := Qualify(t.Context(), pool, input, Options{})
+	runtimeDir := t.TempDir()
+	result, err := Qualify(t.Context(), pool, input, Options{RuntimeDir: runtimeDir})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Equal(result.Qualified, names) || result.Selection.Stage != StageAll || result.Probed != 0 || result.ObservedQualifiedCount != 0 || result.RetainedCount != len(names) {
+	if !slices.Equal(result.Qualified, names) || result.Phase != "bootstrap" || result.Selection.Stage != "bootstrap" || result.BulkQuality.UsedAllFallback || result.Selection.FallbackCount != 0 || result.Probed != 0 || result.ObservedQualifiedCount != 0 || result.RetainedCount != len(names) {
 		t.Fatalf("unfiltered pool lost exits or claimed measurements: %+v", result)
 	}
 	_, published, err := poolcontract.ResultProviderData(pool, input, result)
 	if err != nil || len(published) != len(names) || published[59] != "YT/reserve alias-59" {
 		t.Fatalf("wrong fallback publication: %v, %v", published, err)
+	}
+	data, err := os.ReadFile(bulkProbeEvidencePath(runtimeDir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var evidence autoProbeEvidence
+	if err := json.Unmarshal(data, &evidence); err != nil || evidence.Phase != "bootstrap" || evidence.Result.Phase != "bootstrap" {
+		t.Fatalf("bootstrap recorded as measured qualification: %+v, %v", evidence, err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if canceled, err := Qualify(ctx, pool, input, Options{RuntimeDir: runtimeDir}); !errors.Is(err, context.Canceled) || canceled.Selection != nil {
+		t.Fatalf("canceled initialization produced bootstrap publication: %+v, %v", canceled, err)
+	}
+	if after, err := os.ReadFile(bulkProbeEvidencePath(runtimeDir)); err != nil || !bytes.Equal(data, after) {
+		t.Fatalf("cancellation overwrote previous evidence: %v", err)
 	}
 }

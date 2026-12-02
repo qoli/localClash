@@ -42,7 +42,7 @@ func Prepare(ctx context.Context, input poolcontract.Input, pools []poolcontract
 		for _, pool := range pools {
 
 			path := filepath.Join(opts.RuntimeDir, pool.Path(input.Revision))
-			if !opts.Force && !opts.EnhancedFilter {
+			if !opts.Force && (!opts.EnhancedFilter || pool.Capability == poolcontract.BulkCapability) {
 				ready, err := poolcontract.PreparedProvider(pool, path)
 				if ready {
 					continue
@@ -65,7 +65,13 @@ func Prepare(ctx context.Context, input poolcontract.Input, pools []poolcontract
 		probeOpts.ProbeDir = stage
 		probeOpts.ChatGPTRound = chatgptavailable.NewProbeRound()
 		qualifyPreparations(pending, func(pool poolcontract.Pool) (capability.Result, error) {
-			return Qualify(ctx, pool, input, probeOpts)
+			poolOpts := probeOpts
+			// Callers include this optional pool only when it is enabled. Its
+			// initialization needs the same HTTP and video proof as refresh.
+			if pool.Capability == poolcontract.BulkCapability {
+				poolOpts.EnhancedFilter = true
+			}
+			return Qualify(ctx, pool, input, poolOpts)
 		})
 		var failures error
 		for _, item := range pending {

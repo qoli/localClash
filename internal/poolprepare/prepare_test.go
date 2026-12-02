@@ -98,3 +98,41 @@ func TestPrepareRechecksAutoProviderFromPreviousQualification(t *testing.T) {
 		t.Fatalf("enhanced preparation reused a basic provider: %v", err)
 	}
 }
+
+func TestPrepareBulkAttemptsQualificationAndPreservesPreviousProviderOnFailure(t *testing.T) {
+	pool, _ := poolcontract.Lookup(poolcontract.BulkCapability)
+	input, err := poolcontract.NewInput([]map[string]any{{"name": "node", "type": "ss"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	runtimeDir := t.TempDir()
+	path := filepath.Join(runtimeDir, pool.Path(input.Revision))
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	previous := []byte(`{"x-localclash-qualification-version":3,"proxies":[{"name":"YT/HD node","type":"ss"}]}`)
+	if err := poolcontract.WriteFile(path, previous); err != nil {
+		t.Fatal(err)
+	}
+	_, err = Prepare(t.Context(), input, []poolcontract.Pool{pool}, Options{RuntimeDir: runtimeDir, CorePath: filepath.Join(runtimeDir, "missing-core")})
+	if err == nil || !strings.Contains(err.Error(), "YouTube pool geography") {
+		t.Fatalf("initialization did not attempt actual bulk qualification: %v", err)
+	}
+	if got, err := os.ReadFile(path); err != nil || !bytes.Equal(got, previous) {
+		t.Fatalf("failed initialization replaced the previous provider: %v", err)
+	}
+	measured := capability.Result{Phase: capability.PhaseQualification, Qualified: []string{"node"}, BulkTiers: map[string]string{"node": "HD"}}
+	current, _, err := poolcontract.ResultProviderData(pool, input, measured)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := poolcontract.WriteFile(path, current); err != nil {
+		t.Fatal(err)
+	}
+	for _, enhanced := range []bool{false, true} {
+		got, err := Prepare(t.Context(), input, []poolcontract.Pool{pool}, Options{RuntimeDir: runtimeDir, EnhancedFilter: enhanced})
+		if err != nil || len(got) != 0 {
+			t.Fatalf("measured bulk initialization unexpectedly re-probed: %+v, %v", got, err)
+		}
+	}
+}
