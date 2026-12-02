@@ -19,8 +19,68 @@
         ],
         "reason": "Steam 默认走自动选择，保留手动、直连和地区出口处理商店、社区或网络异常。",
         "boundary": "business_to_exit_layer"
+      },
+      "📺 Steam 直播": {
+        "mode": "manual",
+        "exits": [
+          "🌐 全球直连",
+          "⚡ 自动选择",
+          "🎯 手动选择",
+          "🇭🇰 香港节点",
+          "🇺🇸 美国节点",
+          "🇯🇵 日本节点",
+          "🇸🇬 新加坡节点",
+          "🇹🇼 台湾节点",
+          "🇰🇷 韩国节点"
+        ],
+        "reason": "Steam 直播专用域名默认全球直连，可独立切换出口；与游戏下载共用的缓存和 CDN 域名继续按下载直连处理。",
+        "boundary": "business_to_exit_layer"
       }
     },
+    "custom_rules": [
+      {
+        "id": "steam-broadcast-hosts",
+        "target": "📺 Steam 直播",
+        "reason": "Route dedicated Steam broadcast and chat hosts before shared download CDN and Steam service rules.",
+        "rules": [
+          {
+            "type": "domain_suffix",
+            "value": "broadcast.steamcontent.com"
+          },
+          {
+            "type": "domain_suffix",
+            "value": "chat.steamcontent.com"
+          },
+          {
+            "type": "domain",
+            "value": "broadcast.st.dl.eccdnx.com"
+          },
+          {
+            "type": "domain",
+            "value": "steambroadcast.akamaized.net"
+          },
+          {
+            "type": "domain",
+            "value": "steambroadcast-test.akamaized.net"
+          },
+          {
+            "type": "domain",
+            "value": "steambroadcastchat.akamaized.net"
+          }
+        ]
+      },
+      {
+        "id": "steam-shared-cdn-download-direct",
+        "target": "DIRECT",
+        "reason": "Keep Steam game downloads and broadcasts sharing cache or CDN hosts direct before the Steam store and community selector.",
+        "rules": [
+          {
+            "type": "domain_suffix",
+            "value": "steamcontent.com"
+          }
+        ]
+      }
+    ],
     "packs": [
       {
         "source": "v2fly-dlc",
