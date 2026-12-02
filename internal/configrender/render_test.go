@@ -1010,7 +1010,7 @@ func TestRenderChatGPTSmartUsesMeasuredCountryWithLegacyPolicy(t *testing.T) {
 	}
 	opts := Options{SourcePath: paths.subscription, OutputPath: filepath.Join(paths.dir, "country.yaml"),
 		Selection: &selection, RulesCacheDir: paths.cacheDir, RuntimeProfilePath: profile, PoolsEnabled: &enabled, Force: true}
-	pool, _ := poolcontract.Lookup(poolcontract.ChatGPTCapability)
+	pool, _ := poolcontract.Lookup(poolcontract.ChatGPTUSCapability)
 	for _, core := range []string{runtimeprofile.CoreSmart, runtimeprofile.CoreMeta} {
 		t.Run(core, func(t *testing.T) {
 			if _, err := runtimeprofile.Configure(profile, "", core); err != nil {

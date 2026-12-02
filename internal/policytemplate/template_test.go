@@ -279,7 +279,7 @@ func TestRealLocalClashDefaultTemplateIsLayered(t *testing.T) {
 		t.Fatalf("香港节点 group = %+v, want optional region selector", config.ProxyGroups["🇭🇰 香港节点"])
 	}
 	chatGPTUSPriority := config.ProxyGroups["ChatGPT 美國優先"]
-	if chatGPTUSPriority.Mode != "auto" || chatGPTUSPriority.Capability != "openai.chatgpt.oauth_statsig.v1" || !chatGPTUSPriority.Optional {
+	if chatGPTUSPriority.Mode != "auto" || chatGPTUSPriority.Capability != poolcontract.ChatGPTUSCapability || !chatGPTUSPriority.Optional {
 		t.Fatalf("ChatGPT 美國優先 group = %+v, want optional ChatGPT capability auto group", chatGPTUSPriority)
 	}
 	wantPriority := []smartpolicy.Rule{
@@ -293,6 +293,9 @@ func TestRealLocalClashDefaultTemplateIsLayered(t *testing.T) {
 		t.Fatalf("ChatGPT 美國優先 smart priority = %#v, want %#v", chatGPTUSPriority.SmartPriority, wantPriority)
 	}
 	chatGPTTWPriority := config.ProxyGroups["ChatGPT 台灣優先"]
+	if chatGPTTWPriority.Capability != poolcontract.ChatGPTTWCapability {
+		t.Fatalf("Taiwan priority did not get an independent capability: %+v", chatGPTTWPriority)
+	}
 	wantTWPriority := []smartpolicy.Rule{
 		{Label: "TW", Pattern: `^TW$`, Factor: 5},
 		{Label: "SG", Pattern: `^SG$`, Factor: 4},
@@ -304,6 +307,7 @@ func TestRealLocalClashDefaultTemplateIsLayered(t *testing.T) {
 		t.Fatalf("ChatGPT 台灣優先 smart priority = %#v, want %#v", chatGPTTWPriority.SmartPriority, wantTWPriority)
 	}
 	chatGPTTWPriority.SmartPriority = chatGPTUSPriority.SmartPriority
+	chatGPTTWPriority.Capability = chatGPTUSPriority.Capability
 	if !reflect.DeepEqual(chatGPTTWPriority, chatGPTUSPriority) {
 		t.Fatal("ChatGPT 台灣優先 differs from its US mirror beyond country priorities")
 	}

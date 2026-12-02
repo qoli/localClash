@@ -31,7 +31,11 @@ func Prepare(ctx context.Context, opts Options, cfg localconfig.Config, doc map[
 	profiles := make([]string, 0, len(cfg.ProxyGroups))
 	for _, group := range cfg.ProxyGroups {
 		if group.Capability != poolcontract.BulkCapability || opts.EnhancedFilter {
-			profiles = append(profiles, group.Capability)
+			profile := group.Capability
+			if pool, ok := poolcontract.ResolveGroup(profile, group.SmartPriority); ok {
+				profile = pool.Capability
+			}
+			profiles = append(profiles, profile)
 		}
 	}
 	return PrepareProfiles(ctx, opts, profiles, doc)

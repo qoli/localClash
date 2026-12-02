@@ -59,6 +59,7 @@ type MihomoOptions struct {
 	StatsigClientKey     string
 	DNSOverHTTPSEndpoint string
 	EnhancedFilter       bool
+	Round                *ProbeRound
 }
 
 type MihomoProber struct {
@@ -69,6 +70,7 @@ type MihomoProber struct {
 	probeIPPaths func(context.Context, *http.Client) IPVerification
 	probeStreams func(context.Context, *http.Client) *streamVerification
 	streamSlots  chan struct{}
+	batchProbe   func(context.Context, []Candidate, int, int, map[netip.Addr]string, map[string]Observation) ([]Observation, error)
 }
 
 func RebuildWithMihomo(ctx context.Context, proxies []map[string]any, corePath, runtimeParent, snapshotPath string) (Result, error) {
@@ -150,6 +152,12 @@ func (p *MihomoProber) Probe(ctx context.Context, candidates []Candidate, qualif
 	if len(candidates) == 0 {
 		return nil, errors.New("ChatGPT capability probe candidates are required")
 	}
+	if p.options.Round != nil {
+		if err := p.options.Round.acquire(ctx); err != nil {
+			return nil, err
+		}
+		defer p.options.Round.release()
+	}
 	var observations []Observation
 	var countries map[netip.Addr]string
 	if p.timings != nil && p.options.GeoIPPath != "" {
@@ -171,9 +179,31 @@ func (p *MihomoProber) Probe(ctx context.Context, candidates []Candidate, qualif
 				break
 			}
 		}
-		result, err := p.probeBatch(ctx, batch, len(observations), remaining, countries)
+		cached := make(map[string]Observation)
+		if p.options.Round != nil {
+			for _, candidate := range batch {
+				if observation, ok := p.options.Round.observations[candidate.Fingerprint]; ok {
+					cached[candidate.Fingerprint] = observation
+				}
+			}
+		}
+		probe := p.batchProbe
+		if probe == nil {
+			probe = p.probeBatch
+		}
+		result, err := probe(ctx, batch, len(observations), remaining, countries, cached)
 		if err != nil {
 			return nil, err
+		}
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		for index := range result {
+			observation := &result[index]
+			_, observation.Reused = cached[observation.Fingerprint]
+			if p.options.Round != nil {
+				p.options.Round.observations[observation.Fingerprint] = *observation
+			}
 		}
 		observations = append(observations, result...)
 		for _, observation := range result {
@@ -185,15 +215,20 @@ func (p *MihomoProber) Probe(ctx context.Context, candidates []Candidate, qualif
 	return observations, nil
 }
 
-func (p *MihomoProber) probeBatch(ctx context.Context, candidates []Candidate, offset, needed int, countries map[netip.Addr]string) ([]Observation, error) {
+func (p *MihomoProber) probeBatch(ctx context.Context, candidates []Candidate, offset, needed int, countries map[netip.Addr]string, cached map[string]Observation) ([]Observation, error) {
 	started := time.Now()
-	names := make([]string, len(candidates))
+	var names []string
+	listeners := make([]int, len(candidates))
 	definitions := p.options.Definitions
 	if len(definitions) == 0 {
 		definitions = make([]map[string]any, 0, len(candidates))
 	}
 	for index, candidate := range candidates {
-		names[index] = candidate.Name
+		if _, exists := cached[candidate.Fingerprint]; exists {
+			continue
+		}
+		listeners[index] = len(names)
+		names = append(names, candidate.Name)
 		if len(p.options.Definitions) == 0 {
 			candidateDefinitions := candidate.Definitions
 			if len(candidateDefinitions) == 0 {
@@ -202,17 +237,21 @@ func (p *MihomoProber) probeBatch(ctx context.Context, candidates []Candidate, o
 			definitions = append(definitions, candidateDefinitions...)
 		}
 	}
-	definitions = proxyprobe.RequiredDefinitions(definitions, names)
-	session, err := proxyprobe.Start(ctx, definitions, names, proxyprobe.Options{
-		CorePath: p.options.CorePath, RuntimeParent: p.options.RuntimeParent,
-		RuntimePrefix: "chatgpt-probe-", ListenerPrefix: "chatgpt-probe",
-	})
-	if err != nil {
-		p.recordTiming(ctx, started, probeTiming{Phase: "session_start", Candidates: len(candidates), Definitions: len(definitions), Outcome: "error"}, nil)
-		return nil, err
+	var session *proxyprobe.Session
+	if len(names) > 0 {
+		definitions = proxyprobe.RequiredDefinitions(definitions, names)
+		var err error
+		session, err = proxyprobe.Start(ctx, definitions, names, proxyprobe.Options{
+			CorePath: p.options.CorePath, RuntimeParent: p.options.RuntimeParent,
+			RuntimePrefix: "chatgpt-probe-", ListenerPrefix: "chatgpt-probe",
+		})
+		if err != nil {
+			p.recordTiming(ctx, started, probeTiming{Phase: "session_start", Candidates: len(names), Definitions: len(definitions), Outcome: "error"}, nil)
+			return nil, err
+		}
+		p.recordTiming(ctx, started, probeTiming{Phase: "session_start", Candidates: len(names), Definitions: len(definitions), Outcome: "ready"}, nil)
+		defer session.Close()
 	}
-	p.recordTiming(ctx, started, probeTiming{Phase: "session_start", Candidates: len(candidates), Definitions: len(definitions), Outcome: "ready"}, nil)
-	defer session.Close()
 
 	observations := make([]Observation, len(candidates))
 	batch := proxyprobe.RunUntilQualified(ctx, len(candidates), p.options.Concurrency, needed, func(ctx context.Context, index int) bool {
@@ -222,18 +261,22 @@ func (p *MihomoProber) probeBatch(ctx context.Context, candidates []Candidate, o
 		if p.timings != nil {
 			candidateCtx = context.WithValue(ctx, timingCandidate, offset+index+1)
 		}
-		client, clientErr := session.HTTPClient(index, p.options.RequestTimeout, true)
-		if clientErr != nil {
-			observation := Observation{Fingerprint: candidate.Fingerprint}
-			if p.options.EnhancedFilter {
-				observation.StatsigStatus, observation.StatsigError = statsigTransportFailure, clientErr.Error()
-			} else {
-				observation.OAuthAdmissionStatus, observation.OAuthError = oauthTransportFailure, clientErr.Error()
-			}
+		if observation, ok := cached[candidate.Fingerprint]; ok {
 			observations[index] = observation
 		} else {
-			observations[index] = p.probeCandidate(candidateCtx, candidate, client)
-			client.CloseIdleConnections()
+			client, clientErr := session.HTTPClient(listeners[index], p.options.RequestTimeout, true)
+			if clientErr != nil {
+				observation := Observation{Fingerprint: candidate.Fingerprint}
+				if p.options.EnhancedFilter {
+					observation.StatsigStatus, observation.StatsigError = statsigTransportFailure, clientErr.Error()
+				} else {
+					observation.OAuthAdmissionStatus, observation.OAuthError = oauthTransportFailure, clientErr.Error()
+				}
+				observations[index] = observation
+			} else {
+				observations[index] = p.probeCandidate(candidateCtx, candidate, client)
+				client.CloseIdleConnections()
+			}
 		}
 		if p.timings != nil {
 			p.recordTiming(candidateCtx, started, candidateTiming(candidate, countries, observations[index]), nil)
@@ -243,8 +286,10 @@ func (p *MihomoProber) probeBatch(ctx context.Context, candidates []Candidate, o
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if err := session.Err(); err != nil {
-		return nil, err
+	if session != nil {
+		if err := session.Err(); err != nil {
+			return nil, err
+		}
 	}
 	slices.Sort(batch.Completed)
 	completed := make([]Observation, 0, len(batch.Completed))

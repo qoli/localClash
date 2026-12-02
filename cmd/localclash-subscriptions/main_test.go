@@ -64,7 +64,7 @@ func TestStandaloneRefreshAndQualifyPreparedRevision(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, profile := range []string{poolcontract.AutoCapability, poolcontract.ChatGPTCapability} {
+	for _, profile := range []string{poolcontract.AutoCapability, poolcontract.ChatGPTUSCapability, poolcontract.ChatGPTTWCapability} {
 		pool, _ := poolcontract.Lookup(profile)
 		path := filepath.Join(runtime, pool.Path(input.Revision))
 		data, _, err := poolcontract.ProviderData(pool, input, []string{"test-node"}, nil)
@@ -85,7 +85,7 @@ func TestStandaloneRefreshAndQualifyPreparedRevision(t *testing.T) {
 	if err := json.Unmarshal(call("qualify", "", "--mihomo", filepath.Join(workspace, "unused-mihomo")), &out); err != nil {
 		t.Fatal(err)
 	}
-	if !out.OK || out.Result.Revision != input.Revision || out.Result.Proxies != 1 || len(out.Result.Pools) != 2 {
+	if !out.OK || out.Result.Revision != input.Revision || out.Result.Proxies != 1 || len(out.Result.Pools) != 3 {
 		t.Fatalf("unexpected qualification result %+v", out)
 	}
 	for _, pool := range out.Result.Pools {

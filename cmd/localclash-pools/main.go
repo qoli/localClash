@@ -15,6 +15,7 @@ import (
 	_ "time/tzdata"
 
 	"localclash/internal/capability"
+	"localclash/internal/chatgptavailable"
 	"localclash/internal/poolcontract"
 	"localclash/internal/poolprepare"
 	"localclash/internal/runtimesupervision"
@@ -119,6 +120,7 @@ func rebuild(ctx context.Context, input poolcontract.Input, pools []poolcontract
 		}
 		defer os.RemoveAll(stage)
 		opts := poolprepare.Options{CorePath: live.state.LauncherPath, RuntimeDir: workDir, ProbeDir: stage, EnhancedFilter: enhancedFilter}
+		opts.ChatGPTRound = chatgptavailable.NewProbeRound()
 		var failures error
 		for _, pool := range pools {
 			if pool.Capability == poolcontract.BulkCapability && !enhancedFilter {
@@ -171,6 +173,7 @@ type scheduleStatus struct {
 	AutoQuality      *capability.AutoQuality                  `json:"auto_quality,omitempty"`
 	SMTPQuality      *capability.SMTPQuality                  `json:"smtp_quality,omitempty"`
 	ChatGPTStreaming *capability.EnhancedProbeSummary         `json:"chatgpt_streaming,omitempty"`
+	ChatGPTPools     map[string]chatGPTPoolStatus             `json:"chatgpt_pools,omitempty"`
 	DurationMS       int64                                    `json:"duration_ms,omitempty"`
 	NextRunAt        *time.Time                               `json:"next_run_at,omitempty"`
 	LastRunAt        *time.Time                               `json:"last_run_at,omitempty"`
@@ -180,6 +183,14 @@ type scheduleStatus struct {
 	Error            string                                   `json:"error,omitempty"`
 	// Qualified counts this run's probe results even when publication was skipped.
 	ChatGPTDiscardedEmpty bool `json:"chatgpt_discarded_empty,omitempty"`
+}
+
+type chatGPTPoolStatus struct {
+	QualifiedCount   int                              `json:"qualified_count"`
+	ReusedProbeCount int                              `json:"reused_probe_count"`
+	GeoIPOrder       *capability.GeoIPOrder           `json:"geoip_order,omitempty"`
+	Streaming        *capability.EnhancedProbeSummary `json:"streaming,omitempty"`
+	DiscardedEmpty   bool                             `json:"discarded_empty,omitempty"`
 }
 
 func schedule(ctx context.Context, workDir, period string, enhancedFilter bool) error {
@@ -235,6 +246,7 @@ func schedule(ctx context.Context, workDir, period string, enhancedFilter bool) 
 		status.AutoQuality = nil
 		status.SMTPQuality = nil
 		status.ChatGPTStreaming = nil
+		status.ChatGPTPools = make(map[string]chatGPTPoolStatus)
 		status.ChatGPTDiscardedEmpty = false
 		status.LastRunAt = &finished
 		status.Error = ""
@@ -246,6 +258,12 @@ func schedule(ctx context.Context, workDir, period string, enhancedFilter bool) 
 		status.Selections = make(map[string]*capability.SelectionDecision, len(results))
 		for _, result := range results {
 			status.Qualified[result.Profile] = result.QualifiedCount
+			if poolcontract.IsChatGPT(result.Profile) {
+				status.ChatGPTPools[result.Profile] = chatGPTPoolStatus{QualifiedCount: result.QualifiedCount,
+					ReusedProbeCount: result.ReusedProbeCount, GeoIPOrder: result.GeoIPOrder,
+					Streaming: result.ChatGPTStreaming, DiscardedEmpty: result.DiscardedEmpty}
+				status.ChatGPTDiscardedEmpty = status.ChatGPTDiscardedEmpty || result.DiscardedEmpty
+			}
 			if result.Selection != nil {
 				status.Selections[result.Profile] = result.Selection
 			}
@@ -259,7 +277,6 @@ func schedule(ctx context.Context, workDir, period string, enhancedFilter bool) 
 				}
 			case poolcontract.ChatGPTCapability:
 				status.ChatGPTStreaming = result.ChatGPTStreaming
-				status.ChatGPTDiscardedEmpty = result.DiscardedEmpty
 			case poolcontract.SMTPCapability:
 				status.SMTPQuality = result.SMTPQuality
 			}

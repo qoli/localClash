@@ -304,7 +304,7 @@ func publish(ctx context.Context, live *activeRuntime, pool poolcontract.Pool, p
 			return err
 		}
 		var chatGPTGroups []string
-		if pool.Capability == poolcontract.ChatGPTCapability {
+		if poolcontract.IsChatGPT(pool.Capability) {
 			chatGPTGroups, err = chatGPTSmartGroups(config, pool.Provider)
 			if err != nil {
 				return err

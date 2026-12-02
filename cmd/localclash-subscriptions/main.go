@@ -210,6 +210,8 @@ type poolResult struct {
 	Reused                 bool                    `json:"reused"`
 	Candidates             int                     `json:"candidates,omitempty"`
 	Probed                 int                     `json:"probed,omitempty"`
+	ReusedProbeCount       int                     `json:"reused_probe_count,omitempty"`
+	GeoIPOrder             *capability.GeoIPOrder  `json:"geoip_order,omitempty"`
 	PrioritizedCount       int                     `json:"prioritized_count,omitempty"`
 	UnprobedCount          int                     `json:"unprobed_count,omitempty"`
 	CanceledCount          int                     `json:"canceled_count,omitempty"`
@@ -225,9 +227,9 @@ func qualify(ctx context.Context, mergedPath, selected string, opts poolprepare.
 	case "auto":
 		capabilities = []string{poolcontract.AutoCapability}
 	case "chatgpt":
-		capabilities = []string{poolcontract.ChatGPTCapability}
+		capabilities = []string{poolcontract.ChatGPTUSCapability, poolcontract.ChatGPTTWCapability}
 	case "both":
-		capabilities = []string{poolcontract.AutoCapability, poolcontract.ChatGPTCapability}
+		capabilities = []string{poolcontract.AutoCapability, poolcontract.ChatGPTUSCapability, poolcontract.ChatGPTTWCapability}
 	default:
 		return qualification{}, fmt.Errorf("--pool must be auto, chatgpt, or both")
 	}
@@ -261,6 +263,7 @@ func qualify(ctx context.Context, mergedPath, selected string, opts poolprepare.
 				entry = poolResult{
 					Profile: result.Profile, Provider: result.SnapshotPath, Candidates: result.Candidates,
 					Probed: result.Probed, PrioritizedCount: result.PrioritizedCount,
+					ReusedProbeCount: result.ReusedProbeCount, GeoIPOrder: result.GeoIPOrder,
 					UnprobedCount: result.UnprobedCount, CanceledCount: result.CanceledCount,
 					ObservedQualifiedCount: result.ObservedQualifiedCount,
 					QualifiedCount:         result.QualifiedCount, DurationMS: result.DurationMS,

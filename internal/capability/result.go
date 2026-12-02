@@ -39,6 +39,13 @@ type SelectionDecision struct {
 	Stages         []SelectionStage  `json:"stages"`
 }
 
+// GeoIPOrder describes predictions for distinct probe candidates, not measured
+// egress countries or a qualification verdict.
+type GeoIPOrder struct {
+	Countries       []string       `json:"countries"`
+	PredictedCounts map[string]int `json:"predicted_counts"`
+}
+
 type Result struct {
 	BulkQuality         *BulkQuality      `json:"youtube_bulk,omitempty"`
 	BulkTiers           map[string]string `json:"-"`
@@ -51,6 +58,8 @@ type Result struct {
 	CanceledCount       int               `json:"canceled_count,omitempty"`
 	DeduplicatedCount   int               `json:"deduplicated_count,omitempty"`
 	HelperExcludedCount int               `json:"helper_excluded_count,omitempty"`
+	ReusedProbeCount    int               `json:"reused_probe_count,omitempty"`
+	GeoIPOrder          *GeoIPOrder       `json:"geoip_order,omitempty"`
 	// Qualified is the admitted membership for wire compatibility. Selection and
 	// ObservedQualifiedCount distinguish policy admission from probe evidence.
 	Qualified              []string           `json:"qualified"`

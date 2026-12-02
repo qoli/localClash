@@ -13,6 +13,36 @@ const (
 	statsigNameEnd    = "]"
 )
 
+func IsChatGPT(capability string) bool {
+	return capability == ChatGPTCapability || capability == ChatGPTUSCapability || capability == ChatGPTTWCapability
+}
+
+// CountryOrder is a probe ordering hint, never a qualification verdict.
+func ChatGPTCountryOrder(capability string) []string {
+	switch capability {
+	case ChatGPTUSCapability:
+		return []string{"US", "JP", "SG", "TW"}
+	case ChatGPTTWCapability:
+		return []string{"TW", "SG", "JP", "US"}
+	default:
+		return nil
+	}
+}
+
+// ResolveGroup also upgrades existing stored country-priority intent without
+// rebuilding user patches or depending on their display names.
+func ResolveGroup(capability string, priority []smartpolicy.Rule) (Pool, bool) {
+	if capability == ChatGPTCapability && len(priority) > 0 {
+		switch statsigCountry(priority[0].Label) {
+		case "US":
+			capability = ChatGPTUSCapability
+		case "TW":
+			capability = ChatGPTTWCapability
+		}
+	}
+	return Lookup(capability)
+}
+
 // ChatGPTSmartOverride appends the measured country to the Smart adapter name.
 // Legacy providers and measurements without a country get the neutral marker.
 const ChatGPTSmartOverride = `(select(.type != "reject") | .name) = .name + " [Statsig " + (."x-localclash-statsig-country" // "") + "]"`

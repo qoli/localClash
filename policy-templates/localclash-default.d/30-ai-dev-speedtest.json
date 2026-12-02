@@ -6,7 +6,7 @@
     "proxy_groups": {
       "ChatGPT 美國優先": {
         "mode": "auto",
-        "capability": "openai.chatgpt.oauth_statsig.v1",
+        "capability": "openai.chatgpt.oauth_statsig.us-first.v1",
         "smart_priority": [
           {
             "label": "US",
@@ -35,12 +35,12 @@
           }
         ],
         "optional": true,
-        "reason": "通过 OAuth 探测后，按 Statsig 实测地区加权。启用篩選增強时，仅接受测得 ChatGPT 支持地区且通过串流检查的线路。",
+        "reason": "按地区优先序使用 GeoIP DAT 粗排，独立收敛前 50 个通过测试的出口；Smart 按 Statsig 实测地区加权。启用篩選增強时，仅接受测得 ChatGPT 支持地区且通过串流检查的线路。",
         "boundary": "chatgpt_service_qualified_subscription_nodes"
       },
       "ChatGPT 台灣優先": {
         "mode": "auto",
-        "capability": "openai.chatgpt.oauth_statsig.v1",
+        "capability": "openai.chatgpt.oauth_statsig.tw-first.v1",
         "smart_priority": [
           {
             "label": "TW",
@@ -69,7 +69,7 @@
           }
         ],
         "optional": true,
-        "reason": "通过 OAuth 探测后，按 Statsig 实测地区加权。启用篩選增強时，仅接受测得 ChatGPT 支持地区且通过串流检查的线路。",
+        "reason": "按地区优先序使用 GeoIP DAT 粗排，独立收敛前 50 个通过测试的出口；Smart 按 Statsig 实测地区加权。启用篩選增強时，仅接受测得 ChatGPT 支持地区且通过串流检查的线路。",
         "boundary": "chatgpt_service_qualified_subscription_nodes"
       }
     },

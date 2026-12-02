@@ -29,6 +29,7 @@ type Candidate struct {
 }
 
 type Observation struct {
+	Reused               bool                `json:"-"`
 	Fingerprint          string              `json:"fingerprint"`
 	Available            bool                `json:"available"`
 	ServiceRejected      bool                `json:"service_rejected,omitempty"`
@@ -101,6 +102,8 @@ type Options struct {
 	PreviousSnapshotPath string
 	VerifyStreaming      bool
 	QualifiedLimit       int
+	GeoIPPath            string
+	CountryOrder         []string
 	Now                  func() time.Time
 }
 
@@ -123,6 +126,13 @@ func Rebuild(ctx context.Context, proxies []map[string]any, prober Prober, opts 
 	if len(candidates) == 0 {
 		return Result{}, errors.New("ChatGPT capability qualification requires at least one subscription proxy")
 	}
+	var geoOrder *capability.GeoIPOrder
+	if len(opts.CountryOrder) > 0 {
+		geoOrder, err = orderCandidatesByGeoIP(candidates, opts.GeoIPPath, opts.CountryOrder)
+		if err != nil {
+			return Result{}, fmt.Errorf("order ChatGPT candidates by GeoIP: %w", err)
+		}
+	}
 
 	previousPath := strings.TrimSpace(opts.PreviousSnapshotPath)
 	if previousPath == "" {
@@ -141,7 +151,7 @@ func Rebuild(ctx context.Context, proxies []map[string]any, prober Prober, opts 
 	}
 
 	observed := make(map[string]Observation, len(observations))
-	available := 0
+	available, reused := 0, 0
 	for _, observation := range observations {
 		if _, ok := byFingerprint[observation.Fingerprint]; !ok {
 			return Result{}, fmt.Errorf("probe ChatGPT capability returned unknown fingerprint %q", observation.Fingerprint)
@@ -150,6 +160,9 @@ func Rebuild(ctx context.Context, proxies []map[string]any, prober Prober, opts 
 			return Result{}, fmt.Errorf("probe ChatGPT capability returned duplicate fingerprint %q", observation.Fingerprint)
 		}
 		observed[observation.Fingerprint] = observation
+		if observation.Reused {
+			reused++
+		}
 		if observation.Available {
 			available++
 		}
@@ -265,6 +278,8 @@ func Rebuild(ctx context.Context, proxies []map[string]any, prober Prober, opts 
 		SnapshotPath:           opts.SnapshotPath,
 		Candidates:             len(proxies),
 		Probed:                 len(observations),
+		ReusedProbeCount:       reused,
+		GeoIPOrder:             geoOrder,
 		UnprobedCount:          len(candidates) - len(observations),
 		DeduplicatedCount:      len(proxies) - len(candidates),
 		Qualified:              qualified,

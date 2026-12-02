@@ -10,6 +10,7 @@ import (
 	"sync"
 
 	"localclash/internal/capability"
+	"localclash/internal/chatgptavailable"
 	"localclash/internal/poolcontract"
 	"localclash/internal/runtimesupervision"
 )
@@ -24,6 +25,7 @@ type Options struct {
 	Force          bool
 	EnhancedFilter bool
 	VideoDegraded  map[string]bool
+	ChatGPTRound   *chatgptavailable.ProbeRound
 }
 
 // Prepare publishes each successfully qualified pool and returns its result.
@@ -60,6 +62,7 @@ func Prepare(ctx context.Context, input poolcontract.Input, pools []poolcontract
 		defer os.RemoveAll(stage)
 		probeOpts := opts
 		probeOpts.ProbeDir = stage
+		probeOpts.ChatGPTRound = chatgptavailable.NewProbeRound()
 		qualifyPreparations(pending, func(pool poolcontract.Pool) (capability.Result, error) {
 			return Qualify(ctx, pool, input, probeOpts)
 		})

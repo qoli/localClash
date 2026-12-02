@@ -936,7 +936,7 @@ func materializeProxyGroups(used map[string]bool, targets preparedTargets) ([]ma
 	var baseManualChoices []string
 	for _, name := range names {
 		group := targets.proxyGroups[name]
-		if pool, ok := poolcontract.Lookup(group.PoolCapability); ok {
+		if pool, ok := poolcontract.ResolveGroup(group.PoolCapability, group.SmartPriority); ok {
 			groupType := "select"
 			if group.Auto {
 				groupType = "url-test"

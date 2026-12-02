@@ -9,7 +9,40 @@ import (
 	"strings"
 
 	"google.golang.org/protobuf/encoding/protowire"
+	"localclash/internal/capability"
 )
+
+// Sort the complete distinct universe before probing. Unknown addresses and
+// countries remain eligible, after the configured country tiers; equal ranks
+// retain subscription order. The same slice later determines final admission.
+func orderCandidatesByGeoIP(candidates []Candidate, path string, order []string) (*capability.GeoIPOrder, error) {
+	countries, err := geoipCountries(path, candidates)
+	if err != nil {
+		return nil, err
+	}
+	ranks := make(map[string]int, len(order))
+	for index, code := range order {
+		ranks[code] = index
+	}
+	report := &capability.GeoIPOrder{Countries: slices.Clone(order), PredictedCounts: make(map[string]int)}
+	rank := func(candidate Candidate) int {
+		_, addr := candidateAddress(candidate)
+		if value, ok := ranks[countries[addr]]; ok {
+			return value
+		}
+		return len(order)
+	}
+	for _, candidate := range candidates {
+		_, addr := candidateAddress(candidate)
+		code := countries[addr]
+		if code == "" {
+			code = "unknown"
+		}
+		report.PredictedCounts[code]++
+	}
+	slices.SortStableFunc(candidates, func(a, b Candidate) int { return rank(a) - rank(b) })
+	return report, nil
+}
 
 // Use only the candidate's own server. A dialer is an intermediate hop.
 // Do not resolve hostnames: the resolver used by the proxy may see other IPs.

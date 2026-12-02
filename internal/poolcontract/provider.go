@@ -65,7 +65,7 @@ func ProviderData(pool Pool, input Input, qualified []string, statsigCountries m
 	for _, proxy := range input.Proxies {
 		name, _ := proxy["name"].(string)
 		if seen[strings.TrimSpace(name)] {
-			if pool.Capability == ChatGPTCapability {
+			if IsChatGPT(pool.Capability) {
 				proxy = maps.Clone(proxy)
 				proxy[StatsigCountryKey] = statsigCountry(statsigCountries[strings.TrimSpace(name)])
 			}

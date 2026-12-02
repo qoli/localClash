@@ -1,0 +1,41 @@
+package poollaunch
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"localclash/internal/localconfig"
+	"localclash/internal/poolcontract"
+	"localclash/internal/smartpolicy"
+)
+
+func TestPrepareLaunchesBothCountryStrategiesForStoredIntent(t *testing.T) {
+	workspace := t.TempDir()
+	worker := poolcontract.WorkerPath(workspace)
+	if err := os.MkdirAll(filepath.Dir(worker), 0700); err != nil {
+		t.Fatal(err)
+	}
+	argsPath := filepath.Join(workspace, "worker-args")
+	t.Setenv("LOCALCLASH_TEST_WORKER_ARGS", argsPath)
+	if err := os.WriteFile(worker, []byte("#!/bin/sh\ncat >/dev/null\nprintf '%s\\n' \"$@\" >\"$LOCALCLASH_TEST_WORKER_ARGS\"\nprintf '[]\\n'\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	cfg := localconfig.Config{ProxyGroups: map[string]localconfig.ProxyGroup{
+		"first":  {Capability: poolcontract.ChatGPTCapability, SmartPriority: []smartpolicy.Rule{{Label: "US", Pattern: "US", Factor: 5}}},
+		"second": {Capability: poolcontract.ChatGPTCapability, SmartPriority: []smartpolicy.Rule{{Label: "TW", Pattern: "TW", Factor: 5}}},
+	}}
+	doc := map[string]any{"proxies": []any{map[string]any{"name": "exit", "type": "ss"}}}
+	if _, err := Prepare(t.Context(), Options{Workspace: workspace, Core: "unused", Runtime: filepath.Join(workspace, "runtime")}, cfg, doc); err != nil {
+		t.Fatal(err)
+	}
+	args, err := os.ReadFile(argsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(args), poolcontract.ChatGPTUSCapability) || !strings.Contains(string(args), poolcontract.ChatGPTTWCapability) ||
+		strings.Contains(string(args), poolcontract.ChatGPTCapability+"\n") {
+		t.Fatalf("worker did not receive two independent profiles: %s", args)
+	}
+}

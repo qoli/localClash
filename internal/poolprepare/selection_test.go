@@ -103,17 +103,19 @@ func TestPrefilterErrorsNeverBecomeFallbackDecisions(t *testing.T) {
 }
 
 func TestChatGPTEmptyActionsRemainExplicit(t *testing.T) {
-	for _, enhanced := range []bool{false, true} {
-		definition, err := definitionFor(poolcontract.ChatGPTCapability, Options{EnhancedFilter: enhanced})
-		if err != nil {
-			t.Fatal(err)
-		}
-		definition.Prefilter = prefilterFunc(func(context.Context, ProbeRequest) (ProbeReport, error) {
-			return ProbeReport{Stages: []ProbeStage{{ID: StageChatGPT, Measurements: capability.Result{Profile: poolcontract.ChatGPTCapability}}}}, nil
-		})
-		result, err := runPrefilter(t.Context(), ProbeRequest{Names: []string{"a"}}, definition)
-		if err != nil || result.ShouldPublish() == enhanced || result.DiscardedEmpty != enhanced || len(result.Qualified) != 0 || result.Selection.Stage == StageAll {
-			t.Fatalf("ChatGPT policy changed: %+v / %+v, %v", result, result.Selection, err)
+	for _, id := range []string{poolcontract.ChatGPTCapability, poolcontract.ChatGPTUSCapability, poolcontract.ChatGPTTWCapability} {
+		for _, enhanced := range []bool{false, true} {
+			definition, err := definitionFor(id, Options{EnhancedFilter: enhanced})
+			if err != nil {
+				t.Fatal(err)
+			}
+			definition.Prefilter = prefilterFunc(func(context.Context, ProbeRequest) (ProbeReport, error) {
+				return ProbeReport{Stages: []ProbeStage{{ID: StageChatGPT, Measurements: capability.Result{Profile: id}}}}, nil
+			})
+			result, err := runPrefilter(t.Context(), ProbeRequest{Names: []string{"a"}}, definition)
+			if err != nil || result.ShouldPublish() == enhanced || result.DiscardedEmpty != enhanced || len(result.Qualified) != 0 || result.Selection.Stage == StageAll {
+				t.Fatalf("ChatGPT policy changed: %+v / %+v, %v", result, result.Selection, err)
+			}
 		}
 	}
 }

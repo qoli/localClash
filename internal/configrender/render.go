@@ -748,7 +748,8 @@ func configurePools(dynamic, source map[string]any, selection *rulespkg.Selectio
 	var pools []poolcontract.Pool
 	var poolGroups []map[string]any
 	for _, group := range dynamic["proxy-groups"].([]map[string]any) {
-		if pool, ok := poolcontract.Lookup(selection.ProxyGroups[stringValue(group["name"])].PoolCapability); ok {
+		selected := selection.ProxyGroups[stringValue(group["name"])]
+		if pool, ok := poolcontract.ResolveGroup(selected.PoolCapability, selected.SmartPriority); ok {
 			pools = append(pools, pool)
 			poolGroups = append(poolGroups, group)
 		}
@@ -796,7 +797,7 @@ func configurePools(dynamic, source map[string]any, selection *rulespkg.Selectio
 				"lazy":            false,
 				"expected-status": status,
 			}
-		} else if smart && pool.Capability == poolcontract.ChatGPTCapability && (groupType == "url-test" || groupType == "smart") {
+		} else if smart && poolcontract.IsChatGPT(pool.Capability) && (groupType == "url-test" || groupType == "smart") {
 			provider["override"] = map[string]any{"override-expr": []string{poolcontract.ChatGPTSmartOverride}}
 		} else if providers[pool.Provider] != nil {
 			continue
@@ -910,7 +911,7 @@ func applySmartCoreProxyGroups(config map[string]any, opts runtimeprofile.SmartO
 					if selected.PoolCapability == poolcontract.BulkCapability && len(priority) == 0 {
 						priority = poolcontract.BulkSmartPriority()
 					}
-					measuredCountry := selected.PoolCapability == poolcontract.ChatGPTCapability
+					measuredCountry := poolcontract.IsChatGPT(selected.PoolCapability)
 					if measuredCountry {
 						priority = poolcontract.ChatGPTSmartPriority(priority)
 					}

@@ -15,6 +15,8 @@ const (
 	SMTPCapability       = "smtp.gmail.starttls.v1"
 	AutoCapability       = "network.doh.qualified.v1"
 	ChatGPTCapability    = "openai.chatgpt.oauth_statsig.v1"
+	ChatGPTUSCapability  = "openai.chatgpt.oauth_statsig.us-first.v1"
+	ChatGPTTWCapability  = "openai.chatgpt.oauth_statsig.tw-first.v1"
 	QualifiedLimit       = 50
 	AutoHTTPSProbeURL    = "https://cp.cloudflare.com/generate_204"
 	AutoHTTPSProbeStatus = 204
@@ -33,6 +35,8 @@ type Pool struct {
 var registeredPools = []Pool{
 	{Capability: AutoCapability, Provider: "localclash-qualified-auto", QualificationVersion: 5},
 	{Capability: ChatGPTCapability, Provider: "localclash-qualified-chatgpt", QualificationVersion: 4},
+	{Capability: ChatGPTUSCapability, Provider: "localclash-qualified-chatgpt-us", QualificationVersion: 1},
+	{Capability: ChatGPTTWCapability, Provider: "localclash-qualified-chatgpt-tw", QualificationVersion: 1},
 	{Capability: SMTPCapability, Provider: "localclash-qualified-smtp", QualificationVersion: 3},
 	{Capability: BulkCapability, Provider: "localclash-qualified-youtube-bulk", QualificationVersion: 3},
 }

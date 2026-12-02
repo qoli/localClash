@@ -29,7 +29,17 @@ var definitions = map[string]PoolDefinition{
 			QualifiedLimit: poolcontract.QualifiedLimit, OnInsufficient: UseAll},
 	},
 	poolcontract.ChatGPTCapability: {
-		Prefilter: chatGPTPrefilter{},
+		Prefilter: chatGPTPrefilter{capability: poolcontract.ChatGPTCapability},
+		Policy: SelectionPolicy{Stages: []string{StageChatGPT}, Minimum: 1,
+			QualifiedLimit: poolcontract.QualifiedLimit, OnInsufficient: PublishEmpty},
+	},
+	poolcontract.ChatGPTUSCapability: {
+		Prefilter: chatGPTPrefilter{capability: poolcontract.ChatGPTUSCapability},
+		Policy: SelectionPolicy{Stages: []string{StageChatGPT}, Minimum: 1,
+			QualifiedLimit: poolcontract.QualifiedLimit, OnInsufficient: PublishEmpty},
+	},
+	poolcontract.ChatGPTTWCapability: {
+		Prefilter: chatGPTPrefilter{capability: poolcontract.ChatGPTTWCapability},
 		Policy: SelectionPolicy{Stages: []string{StageChatGPT}, Minimum: 1,
 			QualifiedLimit: poolcontract.QualifiedLimit, OnInsufficient: PublishEmpty},
 	},
@@ -40,7 +50,7 @@ func definitionFor(id string, opts Options) (PoolDefinition, error) {
 	if !ok {
 		return PoolDefinition{}, fmt.Errorf("unsupported pool %q", id)
 	}
-	if id == poolcontract.ChatGPTCapability && opts.EnhancedFilter {
+	if poolcontract.IsChatGPT(id) && opts.EnhancedFilter {
 		definition.Policy.OnInsufficient = KeepPrevious
 	}
 	return definition, nil
