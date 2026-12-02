@@ -80,3 +80,46 @@ func TestPromoteConfigRejectsHashMismatch(t *testing.T) {
 		t.Fatalf("candidate should remain after failed promote: %v", err)
 	}
 }
+
+func TestReuseTransactionBindsRuntimeInputs(t *testing.T) {
+	dir := t.TempDir()
+	work := filepath.Join(dir, "runtime")
+	config := filepath.Join(work, "config.yaml")
+	core := filepath.Join(dir, "lc-mihomo-meta")
+	provider := filepath.Join(work, "providers", "nodes.yaml")
+	writeTestFile(t, config, "mode: rule\n", 0o600)
+	writeTestFile(t, core, "#!/bin/sh\necho 'Mihomo Meta test'\n", 0o755)
+	writeTestFile(t, provider, "nodes-v1", 0o600)
+	opts := TestOptions{ValidationOptions: ValidationOptions{CorePath: core, ConfigPath: config, WorkDir: work, BindRuntimeMaterials: true}, Record: true, PromotedConfigPath: config}
+	result, err := Test(t.Context(), opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Re-rendering equal bytes and changing the live cache do not affect the validated snapshot.
+	writeTestFile(t, config, "mode: rule\n", 0o600)
+	writeTestFile(t, filepath.Join(work, "cache.db"), "live-only", 0o600)
+	if got, ok := ReuseTransactionTest(opts, result); !ok || !got.Cached || got.CacheHitMode != "update_transaction" {
+		t.Fatal("identical inputs did not reuse the transaction")
+	}
+	t.Run("external material outside snapshot", func(t *testing.T) {
+		t.Setenv("SAFE_PATHS", t.TempDir())
+		if _, ok := ReuseTransactionTest(opts, result); ok {
+			t.Fatal("reused with external material access")
+		}
+	})
+	for _, path := range []string{provider, core, config, result.AttestationPath, result.CachePath} {
+		original, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte("changed"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := ReuseTransactionTest(opts, result); ok {
+			t.Errorf("reused after change to %s", path)
+		}
+		if err := os.WriteFile(path, original, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+}

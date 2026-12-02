@@ -1,8 +1,13 @@
 package mihomotest
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 )
 
@@ -95,4 +100,44 @@ func copyRuntimeFile(sourcePath, targetPath string) error {
 		perm = 0o644
 	}
 	return os.WriteFile(targetPath, data, perm)
+}
+
+// runtimeMaterialsSHA256 follows the isolated snapshot's inclusion rules. The
+// attestation is an output of the test and is verified separately on reuse.
+func runtimeMaterialsSHA256(dir string) (string, error) {
+	// When Mihomo may read files outside its runtime, the snapshot alone
+	// cannot establish that every input is unchanged.
+	allowExternal, _ := strconv.ParseBool(os.Getenv("SKIP_SAFE_PATH_CHECK"))
+	if allowExternal || strings.TrimSpace(os.Getenv("SAFE_PATHS")) != "" {
+		return "", nil
+	}
+	h := sha256.New()
+	err := filepath.WalkDir(dir, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil || path == dir {
+			return err
+		}
+		if shouldSkipRuntimeName(entry.Name()) || entry.Type()&os.ModeSymlink != 0 || path == DefaultAttestationPath(dir) {
+			if entry.IsDir() {
+				return fs.SkipDir
+			}
+			return nil
+		}
+		rel, err := filepath.Rel(dir, path)
+		if err != nil {
+			return err
+		}
+		value := "dir"
+		if !entry.IsDir() {
+			value, err = sha256File(path)
+			if err != nil {
+				return err
+			}
+		}
+		fmt.Fprintf(h, "%s\x00%s\x00", rel, value)
+		return nil
+	})
+	if err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
 }

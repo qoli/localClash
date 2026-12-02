@@ -1656,3 +1656,52 @@ func writeMainTestPackIndex(t *testing.T, cacheDir string) {
 		t.Fatal(err)
 	}
 }
+
+func TestUpdateConfigTestRevalidatesChangedProvider(t *testing.T) {
+	dir := t.TempDir()
+	work := filepath.Join(dir, "runtime")
+	config := filepath.Join(work, "config.yaml")
+	provider := filepath.Join(work, "providers", "pool.yaml")
+	core := filepath.Join(dir, "lc-mihomo-meta")
+	t.Setenv("VALIDATION_COUNT", filepath.Join(dir, "executions"))
+	script := "#!/bin/sh\nif [ \"$1\" = '-v' ]; then echo 'Mihomo Meta test'; else echo test >> \"$VALIDATION_COUNT\"; fi\n"
+	if err := os.WriteFile(core, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeMainTestFile(t, config, "mode: rule\n")
+	writeMainTestFile(t, provider, "proxies: []\n")
+	proof, err := mihomotest.Test(t.Context(), mihomotest.TestOptions{
+		ValidationOptions: mihomotest.ValidationOptions{CorePath: core, ConfigPath: config, WorkDir: work, BindRuntimeMaterials: true},
+		Record:            true, PromotedConfigPath: config,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	resultPath := filepath.Join(dir, "policy-template-sync.json")
+	data, err := json.Marshal(map[string]any{"ok": true, "status": map[string]any{
+		"transaction": map[string]bool{"committed": true}, "validation": proof,
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(resultPath, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	check := func(wantCached bool) {
+		t.Helper()
+		raw := captureStdout(t, func() error {
+			return runMihomoConfigTest([]string{"--core", core, "--config", config, "--workdir", work, "--reuse-from", resultPath, "--json"}, appinit.RuntimeState{})
+		})
+		var result mihomotest.TestResult
+		if err := json.Unmarshal([]byte(raw), &result); err != nil || !result.Passed || result.Cached != wantCached {
+			t.Fatalf("cached=%t passed=%t err=%v", result.Cached, result.Passed, err)
+		}
+	}
+	check(true)
+	writeMainTestFile(t, provider, "proxies: [{name: changed}]\n")
+	check(false)
+	count, err := os.ReadFile(os.Getenv("VALIDATION_COUNT"))
+	if err != nil || string(count) != "test\ntest\n" {
+		t.Fatalf("expected one initial and one repeat validation, got %q, %v", count, err)
+	}
+}

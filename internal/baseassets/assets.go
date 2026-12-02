@@ -18,6 +18,7 @@ import (
 	"strings"
 
 	"localclash/internal/poolcontract"
+	"localclash/internal/updatehttp"
 )
 
 const (
@@ -251,7 +252,7 @@ func loadManifest(ctx context.Context, opts Options) (manifest, error) {
 
 func fetchManifest(ctx context.Context, url string) (manifest, error) {
 	var lastErr error
-	for _, candidate := range downloadCandidates(url) {
+	for ctx, candidate := range updatehttp.Candidates(ctx, url, downloadCandidates(url)) {
 		var out manifest
 		err := fetchJSON(ctx, candidate, &out)
 		if err == nil {
@@ -269,7 +270,7 @@ func fetchJSON(ctx context.Context, url string, out any) error {
 		return err
 	}
 	req.Header.Set("User-Agent", "localclash-base-assets")
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := updatehttp.Do(http.DefaultClient, req)
 	if err != nil {
 		return err
 	}
@@ -283,7 +284,7 @@ func fetchJSON(ctx context.Context, url string, out any) error {
 
 func downloadFile(ctx context.Context, url, output string) error {
 	var lastErr error
-	for _, candidate := range downloadCandidates(url) {
+	for ctx, candidate := range updatehttp.Candidates(ctx, url, downloadCandidates(url)) {
 		err := downloadURL(ctx, candidate, output)
 		if err == nil {
 			return nil
@@ -301,7 +302,7 @@ func downloadURL(ctx context.Context, url, output string) error {
 		return err
 	}
 	req.Header.Set("User-Agent", "localclash-base-assets")
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := updatehttp.Do(http.DefaultClient, req)
 	if err != nil {
 		return err
 	}

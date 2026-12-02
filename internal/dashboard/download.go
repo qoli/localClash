@@ -14,6 +14,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"localclash/internal/updatehttp"
 )
 
 type Options struct {
@@ -154,7 +156,7 @@ func fetchRelease(ctx context.Context, repo, version string) (release, error) {
 		endpoint = fmt.Sprintf("https://api.github.com/repos/%s/releases/tags/%s", repo, version)
 	}
 	var lastErr error
-	for _, candidate := range downloadCandidates(endpoint) {
+	for ctx, candidate := range updatehttp.Candidates(ctx, endpoint, downloadCandidates(endpoint)) {
 		rel, err := fetchReleaseURL(ctx, candidate)
 		if err == nil {
 			return rel, nil
@@ -177,7 +179,7 @@ func fetchReleaseURL(ctx context.Context, endpoint string) (release, error) {
 	req.Header.Set("User-Agent", "localclash-dashboard-downloader")
 	fmt.Fprintf(os.Stderr, "download: requesting dashboard release metadata %s\n", endpoint)
 
-	resp, err := httpClient().Do(req)
+	resp, err := updatehttp.Do(httpClient(), req)
 	if err != nil {
 		return release{}, fmt.Errorf("request failed: %w", sanitizeRequestError(err))
 	}
@@ -269,9 +271,10 @@ func installDashboardZip(zipPath, outputDir string, force bool) error {
 }
 
 func downloadAsset(ctx context.Context, url string) (string, error) {
-	candidates := downloadCandidates(url)
+	var attempts int
 	var lastErr error
-	for _, candidate := range candidates {
+	for ctx, candidate := range updatehttp.Candidates(ctx, url, downloadCandidates(url)) {
+		attempts++
 		tmp, err := downloadAssetURL(ctx, candidate)
 		if err == nil {
 			return tmp, nil
@@ -282,7 +285,7 @@ func downloadAsset(ctx context.Context, url string) (string, error) {
 		lastErr = err
 		fmt.Fprintf(os.Stderr, "download: dashboard asset failed from %s: %v\n", candidate, err)
 	}
-	return "", UnavailableError{Attempts: len(candidates), Err: lastErr}
+	return "", UnavailableError{Attempts: attempts, Err: lastErr}
 }
 
 func downloadAssetURL(ctx context.Context, url string) (string, error) {
@@ -293,7 +296,7 @@ func downloadAssetURL(ctx context.Context, url string) (string, error) {
 	req.Header.Set("User-Agent", "localclash-dashboard-downloader")
 	fmt.Fprintf(os.Stderr, "download: requesting dashboard asset %s\n", url)
 
-	resp, err := httpClient().Do(req)
+	resp, err := updatehttp.Do(httpClient(), req)
 	if err != nil {
 		return "", fmt.Errorf("request failed: %w", sanitizeRequestError(err))
 	}

@@ -90,6 +90,43 @@ func Test(ctx context.Context, opts TestOptions) (TestResult, error) {
 	return result, nil
 }
 
+// ReuseTransactionTest accepts only a passing proof for the exact config, core
+// and runtime inputs used by the same update's committed template transaction.
+func ReuseTransactionTest(opts TestOptions, result TestResult) (TestResult, bool) {
+	opts.ValidationOptions = normalizeValidationOptions(opts.ValidationOptions)
+	attestationPath := opts.AttestationPath
+	if attestationPath == "" {
+		attestationPath = DefaultAttestationPath(opts.WorkDir)
+	}
+	if !result.Recorded || !result.Isolated || result.Attestation == nil || result.MaterialsSHA256 == "" ||
+		result.ConfigPath != opts.ConfigPath || result.CorePath != opts.CorePath || result.SourceWorkDir != opts.WorkDir ||
+		result.CachePath != opts.CachePath || result.AttestationPath != attestationPath {
+		return TestResult{}, false
+	}
+	disk, err := ReadAttestation(attestationPath)
+	if err != nil || disk != *result.Attestation || disk.ConfigSHA256 != result.ConfigSHA256 ||
+		disk.Config != opts.ConfigPath || disk.Core != opts.CorePath || disk.WorkDir != opts.WorkDir ||
+		(opts.PromotedConfigPath != "" && disk.PromotedConfig != opts.PromotedConfigPath) {
+		return TestResult{}, false
+	}
+	if err := VerifyCachedValidation(result.ValidationResult); err != nil {
+		return TestResult{}, false
+	}
+	if _, err := VerifyConfigHash(opts.ConfigPath, result.ConfigSHA256); err != nil {
+		return TestResult{}, false
+	}
+	core, err := sha256File(opts.CorePath)
+	if err != nil || core != result.CoreSHA256 {
+		return TestResult{}, false
+	}
+	materials, err := runtimeMaterialsSHA256(opts.WorkDir)
+	if err != nil || materials != result.MaterialsSHA256 {
+		return TestResult{}, false
+	}
+	result.Cached, result.CacheHitMode = true, "update_transaction"
+	return result, true
+}
+
 func WriteAttestation(path string, attestation Attestation) error {
 	if attestation.Version != attestationVersion {
 		return fmt.Errorf("invalid mihomo config test attestation version %d", attestation.Version)

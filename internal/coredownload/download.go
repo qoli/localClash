@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"localclash/internal/runtimeprofile"
+	"localclash/internal/updatehttp"
 )
 
 type Options struct {
@@ -310,7 +311,7 @@ func fetchRelease(ctx context.Context, repo, version string) (release, error) {
 	}
 
 	var lastErr error
-	for _, candidate := range downloadCandidates(endpoint) {
+	for ctx, candidate := range updatehttp.Candidates(ctx, endpoint, downloadCandidates(endpoint)) {
 		rel, err := fetchReleaseURL(ctx, candidate)
 		if err == nil {
 			return rel, nil
@@ -330,7 +331,7 @@ func fetchReleaseURL(ctx context.Context, endpoint string) (release, error) {
 	req.Header.Set("User-Agent", "localclash-core-downloader")
 	fmt.Fprintf(os.Stderr, "download: requesting release metadata %s\n", endpoint)
 
-	resp, err := httpClient().Do(req)
+	resp, err := updatehttp.Do(httpClient(), req)
 	if err != nil {
 		return release{}, err
 	}
@@ -353,7 +354,7 @@ func fetchReleaseURL(ctx context.Context, endpoint string) (release, error) {
 func fetchOpenClashCoreVersion(ctx context.Context, branch, flavor string) (string, error) {
 	endpoint := fmt.Sprintf("https://raw.githubusercontent.com/vernesong/OpenClash/core/%s/core_version", branch)
 	var lastErr error
-	for _, candidate := range downloadCandidates(endpoint) {
+	for ctx, candidate := range updatehttp.Candidates(ctx, endpoint, downloadCandidates(endpoint)) {
 		version, err := fetchOpenClashCoreVersionURL(ctx, candidate, flavor)
 		if err == nil {
 			return version, nil
@@ -371,7 +372,7 @@ func fetchOpenClashCoreVersionURL(ctx context.Context, endpoint, flavor string) 
 	}
 	req.Header.Set("User-Agent", "localclash-core-downloader")
 	fmt.Fprintf(os.Stderr, "download: requesting %s core version %s\n", flavor, endpoint)
-	resp, err := httpClient().Do(req)
+	resp, err := updatehttp.Do(httpClient(), req)
 	if err != nil {
 		return "", err
 	}
@@ -525,7 +526,7 @@ func ensureWritableOutput(path string, force bool) error {
 
 func downloadAsset(ctx context.Context, url, name, outputPath string) error {
 	var lastErr error
-	for _, candidate := range downloadCandidates(url) {
+	for ctx, candidate := range updatehttp.Candidates(ctx, url, downloadCandidates(url)) {
 		if err := downloadAssetURL(ctx, candidate, name, outputPath); err != nil {
 			lastErr = err
 			fmt.Fprintf(os.Stderr, "download: asset failed from %s: %v\n", candidate, err)
@@ -545,7 +546,7 @@ func downloadAssetURL(ctx context.Context, url, name, outputPath string) error {
 	req.Header.Set("User-Agent", "localclash-core-downloader")
 	fmt.Fprintf(os.Stderr, "download: requesting asset %s\n", url)
 
-	resp, err := httpClient().Do(req)
+	resp, err := updatehttp.Do(httpClient(), req)
 	if err != nil {
 		return err
 	}

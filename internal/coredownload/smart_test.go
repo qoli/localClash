@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -14,6 +15,8 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"localclash/internal/updatehttp"
 )
 
 type smartFixture struct {
@@ -229,5 +232,57 @@ func assertSmartFiles(t *testing.T, dir string) {
 	}
 	if len(files) != 1 || files[0].Name() != "lc-mihomo-smart" {
 		t.Fatalf("unexpected download files after completion: %v", files)
+	}
+}
+
+func TestSmartProxyBodyFailure(t *testing.T) {
+	for _, mode := range []string{"interrupted", "corrupt"} {
+		t.Run(mode, func(t *testing.T) {
+			f := newSmartFixture(t)
+			f.serve(t)
+			proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodConnect {
+					w.WriteHeader(http.StatusBadGateway)
+					return
+				}
+				name := filepath.Base(r.URL.Path)
+				data := f.files[name]
+				w.Header().Set("Content-Length", fmt.Sprint(len(data)))
+				if name == "catalog.json" {
+					w.Write(data)
+				} else if mode == "interrupted" {
+					w.Write([]byte("partial"))
+				} else {
+					w.Write(bytes.Repeat([]byte("x"), len(data)))
+				}
+			}))
+			defer proxy.Close()
+			controller := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				fmt.Fprintf(w, `{"mixed-port":%d}`, proxy.Listener.Addr().(*net.TCPAddr).Port)
+			}))
+			defer controller.Close()
+			dir := t.TempDir()
+			config := filepath.Join(dir, "config.yaml")
+			if err := os.WriteFile(config, []byte("external-controller: "+controller.Listener.Addr().String()+"\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			ctx, closeIdle, err := updatehttp.Prefer(t.Context(), config)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer closeIdle()
+			dest := filepath.Join(dir, "lc-mihomo-smart")
+			_, err = Download(ctx, Options{Flavor: FlavorSmart, Target: TargetRouter, TargetArch: "amd64", Version: "smart-test", OutputPath: dest, Force: true})
+			if mode == "corrupt" {
+				if err == nil || !strings.Contains(err.Error(), "integrity failed") || len(f.requests) != 1 {
+					t.Fatalf("expected terminal integrity error, got %v, requests %v", err, f.requests)
+				}
+				return
+			}
+			got, readErr := os.ReadFile(dest)
+			if err != nil || readErr != nil || !bytes.Equal(got, f.binary) || len(f.requests) != 2 {
+				t.Fatalf("failed to restart partial archive on normal route: %v, %v, requests %v", err, readErr, f.requests)
+			}
+		})
 	}
 }

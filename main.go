@@ -23,6 +23,7 @@ import (
 	"localclash/internal/rules"
 	"localclash/internal/runtimeprofile"
 	"localclash/internal/subdownload"
+	"localclash/internal/updatehttp"
 )
 
 const usage = `localclash
@@ -43,7 +44,8 @@ Usage:
   localclash config pools [--enabled true|false] [--enhanced-filter true|false] --json
   localclash custom-sites list --json
   localclash custom-sites transact --input custom-site-operation.json --json
-  localclash mihomo config-test --json
+  localclash mihomo config-test [--reuse-from template-result.json] --json
+  localclash update fetch-via-mihomo <config.yaml> <url>
   localclash mihomo config-promote --json
   localclash runtime status --json
   localclash runtime facts --json
@@ -184,6 +186,9 @@ func main() {
 }
 
 func run(args []string) error {
+	if len(args) == 4 && args[0] == "update" && args[1] == "fetch-via-mihomo" {
+		return updatehttp.Fetch(context.Background(), args[2], args[3], os.Stdout)
+	}
 	// The collector must not bootstrap, render, restart, or repair the runtime.
 	if len(args) >= 2 && args[0] == "logs" && args[1] == "collect" {
 		return runLogCollector(args[2:])
@@ -427,6 +432,7 @@ func runMihomoConfigTest(args []string, state appinit.RuntimeState) error {
 
 	var asJSON bool
 	var record bool
+	var reuseFrom string
 	var timeout time.Duration
 	opts := mihomotest.TestOptions{}
 	fs.StringVar(&opts.CorePath, "core", mihomoMaterialCore(state.Paths.CorePath), "Mihomo core binary path")
@@ -434,6 +440,7 @@ func runMihomoConfigTest(args []string, state appinit.RuntimeState) error {
 	fs.StringVar(&opts.WorkDir, "workdir", state.Paths.MihomoRuntimeDir, "Mihomo runtime data directory")
 	fs.StringVar(&opts.AttestationPath, "attestation", "", "passing config test attestation path")
 	fs.StringVar(&opts.PromotedConfigPath, "promoted-config", "", "promoted config path to record in the attestation")
+	fs.StringVar(&reuseFrom, "reuse-from", "", "reuse the verified materials of this committed template transaction")
 	fs.BoolVar(&record, "record", true, "write passing config test attestation")
 	fs.DurationVar(&timeout, "timeout", 90*time.Second, "config test timeout")
 	fs.BoolVar(&asJSON, "json", false, "print machine-readable JSON result")
@@ -449,7 +456,32 @@ func runMihomoConfigTest(args []string, state appinit.RuntimeState) error {
 	opts.CachePath = mihomotest.DefaultCachePath(opts.WorkDir)
 	ctx, cancel := context.WithTimeout(context.Background(), timeout+5*time.Second)
 	defer cancel()
-	result, err := mihomotest.Test(ctx, opts)
+	var result mihomotest.TestResult
+	var err error
+	reused := false
+	if reuseFrom != "" {
+		var transaction struct {
+			OK     bool `json:"ok"`
+			Status struct {
+				Transaction struct {
+					Committed bool `json:"committed"`
+				} `json:"transaction"`
+				Validation mihomotest.TestResult `json:"validation"`
+			} `json:"status"`
+		}
+		data, readErr := os.ReadFile(reuseFrom)
+		if readErr == nil && json.Unmarshal(data, &transaction) == nil && transaction.OK && transaction.Status.Transaction.Committed {
+			result, reused = mihomotest.ReuseTransactionTest(opts, transaction.Status.Validation)
+		}
+		if reused {
+			fmt.Fprintln(os.Stderr, "config-test: reused the committed update validation")
+		} else {
+			fmt.Fprintln(os.Stderr, "config-test: update proof did not match; validating current materials")
+		}
+	}
+	if !reused {
+		result, err = mihomotest.Test(ctx, opts)
+	}
 	if asJSON {
 		if jsonErr := printJSON(result); jsonErr != nil {
 			return jsonErr

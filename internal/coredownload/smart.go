@@ -14,6 +14,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"localclash/internal/updatehttp"
 )
 
 const smartRepository = "qoli/mihomo-smart-maintenance"
@@ -80,7 +82,10 @@ func downloadSmart(ctx context.Context, opts Options) (Result, error) {
 		return Result{}, err
 	}
 	var data bytes.Buffer
-	if err := copySmartAsset(ctx, catalogAsset, &data); err != nil {
+	if err := readSmartResponse(ctx, catalogAsset.BrowserDownloadURL, func(body io.Reader) error {
+		data.Reset()
+		return copySmartFile(&data, body, smartAssetFile(catalogAsset))
+	}); err != nil {
 		return Result{}, fmt.Errorf("Smart catalog: %w", err)
 	}
 	var catalog smartCatalog
@@ -145,7 +150,15 @@ func downloadSmart(ctx context.Context, opts Options) (Result, error) {
 	}
 	defer os.Remove(packed.Name())
 	defer packed.Close()
-	if err := copySmartAsset(ctx, archive, packed); err != nil {
+	if err := readSmartResponse(ctx, archive.BrowserDownloadURL, func(body io.Reader) error {
+		if err := packed.Truncate(0); err != nil {
+			return err
+		}
+		if _, err := packed.Seek(0, io.SeekStart); err != nil {
+			return err
+		}
+		return copySmartFile(packed, body, smartAssetFile(archive))
+	}); err != nil {
 		return Result{}, err
 	}
 	if _, err := packed.Seek(0, io.SeekStart); err != nil {
@@ -186,19 +199,20 @@ func fetchSmartRelease(ctx context.Context, version string) (release, error) {
 		// entry rather than all 134 assets for each historical release on a router.
 		endpoint += "?per_page=1"
 	}
-	resp, err := smartResponse(ctx, endpoint)
-	if err != nil {
-		return release{}, err
-	}
-	defer resp.Body.Close()
 	var selected release
-	if version == "latest" {
-		// The public list includes Alpha prereleases; /releases/latest excludes them.
-		// Select the newest published entry before inspecting its catalog so a bad
-		// new release cannot silently select an older build.
+	err := readSmartResponse(ctx, endpoint, func(body io.Reader) error {
+		if version != "latest" {
+			var rel release
+			if err := json.NewDecoder(body).Decode(&rel); err != nil {
+				return fmt.Errorf("Smart release %s: %w", version, err)
+			}
+			selected = rel
+			return nil
+		}
+		// A malformed newest release must not cause selection of an older build.
 		var releases []release
-		if err := json.NewDecoder(resp.Body).Decode(&releases); err != nil {
-			return release{}, fmt.Errorf("Smart release list: %w", err)
+		if err := json.NewDecoder(body).Decode(&releases); err != nil {
+			return fmt.Errorf("Smart release list: %w", err)
 		}
 		for _, rel := range releases {
 			if !rel.Draft {
@@ -206,8 +220,10 @@ func fetchSmartRelease(ctx context.Context, version string) (release, error) {
 				break
 			}
 		}
-	} else if err := json.NewDecoder(resp.Body).Decode(&selected); err != nil {
-		return release{}, fmt.Errorf("Smart release %s: %w", version, err)
+		return nil
+	})
+	if err != nil {
+		return release{}, err
 	}
 	if selected.TagName == "" || selected.Draft {
 		return release{}, fmt.Errorf("no published Smart release for %q in %s", version, smartRepository)
@@ -230,13 +246,8 @@ func namedSmartAsset(rel release, name string) (asset, error) {
 	return asset{}, fmt.Errorf("Smart release %s is missing %s", rel.TagName, name)
 }
 
-func copySmartAsset(ctx context.Context, a asset, out io.Writer) error {
-	resp, err := smartResponse(ctx, a.BrowserDownloadURL)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	return copySmartFile(out, resp.Body, smartFile{File: a.Name, SHA256: strings.TrimPrefix(a.Digest, "sha256:"), Bytes: a.Size})
+func smartAssetFile(a asset) smartFile {
+	return smartFile{File: a.Name, SHA256: strings.TrimPrefix(a.Digest, "sha256:"), Bytes: a.Size}
 }
 
 func copySmartFile(out io.Writer, in io.Reader, expected smartFile) error {
@@ -261,22 +272,28 @@ func validHex(value string, length int) bool {
 	return err == nil && value == strings.ToLower(value)
 }
 
-// Keep the downloader's existing GitHub transport mirrors. Once a response is
-// accepted, catalog or payload integrity failures are terminal, outside this loop.
-func smartResponse(ctx context.Context, endpoint string) (*http.Response, error) {
+// Retry a broken proxy transfer on the ordinary routes. Decoder, checksum and
+// local storage errors are terminal. Each consumer starts over on a new body.
+func readSmartResponse(ctx context.Context, endpoint string, consume func(io.Reader) error) error {
 	var lastErr error
-	for _, candidate := range downloadCandidates(endpoint) {
+	for ctx, candidate := range updatehttp.Candidates(ctx, endpoint, downloadCandidates(endpoint)) {
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, candidate, nil)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		req.Header.Set("User-Agent", "localclash-core-downloader")
 		fmt.Fprintf(os.Stderr, "download: requesting Smart %s\n", candidate)
-		resp, err := httpClient().Do(req)
+		resp, err := updatehttp.Do(httpClient(), req)
 		if err == nil && resp.StatusCode >= 200 && resp.StatusCode < 300 {
-			return resp, nil
-		}
-		if err == nil {
+			err = consume(resp.Body)
+			resp.Body.Close()
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			if !updatehttp.IsProxyReadError(err) {
+				return err
+			}
+		} else if err == nil {
 			body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 			resp.Body.Close()
 			err = fmt.Errorf("%s: %s", resp.Status, shortHTTPBody(body))
@@ -284,5 +301,5 @@ func smartResponse(ctx context.Context, endpoint string) (*http.Response, error)
 		lastErr = fmt.Errorf("Smart request %s: %w", candidate, err)
 		fmt.Fprintln(os.Stderr, lastErr)
 	}
-	return nil, lastErr
+	return lastErr
 }

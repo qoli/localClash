@@ -34,6 +34,7 @@ import (
 	"localclash/internal/runtimefacts"
 	"localclash/internal/runtimeprofile"
 	"localclash/internal/subscriptions"
+	"localclash/internal/updatehttp"
 	"localclash/internal/workspace"
 )
 
@@ -278,6 +279,13 @@ type productSubscriptionRefreshStatus struct {
 }
 
 func refreshProductCapabilities(ctx context.Context, state appinit.RuntimeState, subscriptionDoc map[string]any, logOutput io.Writer) ([]capability.Result, error) {
+	// The one-click updater can release its foreground view once the subscription
+	// merge succeeds, before the pool worker starts qualifying candidates.
+	if path := os.Getenv("LOCALCLASH_UPDATE_PHASE_FILE"); path != "" {
+		if err := os.WriteFile(path, []byte("pools\n"), 0o600); err != nil {
+			fmt.Fprintf(logOutput, "could not report update progress: %v\n", err)
+		}
+	}
 	configPath := productWorkspacePath(state, "localclash-intent.json")
 	config, err := localconfig.Load(configPath)
 	if err != nil {
@@ -399,6 +407,15 @@ func runProductComponentUpdate(args []string, state appinit.RuntimeState) error 
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	defer cancel()
+	if os.Getenv("LOCALCLASH_UPDATE_PREFER_MIHOMO") == "1" {
+		routed, closeIdle, err := updatehttp.Prefer(ctx, state.Paths.GeneratedConfig)
+		if err == nil {
+			ctx = routed
+			defer closeIdle()
+		} else {
+			fmt.Fprintln(os.Stderr, "download:", err)
+		}
+	}
 	switch component {
 	case "localclash":
 		return codedProductError{
@@ -1470,11 +1487,12 @@ func applyTemplateTransaction(ctx context.Context, input configInput, state appi
 		}
 		validation, err = mihomotest.Test(ctx, mihomotest.TestOptions{
 			ValidationOptions: mihomotest.ValidationOptions{
-				CorePath:   mihomoMaterialCore(normalizeCorePathForState(state, profile.CorePath)),
-				ConfigPath: state.Paths.GeneratedConfig,
-				WorkDir:    state.Paths.MihomoRuntimeDir,
-				CachePath:  cachePath,
-				Force:      true,
+				CorePath:             mihomoMaterialCore(normalizeCorePathForState(state, profile.CorePath)),
+				ConfigPath:           state.Paths.GeneratedConfig,
+				WorkDir:              state.Paths.MihomoRuntimeDir,
+				CachePath:            cachePath,
+				Force:                true,
+				BindRuntimeMaterials: os.Getenv("LOCALCLASH_UPDATE_PHASE_FILE") != "",
 			},
 			Record:             true,
 			AttestationPath:    attestationPath,

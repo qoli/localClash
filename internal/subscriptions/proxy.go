@@ -2,19 +2,11 @@ package subscriptions
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
-	"net"
 	"net/http"
 	"net/url"
-	"os"
-	"slices"
-	"strconv"
-	"strings"
 
 	"localclash/internal/mihomoapi"
-
-	"gopkg.in/yaml.v3"
 )
 
 // Discover the running core's ports rather than assuming that a newly rendered
@@ -33,57 +25,14 @@ func discoverSubscriptionProxy(ctx context.Context, configPath string, stage fun
 	// remains available to the original subscription transport.
 	controllerHTTP.Transport.(*http.Transport).Proxy = nil
 	client.HTTPClient = controllerHTTP
-	response, err := client.Request(ctx, mihomoapi.RequestOptions{Path: "/configs"})
-	if err != nil {
-		finish(nil, map[string]any{
-			"route": "default", "reason": "mihomo_controller_unavailable",
-			"cause": safeTransportError(err, Source{URI: "http://" + client.Controller + "/configs"}),
-		})
-		return nil
-	}
-	var config struct {
-		MixedPort      int      `json:"mixed-port"`
-		HTTPPort       int      `json:"port"`
-		AllowLAN       bool     `json:"allow-lan"`
-		BindAddress    string   `json:"bind-address"`
-		Authentication []string `json:"authentication"`
-	}
-	data, err := json.Marshal(response.JSON)
-	if err != nil || json.Unmarshal(data, &config) != nil {
-		finish(nil, map[string]any{"route": "default", "reason": "mihomo_proxy_config_invalid"})
-		return nil
-	}
-	port := config.MixedPort
-	if port == 0 {
-		port = config.HTTPPort
-	}
-	if port <= 0 || port > 65535 {
-		finish(nil, map[string]any{"route": "default", "reason": "mihomo_http_proxy_disabled"})
-		return nil
-	}
-	host := "127.0.0.1"
-	if config.AllowLAN {
-		switch config.BindAddress {
-		case "", "*", "0.0.0.0", "::":
-		default:
-			host = config.BindAddress
+	proxyURL, reason, err := client.HTTPProxy(ctx, configPath)
+	if proxyURL == nil {
+		fields := map[string]any{"route": "default", "reason": reason}
+		if err != nil {
+			fields["cause"] = safeTransportError(err, Source{URI: "http://" + client.Controller + "/configs"})
 		}
-	}
-	proxyURL := &url.URL{Scheme: "http", Host: net.JoinHostPort(host, strconv.Itoa(port))}
-	if len(config.Authentication) > 0 {
-		// /configs exposes usernames, not passwords. Only use credentials from
-		// this workspace's config that match an active proxy user.
-		var local struct {
-			Authentication []string `yaml:"authentication"`
-		}
-		if data, err := os.ReadFile(configPath); err == nil && yaml.Unmarshal(data, &local) == nil {
-			for _, credential := range local.Authentication {
-				if username, password, ok := strings.Cut(credential, ":"); ok && slices.Contains(config.Authentication, username) {
-					proxyURL.User = url.UserPassword(username, password)
-					break
-				}
-			}
-		}
+		finish(nil, fields)
+		return nil
 	}
 	finish(nil, map[string]any{"route": "mihomo_proxy", "proxy": "http://" + proxyURL.Host})
 	return proxyURL

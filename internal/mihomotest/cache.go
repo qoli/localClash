@@ -22,16 +22,18 @@ const (
 )
 
 type ValidationOptions struct {
-	CorePath   string
-	ConfigPath string
-	WorkDir    string
-	CachePath  string
-	Force      bool
-	Timeout    time.Duration
-	Now        func() time.Time
+	BindRuntimeMaterials bool
+	CorePath             string
+	ConfigPath           string
+	WorkDir              string
+	CachePath            string
+	Force                bool
+	Timeout              time.Duration
+	Now                  func() time.Time
 }
 
 type ValidationResult struct {
+	MaterialsSHA256 string `json:"materials_sha256,omitempty"`
 	Enabled         bool   `json:"enabled"`
 	Passed          bool   `json:"passed"`
 	Cached          bool   `json:"cached"`
@@ -155,6 +157,12 @@ func ValidateCached(ctx context.Context, opts ValidationOptions) (ValidationResu
 	}
 	defer cleanup()
 	result.WorkDir = workDir
+
+	if opts.BindRuntimeMaterials {
+		// Bind the files that -t actually receives, before it can modify the snapshot.
+		// If a proof cannot be collected the normal isolated test still runs.
+		result.MaterialsSHA256, _ = runtimeMaterialsSHA256(workDir)
+	}
 
 	runCtx, cancel := context.WithTimeout(ctx, opts.Timeout)
 	defer cancel()
@@ -303,6 +311,9 @@ func VerifyCachedValidation(proof ValidationResult) error {
 	}
 	for _, entry := range cache.Entries {
 		if entry.ConfigSHA256 != proof.ConfigSHA256 || entry.CoreSHA256 != proof.CoreSHA256 || entry.CoreVersion != proof.CoreVersion || entry.CoreType != proof.CoreType {
+			continue
+		}
+		if proof.MaterialsSHA256 != "" && entry.MaterialsSHA256 != proof.MaterialsSHA256 {
 			continue
 		}
 		if !entry.Passed {
