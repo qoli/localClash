@@ -3,6 +3,7 @@ package poolprepare
 import (
 	"context"
 	"errors"
+	"fmt"
 	"time"
 
 	"localclash/internal/capability"
@@ -87,6 +88,11 @@ func runPrefilter(ctx context.Context, request ProbeRequest, definition PoolDefi
 	}
 	applyLegacySelection(&result, report)
 	result.DurationMS = time.Since(started).Milliseconds()
+	if result.Profile == poolcontract.AutoCapability && request.Options.RuntimeDir != "" {
+		if err := writeAutoProbeEvidence(request.Options.RuntimeDir, request.Input.Revision, result); err != nil {
+			return capability.Result{}, fmt.Errorf("record automatic pool qualification: %w", err)
+		}
+	}
 	return result, nil
 }
 

@@ -18,14 +18,15 @@ import (
 const DefaultConcurrency = 16
 
 type Options struct {
-	CorePath       string
-	RuntimeDir     string
-	ProbeDir       string
-	Concurrency    int
-	Force          bool
-	EnhancedFilter bool
-	VideoDegraded  map[string]bool
-	ChatGPTRound   *chatgptavailable.ProbeRound
+	CorePath        string
+	RuntimeDir      string
+	ProbeDir        string
+	Concurrency     int
+	Force           bool
+	EnhancedFilter  bool
+	VideoDegraded   map[string]bool
+	ChatGPTRound    *chatgptavailable.ProbeRound
+	autoEgressFresh map[string]bool
 }
 
 // Prepare publishes each successfully qualified pool and returns its result.

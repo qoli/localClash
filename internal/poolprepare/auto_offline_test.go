@@ -62,11 +62,11 @@ func evaluateOfflinePool(t *testing.T, members []string, heldOut map[string]map[
 	return result
 }
 
-// Replay the production prefilter/selection with a common set of probe samples.
-// The DoH baseline uses the previous admission ranking and the same 50-member
-// limit. Neither policy sees the independent web/API observations during selection.
-// These synthetic fixtures test the comparison method, not Internet performance.
-func TestAutoRankingOfflineComparison(t *testing.T) {
+// Compare ranking within an already measured cohort, independently of the
+// production candidate scheduler and its minimum sample.
+// This test cannot establish exploration coverage or global pool quality. Neither
+// ranking sees the held-out web/API observations. These are synthetic fixtures.
+func TestAutoRankingWithinMeasuredCohort(t *testing.T) {
 	for _, scenario := range []string{"improvement", "no_transfer", "regression"} {
 		for _, enhanced := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/enhanced=%t", scenario, enhanced), func(t *testing.T) {
@@ -80,10 +80,8 @@ func TestAutoRankingOfflineComparison(t *testing.T) {
 					{"slow_web", 10, 5, 1500, 1200, 1600, 1400, 25},
 					{"challenger", 25, 80, 100, 120, 150, 180, 0},
 				}
-				var proxies []map[string]any
 				var names []string
 				var original []measurement
-				byName := make(map[string]measurement)
 				heldOut := make(map[string]map[string][]offlineResponse)
 				for _, group := range groups {
 					for index := range group.count {
@@ -95,10 +93,8 @@ func TestAutoRankingOfflineComparison(t *testing.T) {
 						if enhanced {
 							entry.enhanced = &enhancedObservation{Checks: []networkObservation{{Probe: "fixture", Passed: true}}}
 						}
-						proxies = append(proxies, map[string]any{"name": name, "type": "ss", "server": name + ".invalid"})
 						names = append(names, name)
 						original = append(original, entry)
-						byName[name] = entry
 						heldOut[name] = make(map[string][]offlineResponse)
 						for endpoint, responseMS := range map[string]int64{"web": group.web, "api": group.api} {
 							timeouts := group.timeouts
@@ -117,36 +113,26 @@ func TestAutoRankingOfflineComparison(t *testing.T) {
 						}
 					}
 				}
-				input, err := poolcontract.NewInput(proxies)
-				if err != nil {
-					t.Fatal(err)
-				}
-				prober := func(_ context.Context, _ []map[string]any, candidates []autoCandidate, _ int, _ Options) (autoBatchResult, error) {
-					var batch autoBatchResult
-					for index, candidate := range candidates {
-						entry := byName[candidate.name]
-						entry.index = index
-						batch.completed = append(batch.completed, entry)
-					}
-					return batch, nil
-				}
-				result, err := qualifyAutoWithProbe(t.Context(), input, names, Options{EnhancedFilter: enhanced}, prober)
-				if err != nil || len(result.Qualified) != poolcontract.QualifiedLimit {
-					t.Fatalf("selection = %+v, error = %v", result, err)
+				// This fixture compares rankings of all75 already measured exits;
+				// it intentionally does not invoke the budgeted candidate scheduler.
+				ttfbOrdered := slices.Clone(original)
+				rankByTTFB(ttfbOrdered)
+				var selected []string
+				for _, entry := range ttfbOrdered[:poolcontract.QualifiedLimit] {
+					selected = append(selected, names[entry.index])
 				}
 				rankByDoH(original)
 				var baseline []string
 				for _, entry := range original[:poolcontract.QualifiedLimit] {
 					baseline = append(baseline, names[entry.index])
 				}
-				comparison := result.AutoQuality.TTFB
-				if comparison.Attempts != 2*len(names) || comparison.DoHSelected.Samples != 50 || comparison.Selected.Samples != 50 ||
-					comparison.DoHSelected.P90MS != 1500 || comparison.Selected.P90MS != 240 {
-					t.Fatalf("same-round comparison lost or mixed samples: %+v", comparison)
+				dohSummary, ttfbSummary := summarizeTTFB(original[:poolcontract.QualifiedLimit]), summarizeTTFB(ttfbOrdered[:poolcontract.QualifiedLimit])
+				if dohSummary.Samples != 50 || ttfbSummary.Samples != 50 || dohSummary.P90MS != 1500 || ttfbSummary.P90MS != 240 {
+					t.Fatalf("same-round ranking comparison lost samples: %+v %+v", dohSummary, ttfbSummary)
 				}
 				for _, endpoint := range []string{"web", "api"} {
 					oldOutcome := evaluateOfflinePool(t, baseline, heldOut, endpoint, 2000)
-					newOutcome := evaluateOfflinePool(t, result.Qualified, heldOut, endpoint, 2000)
+					newOutcome := evaluateOfflinePool(t, selected, heldOut, endpoint, 2000)
 					if oldOutcome.Attempts != 5000 || newOutcome.Attempts != oldOutcome.Attempts {
 						t.Fatal("policies received unequal held-out request budgets")
 					}

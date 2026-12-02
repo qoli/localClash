@@ -90,6 +90,7 @@ func (result Result) ShouldPublish() bool {
 }
 
 type AutoQuality struct {
+	Sampling            *AutoSamplingQuality  `json:"sampling,omitempty"`
 	FirstQualified      DoHLatencySummary     `json:"first_qualified"`
 	Selected            DoHLatencySummary     `json:"selected"`
 	TTFB                *AutoTTFBQuality      `json:"ttfb,omitempty"`
@@ -106,6 +107,34 @@ type AutoQuality struct {
 	UsedAllFallback   bool `json:"used_all_fallback,omitempty"`
 	// Nil means the running core does not provide live YouTube degradation data.
 	VideoDegradedSkipped *int `json:"youtube_degraded_skipped,omitempty"`
+}
+
+// AutoSamplingQuality separates geography acquisition from fresh qualification.
+// Neither cached geography nor previous latency is evidence of current admission.
+type AutoSamplingQuality struct {
+	Strategy                string              `json:"strategy"`
+	Universe                int                 `json:"universe"`
+	MinimumProbes           int                 `json:"minimum_probes"`
+	AvailableCandidates     int                 `json:"available_candidates"`
+	OriginCountry           string              `json:"origin_country"`
+	GeoModel                string              `json:"geo_model"`
+	LocatedEgresses         int                 `json:"located_egresses"`
+	EgressDiscoveryProbed   int                 `json:"egress_discovery_probed"`
+	EgressDiscoveryFailed   int                 `json:"egress_discovery_failed"`
+	GeographyDurationMS     int64               `json:"geography_duration_ms"`
+	QualificationDurationMS int64               `json:"qualification_duration_ms"`
+	Probes                  []AutoProbeEvidence `json:"probes"`
+}
+
+type AutoProbeEvidence struct {
+	Name           string   `json:"name"`
+	Position       int      `json:"position"`
+	Exploration    bool     `json:"exploration"`
+	Country        string   `json:"country,omitempty"`
+	DistanceKM     *float64 `json:"distance_km,omitempty"`
+	Qualified      bool     `json:"qualified"`
+	BasicQualified bool     `json:"basic_qualified"`
+	WorstTTFBNS    int64    `json:"worst_ttfb_ns"`
 }
 
 // AutoTTFBQuality compares admission rankings over the same qualified probes.

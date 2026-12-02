@@ -28,8 +28,19 @@ func qualifyAutoWithProbe(ctx context.Context, input poolcontract.Input, names [
 	if err != nil {
 		return capability.Result{}, err
 	}
-	definition.Prefilter = autoPrefilter{probe: probe}
+	definition.Prefilter = autoPrefilter{probe: probe, geography: testAutoGeography}
 	return runPrefilter(ctx, ProbeRequest{Input: input, Names: names, Options: opts}, definition)
+}
+
+// Existing qualification-adapter fixtures have no network or geography. Keep
+// equal GEO ranks here; real geography and cold/warm transitions have separate
+// contracts and iStoreOS acceptance rather than silently bypassing production.
+func testAutoGeography(_ context.Context, _ []map[string]any, candidates []autoCandidate, _ map[string]autoObservation, _ Options) (autoGeoResult, error) {
+	locations := make(map[string]autoGeography)
+	for _, candidate := range candidates {
+		locations[candidate.fingerprint] = autoGeography{Country: "US", Known: true}
+	}
+	return autoGeoResult{locations: locations, summary: capability.AutoSamplingQuality{OriginCountry: "US", LocatedEgresses: len(candidates)}}, nil
 }
 
 func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) {
@@ -188,10 +199,10 @@ func TestAutoAllFallbackPublishesEverySelectableExit(t *testing.T) {
 	}
 	want := []string{"first", "alias", "chained"}
 	prober := func(_ context.Context, _ []map[string]any, candidates []autoCandidate, _ int, _ Options) (autoBatchResult, error) {
-		if got := candidateNames(candidates); !slices.Equal(got, []string{"chained"}) {
-			t.Fatalf("probed %v, want only the distinct exit without active video degradation", got)
+		if got := candidateNames(candidates); !slices.Equal(got, []string{"alias", "chained"}) {
+			t.Fatalf("probed %v, want all selectable names without active video degradation", got)
 		}
-		return autoBatchResult{completed: []measurement{{}}}, nil
+		return autoBatchResult{completed: []measurement{{index: 0}, {index: 1}}}, nil
 	}
 	result, err := qualifyAutoWithProbe(t.Context(), input, names, Options{
 		EnhancedFilter: true, VideoDegraded: map[string]bool{"first": true},
@@ -199,9 +210,9 @@ func TestAutoAllFallbackPublishesEverySelectableExit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Equal(result.Qualified, want) || result.QualifiedCount != 3 || result.Probed != 1 ||
-		result.ObservedQualifiedCount != 0 || result.RetainedCount != 3 || result.UnavailableCount != 1 ||
-		result.DeduplicatedCount != 1 || !result.AutoQuality.UsedAllFallback {
+	if !slices.Equal(result.Qualified, want) || result.QualifiedCount != 3 || result.Probed != 2 ||
+		result.ObservedQualifiedCount != 0 || result.RetainedCount != 3 || result.UnavailableCount != 2 ||
+		result.DeduplicatedCount != 0 || !result.AutoQuality.UsedAllFallback {
 		t.Fatalf("all-exit fallback lost members or misreported probe results: %+v", result)
 	}
 	pool, _ := poolcontract.Lookup(poolcontract.AutoCapability)

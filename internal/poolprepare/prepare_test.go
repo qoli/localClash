@@ -77,7 +77,7 @@ func TestPrepareRechecksAutoProviderFromPreviousQualification(t *testing.T) {
 	missingCore := filepath.Join(runtimeDir, "missing-core")
 	ctx := context.Background()
 	opts := Options{CorePath: missingCore, RuntimeDir: runtimeDir}
-	if _, err := Prepare(ctx, input, []poolcontract.Pool{pool}, opts); err == nil || !strings.Contains(err.Error(), "inspect isolated proxy probe core") {
+	if _, err := Prepare(ctx, input, []poolcontract.Pool{pool}, opts); err == nil || !strings.Contains(err.Error(), "automatic pool geography") {
 		t.Fatalf("prepare with a legacy provider = %v, want an attempted probe", err)
 	}
 	if got, err := os.ReadFile(path); err != nil || !bytes.Equal(got, legacy) {
@@ -94,7 +94,7 @@ func TestPrepareRechecksAutoProviderFromPreviousQualification(t *testing.T) {
 		t.Fatalf("prepare with a current provider = %v, %v, want cached result", got, err)
 	}
 	opts.EnhancedFilter = true
-	if _, err := Prepare(ctx, input, []poolcontract.Pool{pool}, opts); err == nil || !strings.Contains(err.Error(), "inspect isolated proxy probe core") {
+	if _, err := Prepare(ctx, input, []poolcontract.Pool{pool}, opts); err == nil || !strings.Contains(err.Error(), "automatic pool geography") {
 		t.Fatalf("enhanced preparation reused a basic provider: %v", err)
 	}
 }

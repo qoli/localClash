@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -29,6 +30,8 @@ type measurement struct {
 	cloudflare *httpObservation
 	youtube    *httpObservation
 	enhanced   *enhancedObservation
+	egress     *egressObservation
+	finishedAt time.Time
 }
 
 func (result measurement) worstTTFB() time.Duration {
@@ -53,23 +56,39 @@ type autoBatchResult struct {
 }
 
 type autoPrefilter struct {
-	probe func(context.Context, []map[string]any, []autoCandidate, int, Options) (autoBatchResult, error)
+	probe     func(context.Context, []map[string]any, []autoCandidate, int, Options) (autoBatchResult, error)
+	geography func(context.Context, []map[string]any, []autoCandidate, map[string]autoObservation, Options) (autoGeoResult, error)
 }
 
 func (filter autoPrefilter) Probe(ctx context.Context, request ProbeRequest) (ProbeReport, error) {
 	input, names, opts := request.Input, request.Names, request.Options
 	start := time.Now()
-	previous := previousAutoPriority(opts.RuntimeDir, input.Revision)
 	history, historyErr := readAutoHistory(opts.RuntimeDir)
-	representatives, prioritized, matches, err := autoCandidates(input.Proxies, names, previous, history)
+	if historyErr != nil {
+		return ProbeReport{}, historyErr
+	}
+	representatives, err := autoPoolCandidates(input.Proxies, names)
 	if err != nil {
 		return ProbeReport{}, err
 	}
+	geography := filter.geography
+	if geography == nil {
+		geography = prepareAutoGeography
+	}
+	geo, err := geography(ctx, input.Proxies, representatives, history, opts)
+	if err != nil {
+		return ProbeReport{}, fmt.Errorf("automatic pool geography: %w", err)
+	}
+	opts.autoEgressFresh = geo.fresh
+	mode, prioritized, matches := orderAutomaticCandidates(representatives, history, geo.locations, start)
+	geo.summary.Strategy = mode
+	geo.summary.Universe = len(names)
+	geo.summary.MinimumProbes = min(len(names), max(request.Policy.QualifiedLimit, (len(names)+9)/10))
 	result := capability.Result{
 		Profile: poolcontract.AutoCapability, Candidates: len(names),
 		PrioritizedCount:  prioritized,
 		DeduplicatedCount: len(names) - len(representatives),
-		AutoQuality:       &capability.AutoQuality{HistoryMatches: matches, TTFB: &capability.AutoTTFBQuality{}},
+		AutoQuality:       &capability.AutoQuality{HistoryMatches: matches, TTFB: &capability.AutoTTFBQuality{}, Sampling: &geo.summary},
 	}
 	if opts.EnhancedFilter {
 		result.AutoQuality.Enhanced = &capability.EnhancedProbeSummary{Checks: make(map[string]capability.NetworkProbeSummary)}
@@ -82,26 +101,39 @@ func (filter autoPrefilter) Probe(ctx context.Context, request ProbeRequest) (Pr
 		skipped := len(representatives) - len(probeCandidates)
 		result.AutoQuality.VideoDegradedSkipped = &skipped
 	}
-	probeCandidates = interleaveOldest(probeCandidates, history)
+	if mode == "local_history_geo_rotation" {
+		probeCandidates = interleaveOldest(probeCandidates, history)
+	}
+	geo.summary.AvailableCandidates = len(probeCandidates)
 	var qualified, basicQualified []measurement
 	target := len(probeCandidates)
 	if request.Policy.QualifiedLimit > 0 {
 		target = max(request.Policy.QualifiedLimit, request.Policy.Minimum)
 	}
 	offset := 0
-	for batch := range slices.Chunk(probeCandidates, proxyprobe.BatchSize) {
+	qualificationStart := time.Now()
+	minimum := min(len(probeCandidates), geo.summary.MinimumProbes)
+	for offset < len(probeCandidates) {
 		remaining := target - len(qualified)
-		if remaining <= 0 {
+		if remaining <= 0 && result.Probed >= minimum {
 			break
 		}
-		measured, err := filter.probe(ctx, input.Proxies, batch, remaining, opts)
+		count := min(proxyprobe.BatchSize, len(probeCandidates)-offset)
+		needed := remaining
+		if result.Probed < minimum {
+			count = min(count, minimum-result.Probed)
+			needed = 0 // Complete the sample even when 50 already qualified.
+		}
+		batch := probeCandidates[offset : offset+count]
+		measured, err := filter.probe(ctx, input.Proxies, batch, needed, opts)
 		if err != nil {
 			return ProbeReport{}, err
 		}
 		result.Probed += len(measured.completed)
 		if !measured.filledAt.IsZero() {
-			result.AutoQuality.FillDurationMS = measured.filledAt.Sub(start).Milliseconds()
-			result.AutoQuality.DrainedCount = measured.drainedCount
+			if needed > 0 {
+				result.AutoQuality.DrainedCount = measured.drainedCount
+			}
 		}
 		for _, attempt := range measured.completed {
 			candidate := batch[attempt.index]
@@ -130,10 +162,25 @@ func (filter autoPrefilter) Probe(ctx context.Context, request ProbeRequest) (Pr
 			if attempt.enhanced != nil {
 				attempt.enhanced.record(result.AutoQuality.Enhanced)
 			}
-			history[candidate.fingerprint] = history[candidate.fingerprint].afterProbe(attempt, start.UTC())
+			checkedAt := attempt.finishedAt
+			if checkedAt.IsZero() {
+				checkedAt = time.Now().UTC()
+			}
+			history[candidate.fingerprint] = history[candidate.fingerprint].afterProbe(attempt, checkedAt)
+			place := geo.locations[candidate.fingerprint]
+			evidence := capability.AutoProbeEvidence{Name: candidate.name, Position: offset + attempt.index + 1,
+				Exploration: candidate.exploration, Country: place.Country,
+				Qualified: attempt.qualified(), BasicQualified: attempt.basicQualified(), WorstTTFBNS: int64(attempt.worstTTFB())}
+			if place.Known {
+				evidence.DistanceKM = &place.DistanceKM
+			}
+			geo.summary.Probes = append(geo.summary.Probes, evidence)
 			attempt.index += offset
 			if attempt.qualified() {
 				qualified = append(qualified, attempt)
+				if len(qualified) == target && result.AutoQuality.FillDurationMS == 0 {
+					result.AutoQuality.FillDurationMS = checkedAt.Sub(start).Milliseconds()
+				}
 			}
 			if attempt.basicQualified() {
 				basicQualified = append(basicQualified, attempt)
@@ -141,6 +188,7 @@ func (filter autoPrefilter) Probe(ctx context.Context, request ProbeRequest) (Pr
 		}
 		offset += len(batch)
 	}
+	geo.summary.QualificationDurationMS = time.Since(qualificationStart).Milliseconds()
 	result.AutoQuality.BasicQualifiedCount = len(basicQualified)
 	result.UnprobedCount = len(probeCandidates) - result.Probed
 	if err := ctx.Err(); err != nil {
@@ -270,6 +318,11 @@ func probeAutoBatch(ctx context.Context, proxies []map[string]any, candidates []
 			observation := measureEnhanced(ctx, client)
 			measured.enhanced = &observation
 		}
+		if !opts.autoEgressFresh[candidates[index].fingerprint] {
+			egress := measureEgressIP(ctx, client, autoEgressURL)
+			measured.egress = &egress
+		}
+		measured.finishedAt = time.Now().UTC()
 		return measured
 	})
 	if err := ctx.Err(); err != nil {

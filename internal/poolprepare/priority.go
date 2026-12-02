@@ -23,6 +23,98 @@ type autoCandidate struct {
 	exploration bool
 }
 
+// Automatic sampling counts the complete selectable name universe. Other pools
+// retain autoCandidates' existing connection deduplication and ranking contract.
+func autoPoolCandidates(proxies []map[string]any, names []string) ([]autoCandidate, error) {
+	definitions := make(map[string]map[string]any, len(proxies))
+	for _, proxy := range proxies {
+		name, _ := proxy["name"].(string)
+		definitions[strings.TrimSpace(name)] = proxy
+	}
+	var candidates []autoCandidate
+	helpers := make(map[string]string)
+	for _, name := range names {
+		proxy := definitions[name]
+		definition, err := proxyprobe.Fingerprint(proxy)
+		if err != nil {
+			return nil, fmt.Errorf("fingerprint automatic pool proxy %q: %w", name, err)
+		}
+		fingerprint, err := autoConnectionFingerprint(definition, proxy, definitions, helpers)
+		if err != nil {
+			return nil, fmt.Errorf("fingerprint automatic pool dialer chain: %w", err)
+		}
+		candidates = append(candidates, autoCandidate{name: name, fingerprint: fingerprint})
+	}
+	return candidates, nil
+}
+
+func localAutoHistory(observation autoObservation, now time.Time) bool {
+	if observation.LastProbedAt.IsZero() || observation.LastProbedAt.After(now) {
+		return false
+	}
+	return observation.WorstTTFBNS > 0 || (observation.ConsecutiveFailures > 0 &&
+		(observation.Cloudflare != nil || observation.YouTube != nil))
+}
+
+func orderAutomaticCandidates(candidates []autoCandidate, history map[string]autoObservation, geography map[string]autoGeography, now time.Time) (string, int, int) {
+	matches, preferred := 0, 0
+	for _, candidate := range candidates {
+		observation := history[candidate.fingerprint]
+		if localAutoHistory(observation, now) {
+			matches++
+			if observation.ConsecutiveFailures == 0 && observation.WorstTTFBNS > 0 {
+				preferred++
+			}
+		}
+	}
+	mode := "geo_cold_start"
+	if matches > 0 {
+		mode = "local_history_geo_rotation"
+	}
+	tier := func(candidate autoCandidate) int {
+		observation := history[candidate.fingerprint]
+		if !localAutoHistory(observation, now) {
+			return 1
+		}
+		if observation.ConsecutiveFailures > 0 {
+			return 2
+		}
+		return 0
+	}
+	slices.SortStableFunc(candidates, func(a, b autoCandidate) int {
+		if matches > 0 {
+			ta, tb := tier(a), tier(b)
+			if ta != tb {
+				return ta - tb
+			}
+			if ta == 0 {
+				aTime, bTime := history[a.fingerprint].WorstTTFBNS, history[b.fingerprint].WorstTTFBNS
+				if aTime < bTime {
+					return -1
+				}
+				if aTime > bTime {
+					return 1
+				}
+			}
+		}
+		ga, gb := geography[a.fingerprint], geography[b.fingerprint]
+		if ga.Known != gb.Known {
+			if ga.Known {
+				return -1
+			}
+			return 1
+		}
+		if ga.DistanceKM < gb.DistanceKM {
+			return -1
+		}
+		if ga.DistanceKM > gb.DistanceKM {
+			return 1
+		}
+		return 0 // Exact ties preserve the complete subscription order.
+	})
+	return mode, preferred, matches
+}
+
 func autoCandidates(proxies []map[string]any, eligible []string, previous map[string]bool, history map[string]autoObservation) ([]autoCandidate, int, int, error) {
 	selectable := make(map[string]bool, len(eligible))
 	for _, name := range eligible {
@@ -106,27 +198,36 @@ func autoPriority(candidate autoCandidate, observation autoObservation) int {
 // normal concurrency and qualification target while preventing starvation.
 func interleaveOldest(candidates []autoCandidate, history map[string]autoObservation) []autoCandidate {
 	oldest := slices.Clone(candidates)
+	now := time.Now()
 	sort.SliceStable(oldest, func(i, j int) bool {
-		return history[oldest[i].fingerprint].LastProbedAt.Before(history[oldest[j].fingerprint].LastProbedAt)
+		a, b := history[oldest[i].fingerprint], history[oldest[j].fingerprint]
+		var timeA, timeB time.Time
+		if localAutoHistory(a, now) {
+			timeA = a.LastProbedAt
+		}
+		if localAutoHistory(b, now) {
+			timeB = b.LastProbedAt
+		}
+		return timeA.Before(timeB)
 	})
 	ordered := make([]autoCandidate, 0, len(candidates))
 	used := make(map[string]bool, len(candidates))
 	fastIndex, oldIndex := 0, 0
 	for index := range len(candidates) {
-		for used[candidates[fastIndex].fingerprint] {
+		for used[candidates[fastIndex].name] {
 			fastIndex++
 		}
 		candidate := candidates[fastIndex]
 		exploration := (index+1)%5 == 0
 		if exploration {
-			for used[oldest[oldIndex].fingerprint] {
+			for used[oldest[oldIndex].name] {
 				oldIndex++
 			}
 			candidate = oldest[oldIndex]
 		}
 		candidate.exploration = exploration
 		ordered = append(ordered, candidate)
-		used[candidate.fingerprint] = true
+		used[candidate.name] = true
 	}
 	return ordered
 }

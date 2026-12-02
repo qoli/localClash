@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"time"
@@ -11,7 +12,7 @@ import (
 	"localclash/internal/poolcontract"
 )
 
-const autoHistoryVersion = 3
+const autoHistoryVersion = 4
 
 type autoObservation struct {
 	WorstDoHNS          int64                `json:"worst_doh_ns,omitempty"`
@@ -21,6 +22,9 @@ type autoObservation struct {
 	Cloudflare          *httpObservation     `json:"cloudflare,omitempty"`
 	YouTube             *httpObservation     `json:"youtube,omitempty"`
 	Enhanced            *enhancedObservation `json:"enhanced,omitempty"`
+	EgressIP            string               `json:"egress_ip,omitempty"`
+	EgressProbedAt      time.Time            `json:"egress_probed_at,omitempty"`
+	EgressError         string               `json:"egress_error,omitempty"`
 }
 
 type httpObservation struct {
@@ -54,7 +58,7 @@ func readAutoHistory(runtimeDir string) (map[string]autoObservation, error) {
 	if err := json.Unmarshal(data, &saved); err != nil {
 		return observations, fmt.Errorf("decode automatic probe history: %w", err)
 	}
-	if saved.Version != 1 && saved.Version != 2 && saved.Version != autoHistoryVersion {
+	if saved.Version != 1 && saved.Version != 2 && saved.Version != 3 && saved.Version != autoHistoryVersion {
 		return observations, fmt.Errorf("unsupported automatic probe history version %d", saved.Version)
 	}
 	for fingerprint, observation := range saved.Nodes {
@@ -65,15 +69,25 @@ func readAutoHistory(runtimeDir string) (map[string]autoObservation, error) {
 			observation.ConsecutiveFailures = 0
 		}
 		if observation.LastProbedAt.IsZero() {
-			if observation.YouTube != nil {
+			if observation.Cloudflare != nil {
+				observation.LastProbedAt = observation.Cloudflare.CheckedAt
+			}
+			if observation.YouTube != nil && observation.YouTube.CheckedAt.After(observation.LastProbedAt) {
 				observation.LastProbedAt = observation.YouTube.CheckedAt
 			}
 			if observation.Enhanced != nil && observation.Enhanced.CheckedAt.After(observation.LastProbedAt) {
 				observation.LastProbedAt = observation.Enhanced.CheckedAt
 			}
 		}
+		if observation.EgressIP != "" {
+			address, err := netip.ParseAddr(observation.EgressIP)
+			if err != nil {
+				return nil, errors.New("automatic probe history contains an invalid egress IP")
+			}
+			observation.EgressIP = address.Unmap().String()
+		}
 		if observation.WorstDoHNS >= 0 && observation.WorstTTFBNS >= 0 && observation.ConsecutiveFailures >= 0 &&
-			(observation.WorstDoHNS > 0 || observation.WorstTTFBNS > 0 || observation.ConsecutiveFailures > 0) {
+			(observation.WorstDoHNS > 0 || observation.WorstTTFBNS > 0 || observation.ConsecutiveFailures > 0 || !observation.EgressProbedAt.IsZero()) {
 			observations[fingerprint] = observation
 		}
 	}
@@ -128,6 +142,9 @@ func (observation autoObservation) afterProbe(result measurement, checkedAt time
 	if result.enhanced != nil {
 		observation.Enhanced = result.enhanced
 	}
+	if result.egress != nil {
+		observation = observation.afterEgress(*result.egress)
+	}
 	if result.worstDoH > 0 {
 		observation.WorstDoHNS = result.worstDoH.Nanoseconds()
 	}
@@ -139,5 +156,12 @@ func (observation autoObservation) afterProbe(result measurement, checkedAt time
 	} else {
 		observation.ConsecutiveFailures++
 	}
+	return observation
+}
+
+func (observation autoObservation) afterEgress(result egressObservation) autoObservation {
+	observation.EgressIP = result.IP
+	observation.EgressProbedAt = result.CheckedAt
+	observation.EgressError = result.Error
 	return observation
 }
