@@ -1,0 +1,93 @@
+# 通信資格測試 protocol
+
+實作契約位於 `internal/poolprepare/protocol.go`，共用執行流程位於 `runner.go`。
+新增通信測試必須實作同一個 `CommunicationTest`，透過 registry 註冊；候選來源、
+排程、額度及交付不能再由每個測試各自實作。
+
+## 責任
+
+- localClash 的通信測試判定出口是否符合指定服務要求。目前保留 ChatGPT 地區優先
+  與 SMTP STARTTLS；一般 HTTPS／DoH 自動優選池已退役。
+- Mihomo 負責候選出口之間的實際選路、網絡品質、失敗回饋與恢復。
+- 原始訂閱仍由 localClash 管理。測試輸出是指定分組的候選，不能改寫訂閱或一般分流意圖。
+
+## 固定 interface
+
+`CommunicationTest` 提供 `Definition`、`Order`、`Probe`。
+
+- `Definition`：測試身分與版本、候選來源、交付最低數量與不足策略、整輪額度、
+  單出口總逾時、通信步驟及其既有重試／fallback 定義。
+- `Order`：接收包含歷史和 Mihomo 提示的候選，只能排列完整候選集合。
+- `Probe`：透過共用、固定出口的 transport 執行一次出口資格測試，輸出判定及證據。
+  出口通信失敗是測試結果；無法提供隔離測試環境等問題是執行錯誤。
+
+`CandidateSource` 提供 `Resolve` 與 `Expand`：先解析上一輪通過的出口，再從指定來源
+補充尚未處理的出口。出口身分包含連線設定及 dialer chain 指紋；名稱和 Mihomo runtime
+UUID 不作為跨輪永久身分。別名保留，但相同連線只測一次；dialer helper 不算獨立出口。
+
+`ProbeTransport` 提供指定出口的 HTTP client 與 TCP tunnel。共用執行器建立及關閉
+隔離 Mihomo session；測試不切換正式環境的共享 selector。
+
+## 歷史只作為重新測試的輸入
+
+歷史記錄保存實際測試時間、結果、耗時與服務屬性。每輪先重新測試歷史成功候選，
+再補充其他候選；以既有通信測試成功、測試成本、Mihomo 可用提示及地區提示安排順序。
+舊失敗出口仍留在候選中，後續按既有記錄時間輪替。資料未知不等於失敗或通過。
+
+**每個新交付的出口都必須在本輪重新通過通信測試。** 歷史成功、provider 已存在、
+通用健康檢查或 Smart 權重都不能直接產生資格。版本不相符的測試歷史不作成功候選。
+
+目標是在相同測試額度下，少花時間測試已知容易失敗的樣本，取得更多本輪合格出口。
+是否改善由本輪新鮮通過數、歷史候選重測命中數、擴充命中數與實際耗時驗證。
+
+## Mihomo 候選與提示
+
+- `input` 來源使用本輪訂閱，支援未啟動 runtime 的準備及尚未載入的新訂閱。
+- `mihomo` 來源使用 `/proxies`、`/proxies/{name}`，或明確指定的 provider／group 範圍，
+  並與 localClash 持有的連線定義對照。它只代表已載入的 runtime。
+- 正式 refresh 的歷史候選透過一次 provider 快照批次查核，避免每個歷史出口各做一次
+  controller RPC；仍有額度需要擴充時，才讀原始全量候選。API 清單讀取不構成通信測試。
+- 提示包括 `alive`、附時間的 `history`、按測試 URL 分開的 `extra`，以及指定 Smart
+  分組 `/group/{name}/weights` 的 `Name`、`Rank`、`Weight`。
+- 缺少歷史／權重是未知。API 取得時間不等於原測量時間；API 不提供的實測國家不能
+  由節點名稱補成實測結果。
+- 控制器驗證由共用 client 處理。候選 JSON 必須完整解碼；截斷或讀取失敗不能當空集合。
+
+## 額度與交付
+
+預設為每項通信測試 **15 分鐘 wall clock**，包含來源讀取、預排序、等待排程、
+所有通信步驟及 fallback。單出口總逾時仍受剩餘整輪時間約束。
+
+也可使用唯一出口數量額度：出口開始通信時計入，失敗和逾時也計入；相同出口的步驟、
+重試或別名不增加唯一出口數。計數不會因並行超額；額度用完後讓已啟動的測試在各自
+逾時內完成。時間額度用完則取消未完成測試，保留已完成的新鮮結果。
+
+最低交付數量按不同出口計算，是 readiness 門檻，不是容量或停止條件。沒有 50 條截斷。
+不足時必須明確定義：`publish_current` 交付本輪通過集合並標記不足、`publish_empty`
+清空新交付，或 `fail` 不發布並回報不足。未測、失敗和未完成者不能用來補足數量。
+
+目前 ChatGPT 最低為 1；SMTP 保留原有最低 8 的 readiness 門檻，兩者均使用
+`publish_current`。空合格集合透過既有明確的 REJECT provider 表示，不放行未測出口。
+ChatGPT 保留原有 OAuth、Statsig、IP family 及選用串流要求，單出口總額度為 2 分鐘；
+SMTP 維持 10 秒並驗證 STARTTLS 憑證與 TLS 後 EHLO。
+
+呼叫者取消、測試額度耗盡、單出口逾時、通信不合格及執行環境錯誤分別記錄。
+取消／執行錯誤不發布新的 provider，原執行原因保留。
+
+## 入口與證據
+
+`localclash-pools prepare|refresh|schedule` 共用相同執行器。可使用
+`--test-time-budget 15m`，或互斥的 `--test-exit-budget N`。排程間隔 `--period` 與測試
+額度是不同設定。`prepare` 即使已有同版本 provider，也會重新測試。
+
+歷史和完整逐出口結果保存在 runtime 的
+`qualified-pools/communication-tests/<capability>.history.json`／`.run.json`。
+結果及排程狀態中的 `communication_test`／`communication_tests` 提供共用執行摘要。
+這些都是本機產物，不能加入版本控制。
+
+舊 `network.doh.qualified.v1` 意圖會解析為全部可選出口分組，保留名稱、服務引用及
+Smart 地區規則；不再建立 provider 或啟動通用資格探測。舊 bulk 相容處理維持退役。
+ChatGPT／SMTP qualification version 已更新，舊檔案不構成本輪通過證據。
+Provider 檔案路徑包含 qualification version（`<provider>.qN.yaml`），因為 Mihomo
+不會判讀 localClash 的資格 metadata。新契約首次渲染在完成通信測試前只能使用明確
+REJECT payload，不能從舊版本檔案恢復成員。

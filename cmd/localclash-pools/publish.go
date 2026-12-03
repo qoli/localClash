@@ -8,20 +8,19 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
 	"net"
 	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
-	"strings"
 	"time"
 
 	"localclash/internal/capability"
 	"localclash/internal/corerun"
 	"localclash/internal/mihomoapi"
 	"localclash/internal/poolcontract"
+	"localclash/internal/poolprepare"
 	"localclash/internal/runtimesupervision"
 
 	"gopkg.in/yaml.v3"
@@ -33,70 +32,7 @@ type activeRuntime struct {
 	client  *mihomoapi.Client
 }
 
-func (live *activeRuntime) videoDegradations(ctx context.Context, data []byte, pool poolcontract.Pool, since time.Time) (map[string]bool, error) {
-	var config struct {
-		Groups []struct {
-			Name string   `yaml:"name"`
-			Type string   `yaml:"type"`
-			Use  []string `yaml:"use"`
-		} `yaml:"proxy-groups"`
-	}
-	if err := yaml.Unmarshal(data, &config); err != nil {
-		return nil, errors.New("decode Smart groups using the automatic pool")
-	}
-	var degraded map[string]bool
-	for _, group := range config.Groups {
-		if group.Type != "smart" || !slices.Contains(group.Use, pool.Provider) {
-			continue
-		}
-		observed, err := live.smartVideoDegradations(ctx, group.Name, since, time.Now())
-		if err != nil {
-			return nil, err
-		}
-		if observed == nil {
-			continue
-		}
-		if degraded == nil {
-			degraded = make(map[string]bool)
-		}
-		maps.Copy(degraded, observed)
-	}
-	return degraded, nil
-}
-
-func (live *activeRuntime) smartVideoDegradations(ctx context.Context, name string, since, now time.Time) (map[string]bool, error) {
-	var group struct {
-		Type  string `json:"type"`
-		Video *[]struct {
-			Node       string    `json:"node"`
-			Network    string    `json:"network"`
-			ObservedAt time.Time `json:"observed_at"`
-			Until      time.Time `json:"until"`
-		} `json:"videoDegradations"`
-	}
-	if err := live.readJSON(ctx, "/proxies/", name, &group); err != nil {
-		return nil, fmt.Errorf("read Smart video degradation for %q: %w", name, err)
-	}
-	if group.Type != "Smart" {
-		return nil, fmt.Errorf("invalid Smart group response for %q", name)
-	}
-	if group.Video == nil {
-		return nil, nil
-	}
-	degraded := make(map[string]bool)
-	for _, event := range *group.Video {
-		node := strings.TrimSpace(event.Node)
-		if node == "" || (event.Network != "tcp" && event.Network != "udp") || event.ObservedAt.IsZero() || !event.Until.After(event.ObservedAt) {
-			return nil, fmt.Errorf("invalid Smart video degradation for %q", name)
-		}
-		if now.Before(event.Until) || (!since.IsZero() && event.ObservedAt.After(since)) {
-			degraded[node] = true
-		}
-	}
-	return degraded, nil
-}
-
-func refresh(ctx context.Context, workDir string, enhancedFilter bool, since time.Time) ([]capability.Result, error) {
+func refresh(ctx context.Context, workDir string, enhancedFilter bool, since time.Time, budgets ...poolprepare.Budget) ([]capability.Result, error) {
 	live, data, err := readActiveRuntime(workDir)
 	if err != nil {
 		return nil, err
@@ -111,7 +47,7 @@ func refresh(ctx context.Context, workDir string, enhancedFilter bool, since tim
 			return nil, err
 		}
 	}
-	return rebuild(ctx, input, pools, live, data, enhancedFilter, since)
+	return rebuild(ctx, input, pools, live, data, enhancedFilter, since, budgets...)
 }
 
 func decodePoolConfig(data []byte) (poolcontract.Input, []poolcontract.Pool, error) {
@@ -130,6 +66,17 @@ func decodePoolConfig(data []byte) (poolcontract.Input, []poolcontract.Pool, err
 	if config.Disabled {
 		return poolcontract.Input{}, nil, nil
 	}
+	var pools []poolcontract.Pool
+	for _, pool := range poolcontract.All() {
+		if _, exists := config.Providers[pool.Provider]; exists {
+			pools = append(pools, pool)
+		}
+	}
+	// A generic-only config has no communication-test providers. Retired auto
+	// providers in an older loaded generation do not make it an active pool.
+	if len(pools) == 0 {
+		return poolcontract.Input{}, nil, nil
+	}
 	input, err := poolcontract.NewInput(config.Proxies)
 	if err != nil {
 		return poolcontract.Input{}, nil, err
@@ -137,8 +84,7 @@ func decodePoolConfig(data []byte) (poolcontract.Input, []poolcontract.Pool, err
 	if input.Revision != config.Revision {
 		return poolcontract.Input{}, nil, errors.New("loaded configuration has no matching managed pool revision")
 	}
-	var pools []poolcontract.Pool
-	for _, pool := range poolcontract.All() {
+	for _, pool := range pools {
 		provider, exists := config.Providers[pool.Provider]
 		if !exists {
 			continue
@@ -146,10 +92,6 @@ func decodePoolConfig(data []byte) (poolcontract.Input, []poolcontract.Pool, err
 		if provider.Type != "file" || filepath.Clean(provider.Path) != pool.Path(input.Revision) {
 			return poolcontract.Input{}, nil, fmt.Errorf("loaded provider %s has an unexpected type or path", pool.Provider)
 		}
-		pools = append(pools, pool)
-	}
-	if len(pools) == 0 {
-		return poolcontract.Input{}, nil, errors.New("loaded configuration has no managed pool providers")
 	}
 	return input, pools, nil
 }

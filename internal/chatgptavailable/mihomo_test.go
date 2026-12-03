@@ -9,8 +9,6 @@ import (
 	"math/rand"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -198,16 +196,12 @@ func TestReadStatsigCountryRejectsMissingMalformedOrTrailingData(t *testing.T) {
 }
 
 func TestNewMihomoProberDefaultsIncludeOAuthAndStatsig(t *testing.T) {
-	corePath := filepath.Join(t.TempDir(), "mihomo")
-	if err := os.WriteFile(corePath, []byte("test"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	prober, err := NewMihomoProber(MihomoOptions{CorePath: corePath, RuntimeParent: t.TempDir()})
+	prober, err := NewMihomoProber(MihomoOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	options := prober.options
-	if options.Concurrency != 16 || options.RequestTimeout != 5*time.Second || options.Attempts != 2 || options.OAuthEndpoint != oauthTokenURL || options.OAuthClientID != oauthClientID || options.StatsigEndpoint != statsigInitializeURL || options.StatsigClientKey != statsigClientKey || options.DNSOverHTTPSEndpoint != dnsOverHTTPSEndpoint || prober.probeIPPaths == nil {
+	if options.RequestTimeout != 5*time.Second || options.Attempts != 2 || options.OAuthEndpoint != oauthTokenURL || options.OAuthClientID != oauthClientID || options.StatsigEndpoint != statsigInitializeURL || options.StatsigClientKey != statsigClientKey || options.DNSOverHTTPSEndpoint != dnsOverHTTPSEndpoint || prober.probeIPPaths == nil {
 		t.Fatalf("probe defaults = %+v, want OAuth and Statsig defaults", options)
 	}
 	if prober.probeStreams != nil {

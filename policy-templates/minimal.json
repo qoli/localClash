@@ -19,17 +19,44 @@
       },
       "⚡ 自动选择": {
         "mode": "auto",
-        "capability": "network.doh.qualified.v1",
         "smart_priority": [
-          {"label": "HK", "pattern": "(🇭🇰|香港|(^|[^A-Za-z])HK([^A-Za-z]|$)|Hong.?Kong)", "factor": 1.25},
-          {"label": "JP", "pattern": "(🇯🇵|日本|(^|[^A-Za-z])JP([^A-Za-z]|$)|Japan)", "factor": 1.2},
-          {"label": "SG", "pattern": "(🇸🇬|新加坡|狮城|獅城|(^|[^A-Za-z])SG([^A-Za-z]|$)|Singapore)", "factor": 1.15},
-          {"label": "TW", "pattern": "(🇹🇼|台湾|台灣|(^|[^A-Za-z])TW([^A-Za-z]|$)|Taiwan)", "factor": 1.1},
-          {"label": "US", "pattern": "(🇺🇸|美国|美國|(^|[^A-Za-z])US([^A-Za-z]|$)|United.?States|America)", "factor": 1.05},
-          {"label": "Other", "pattern": ".*", "factor": 1}
+          {
+            "label": "HK",
+            "pattern": "(🇭🇰|香港|(^|[^A-Za-z])HK([^A-Za-z]|$)|Hong.?Kong)",
+            "factor": 1.25
+          },
+          {
+            "label": "JP",
+            "pattern": "(🇯🇵|日本|(^|[^A-Za-z])JP([^A-Za-z]|$)|Japan)",
+            "factor": 1.2
+          },
+          {
+            "label": "SG",
+            "pattern": "(🇸🇬|新加坡|狮城|獅城|(^|[^A-Za-z])SG([^A-Za-z]|$)|Singapore)",
+            "factor": 1.15
+          },
+          {
+            "label": "TW",
+            "pattern": "(🇹🇼|台湾|台灣|(^|[^A-Za-z])TW([^A-Za-z]|$)|Taiwan)",
+            "factor": 1.1
+          },
+          {
+            "label": "US",
+            "pattern": "(🇺🇸|美国|美國|(^|[^A-Za-z])US([^A-Za-z]|$)|United.?States|America)",
+            "factor": 1.05
+          },
+          {
+            "label": "Other",
+            "pattern": ".*",
+            "factor": 1
+          }
         ],
-        "reason": "由独立探测进程验证 Cloudflare 204、YouTube 204 和海外 DoH，按两项 HTTPS 首包时间中的较慢值优选最多 50 个合格订阅节点，每五个探测穿插一个最久未测出口；增强合格不足 8 个时退回基础筛选，基础合格不足 8 个时放行全部可选代理出口。",
-        "boundary": "qualified_doh_pool"
+        "reason": "由 Mihomo 从全部可选订阅出口中选择线路并管理网络质量。",
+        "boundary": "all_selectable_subscription_nodes",
+        "match": {
+          "type": "selectable",
+          "min": 1
+        }
       }
     },
     "policy_groups": {

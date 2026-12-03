@@ -2,7 +2,6 @@ package main
 
 import (
 	"bytes"
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -64,7 +63,7 @@ func TestStandaloneRefreshAndQualifyPreparedRevision(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, profile := range []string{poolcontract.AutoCapability, poolcontract.ChatGPTUSCapability, poolcontract.ChatGPTTWCapability} {
+	for _, profile := range []string{poolcontract.SMTPCapability, poolcontract.ChatGPTUSCapability, poolcontract.ChatGPTTWCapability} {
 		pool, _ := poolcontract.Lookup(profile)
 		path := filepath.Join(runtime, pool.Path(input.Revision))
 		data, _, err := poolcontract.ProviderData(pool, input, []string{"test-node"}, nil)
@@ -78,21 +77,12 @@ func TestStandaloneRefreshAndQualifyPreparedRevision(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	var out struct {
-		OK     bool          `json:"ok"`
-		Result qualification `json:"result"`
+	var stdout, stderr bytes.Buffer
+	err = run(t.Context(), []string{"qualify", "--workspace", workspace, "--mihomo", filepath.Join(workspace, "unused-mihomo")}, strings.NewReader(""), &stdout, &stderr)
+	if err == nil || !strings.Contains(err.Error(), "unused-mihomo") {
+		t.Fatalf("prepared providers bypassed fresh tests: %v", err)
 	}
-	if err := json.Unmarshal(call("qualify", "", "--mihomo", filepath.Join(workspace, "unused-mihomo")), &out); err != nil {
-		t.Fatal(err)
-	}
-	if !out.OK || out.Result.Revision != input.Revision || out.Result.Proxies != 1 || len(out.Result.Pools) != 3 {
-		t.Fatalf("unexpected qualification result %+v", out)
-	}
-	for _, pool := range out.Result.Pools {
-		if !pool.Reused {
-			t.Fatalf("expected the prepared provider to be reused, got %+v", pool)
-		}
-	}
+
 }
 
 func TestSetRejectsInvalidInputWithoutWriting(t *testing.T) {

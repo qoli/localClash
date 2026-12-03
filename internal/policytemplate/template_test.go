@@ -55,20 +55,20 @@ func TestBuildLocalClashDefaultTemplate(t *testing.T) {
 	}
 }
 
-func TestRealMinimalTemplateUsesQualifiedPoolWithNarrowSmartPriority(t *testing.T) {
+func TestRealMinimalTemplateUsesAllSelectableExitsWithNarrowSmartPriority(t *testing.T) {
 	config, _, err := Build(filepath.Join("..", "..", DefaultDir), TemplateMinimal)
 	if err != nil {
 		t.Fatal(err)
 	}
 	auto := config.ProxyGroups["⚡ 自动选择"]
-	if auto.Reason != "由独立探测进程验证 Cloudflare 204、YouTube 204 和海外 DoH，按两项 HTTPS 首包时间中的较慢值优选最多 50 个合格订阅节点，每五个探测穿插一个最久未测出口；增强合格不足 8 个时退回基础筛选，基础合格不足 8 个时放行全部可选代理出口。" {
+	if auto.Reason != "由 Mihomo 从全部可选订阅出口中选择线路并管理网络质量。" {
 		t.Fatalf("minimal automatic reason = %q", auto.Reason)
 	}
-	if auto.Boundary != "qualified_doh_pool" {
+	if auto.Boundary != "all_selectable_subscription_nodes" {
 		t.Fatalf("minimal automatic boundary = %q", auto.Boundary)
 	}
-	if auto.Match != nil || auto.Capability != poolcontract.AutoCapability {
-		t.Fatalf("minimal automatic selector = %+v, want required qualified pool", auto)
+	if auto.Match == nil || auto.Match.Type != "selectable" || auto.Capability != "" {
+		t.Fatalf("minimal automatic selector = %+v, want all selectable subscription exits", auto)
 	}
 	wantPriority := []smartpolicy.Rule{
 		{Label: "HK", Pattern: `(🇭🇰|香港|(^|[^A-Za-z])HK([^A-Za-z]|$)|Hong.?Kong)`, Factor: 1.25},
@@ -266,13 +266,13 @@ func TestRealLocalClashDefaultTemplateIsLayered(t *testing.T) {
 		{Label: "US", Pattern: `(🇺🇸|美国|美國|(^|[^A-Za-z])US([^A-Za-z]|$)|United.?States|America)`, Factor: 1.05},
 		{Label: "Other", Pattern: `.*`, Factor: 1},
 	}
-	if auto.Mode != "auto" || auto.Capability != poolcontract.AutoCapability || auto.Match != nil || !reflect.DeepEqual(auto.SmartPriority, wantAutoPriority) {
-		t.Fatalf("default template auto selector = %+v, want qualified pool with Smart priority", auto)
+	if auto.Mode != "auto" || auto.Capability != "" || auto.Match == nil || auto.Match.Type != "selectable" || !reflect.DeepEqual(auto.SmartPriority, wantAutoPriority) {
+		t.Fatalf("default template auto selector = %+v, want all selectable exits with Smart priority", auto)
 	}
-	if auto.Reason != "由独立探测进程验证 Cloudflare 204、YouTube 204 和海外 DoH，按两项 HTTPS 首包时间中的较慢值优选最多 50 个合格订阅节点，每五个探测穿插一个最久未测出口；增强合格不足 8 个时退回基础筛选，基础合格不足 8 个时放行全部可选代理出口。" {
+	if auto.Reason != "由 Mihomo 从全部可选订阅出口中选择线路并管理网络质量。" {
 		t.Fatalf("default template automatic reason = %q", auto.Reason)
 	}
-	if auto.Boundary != "qualified_doh_pool" {
+	if auto.Boundary != "all_selectable_subscription_nodes" {
 		t.Fatalf("default template automatic boundary = %q", auto.Boundary)
 	}
 	if !config.ProxyGroups["🇭🇰 香港节点"].Optional {

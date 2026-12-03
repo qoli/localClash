@@ -2,108 +2,93 @@ package poolprepare
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
-	"time"
 
 	"localclash/internal/capability"
 	"localclash/internal/poolcontract"
 	"localclash/internal/proxyprobe"
 )
 
-// Prefilter measures qualification. Selection and publication are owned by the
-// common runner, so a filter never needs to implement a fallback itself.
-type Prefilter interface {
-	Probe(context.Context, ProbeRequest) (ProbeReport, error)
-}
-
-type ProbeRequest struct {
-	Input   poolcontract.Input
-	Names   []string // Complete selectable universe, before probe deduplication.
-	Options Options
-	Policy  SelectionPolicy
-}
-
-// ProbeStage contains ordered qualified names and their measurement evidence.
-// Measurements does not describe the final admitted pool.
-type ProbeStage struct {
-	ID           string
-	Qualified    []string
-	Measurements capability.Result
-}
-
-type ProbeReport struct {
-	Stages []ProbeStage
-}
-
-type PoolDefinition struct {
-	Prefilter Prefilter
-	Policy    SelectionPolicy
-}
-
-// Qualify measures and selects one pool; provider I/O remains in Prepare/publish.
+// Qualify is the product adapter around the common communication-test protocol.
 func Qualify(ctx context.Context, pool poolcontract.Pool, input poolcontract.Input, opts Options) (capability.Result, error) {
-	if opts.Concurrency < 0 {
-		return capability.Result{}, errors.New("probe concurrency must be positive")
+	test, err := definitionFor(pool.Capability, opts)
+	if err != nil {
+		return capability.Result{}, err
 	}
+	source, err := NewCandidateSource(input, test.Definition().Source, opts.Reader)
+	if err != nil {
+		return capability.Result{}, err
+	}
+	previous, err := readHistory(historyPath(opts.RuntimeDir, pool.Capability))
+	if err != nil {
+		return capability.Result{}, err
+	}
+	factory := opts.Transport
+	if factory == nil {
+		factory = MihomoTransportFactory{CorePath: opts.CorePath, RuntimeParent: opts.ProbeDir, Definitions: input.Proxies}
+	}
+	run, runErr := Run(ctx, test, source, factory, previous, opts.Concurrency, opts.ProbeSlots)
+	if run.ProtocolVersion == 0 {
+		return capability.Result{}, runErr
+	}
+	run.History.InputRevision = input.Revision
+	// Persist hints only for current exit identities; removed subscriptions cannot
+	// accumulate history or be reintroduced by the next round.
+	for id := range run.History.Records {
+		if _, exists := source.byID[id]; !exists {
+			delete(run.History.Records, id)
+		}
+	}
+	saveErr := writeRun(opts.RuntimeDir, run)
 	names, err := proxyprobe.SelectableNames(input.Proxies)
 	if err != nil {
 		return capability.Result{}, err
 	}
-	if opts.Concurrency == 0 {
-		opts.Concurrency = DefaultConcurrency
-	}
-	definition, err := definitionFor(pool.Capability, opts)
-	if err != nil {
-		return capability.Result{}, err
-	}
-	return runPrefilter(ctx, ProbeRequest{Input: input, Names: names, Options: opts}, definition)
-}
-
-func runPrefilter(ctx context.Context, request ProbeRequest, definition PoolDefinition) (capability.Result, error) {
-	started := time.Now()
-	if err := ctx.Err(); err != nil {
-		return capability.Result{}, err
-	}
-	request.Policy = definition.Policy
-	report, err := definition.Prefilter.Probe(ctx, request)
-	if err != nil {
-		return capability.Result{}, err
-	}
-	if err := ctx.Err(); err != nil {
-		return capability.Result{}, err
-	}
-	decision, err := definition.Policy.Select(request.Names, report)
-	if err != nil {
-		return capability.Result{}, err
-	}
-	result := report.Stages[decision.stage].Measurements
-	result.Qualified = decision.Members
-	result.QualifiedCount = len(decision.Members)
-	result.RetainedCount += decision.Summary.FallbackCount
-	result.Selection = &decision.Summary
-	result.DiscardedEmpty = decision.Summary.Action == capability.KeepPrevious
-	if result.DiscardedEmpty {
-		result.SnapshotPath = ""
-	}
-	applyLegacySelection(&result, report)
-	result.DurationMS = time.Since(started).Milliseconds()
-	if result.Profile == poolcontract.AutoCapability && request.Options.RuntimeDir != "" {
-		if err := writeAutoProbeEvidence(request.Options.RuntimeDir, request.Input.Revision, result); err != nil {
-			return capability.Result{}, fmt.Errorf("record automatic pool qualification: %w", err)
+	qualified := make(map[string]bool)
+	countries := make(map[string]string)
+	for _, candidate := range run.Qualified {
+		record := run.History.Records[candidate.ID]
+		for _, name := range candidate.Names {
+			qualified[name] = true
+			countries[name] = record.Attributes["country"]
 		}
 	}
-	return result, nil
-}
-
-// Preserve existing JSON diagnostics while all new pools share Selection.
-func applyLegacySelection(result *capability.Result, report ProbeReport) {
-	all := result.Selection.Stage == StageAll
-	if quality := result.AutoQuality; quality != nil {
-		quality.UsedAllFallback = all
-		quality.UsedBasicFallback = len(report.Stages) > 1 && result.Selection.Stage != StageEnhanced
+	result := capability.Result{Profile: pool.Capability, Candidates: len(source.candidates), Probed: run.Usage.Started,
+		PrioritizedCount: run.HistoryTested, UnprobedCount: len(source.candidates) - run.Usage.Started, CanceledCount: run.Usage.Cancelled,
+		DeduplicatedCount: len(names) - len(source.candidates), HelperExcludedCount: len(input.Proxies) - len(names),
+		Qualified: []string{}, StatsigCountries: countries, ObservedQualifiedCount: run.Delivery.Qualified, DurationMS: run.Usage.Elapsed.Milliseconds(),
+		UnavailableCount: run.Usage.Completed - run.Delivery.Qualified,
+		Selection: &capability.SelectionDecision{Stage: "communication_test", Minimum: run.Delivery.Minimum,
+			QualifiedCount: run.Delivery.Qualified, Action: capability.Publish}}
+	for _, name := range names {
+		if qualified[name] {
+			result.Qualified = append(result.Qualified, name)
+		}
 	}
-	if quality := result.SMTPQuality; quality != nil {
-		quality.UsedAllFallback = all
+	result.QualifiedCount = len(result.Qualified)
+	result.Selection.SelectedCount = result.QualifiedCount
+	if !run.Delivery.Sufficient {
+		result.Selection.Reason = "insufficient_qualified_exits"
 	}
+	if !run.Delivery.Publish {
+		result.Selection.Action = capability.KeepPrevious
+	}
+	if test, ok := test.(interface {
+		annotate(*capability.Result, RunResult)
+	}); ok {
+		test.annotate(&result, run)
+	}
+	if pool.Capability == poolcontract.SMTPCapability {
+		result.SMTPQuality = &capability.SMTPQuality{Probed: run.Usage.Started, Passed: run.Delivery.Qualified}
+	}
+	summary := run
+	summary.Results = nil
+	data, err := json.Marshal(summary)
+	if err != nil {
+		return result, fmt.Errorf("encode communication test result: %w", err)
+	}
+	result.CommunicationTest = data
+	return result, errors.Join(runErr, saveErr)
 }

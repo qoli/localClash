@@ -6,7 +6,6 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 
@@ -14,8 +13,51 @@ import (
 	"localclash/internal/poolcontract"
 )
 
+func TestPrepareRetestsEvenACurrentProviderAndPreservesItOnInfrastructureFailure(t *testing.T) {
+	pool, _ := poolcontract.Lookup(poolcontract.SMTPCapability)
+	input := protocolInput(t, 1)
+	runtime := t.TempDir()
+	path := filepath.Join(runtime, pool.Path(input.Revision))
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		t.Fatal(err)
+	}
+	previous, _, err := poolcontract.ProviderData(pool, input, []string{"exit-000"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := poolcontract.WriteFile(path, previous); err != nil {
+		t.Fatal(err)
+	}
+	failure := errors.New("fresh transport unavailable")
+	_, err = Prepare(t.Context(), input, []poolcontract.Pool{pool}, Options{RuntimeDir: runtime, Transport: inertTransport{failure: failure}})
+	if !errors.Is(err, failure) {
+		t.Fatalf("prepared provider bypassed fresh communication: %v", err)
+	}
+	if after, err := os.ReadFile(path); err != nil || !bytes.Equal(after, previous) {
+		t.Fatal("failed preparation replaced the provider", err)
+	}
+}
+
+func TestSMTPPreparationPublishesOnlyFreshPassesWhenBelowMinimum(t *testing.T) {
+	pool, _ := poolcontract.Lookup(poolcontract.SMTPCapability)
+	input := protocolInput(t, 3)
+	runtime := t.TempDir()
+	results, err := Prepare(t.Context(), input, []poolcontract.Pool{pool}, Options{RuntimeDir: runtime, Transport: inertTransport{}})
+	if err != nil || len(results) != 1 {
+		t.Fatal(results, err)
+	}
+	result := results[0]
+	if result.QualifiedCount != 0 || result.Probed != 3 || result.SMTPQuality.Passed != 0 || result.RetainedCount != 0 {
+		t.Fatalf("unqualified SMTP fallback: %+v", result)
+	}
+	proxies, err := poolcontract.ReadProviderProxies(filepath.Join(runtime, pool.Path(input.Revision)))
+	if err != nil || len(proxies) != 1 || proxies[0]["type"] != "reject" {
+		t.Fatalf("empty qualification must remain explicit: %v, %v", proxies, err)
+	}
+}
+
 func TestCandidatePoolsQualifyConcurrently(t *testing.T) {
-	auto, _ := poolcontract.Lookup(poolcontract.AutoCapability)
+	auto, _ := poolcontract.Lookup(poolcontract.SMTPCapability)
 	chatgpt, _ := poolcontract.Lookup(poolcontract.ChatGPTCapability)
 	jobs := []poolPreparation{{pool: auto}, {pool: chatgpt}}
 	started := make(chan string, len(jobs))
@@ -53,48 +95,5 @@ func TestCandidatePoolsQualifyConcurrently(t *testing.T) {
 	}
 	if jobs[0].result.Profile != auto.Capability || jobs[0].result.Probed != 1000 || jobs[0].err != nil || !errors.Is(jobs[1].err, chatgptError) {
 		t.Fatalf("qualification results = %+v", jobs)
-	}
-}
-
-func TestPrepareRechecksAutoProviderFromPreviousQualification(t *testing.T) {
-	pool, _ := poolcontract.Lookup(poolcontract.AutoCapability)
-	input, err := poolcontract.NewInput([]map[string]any{{"name": "node", "type": "ss"}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	runtimeDir := t.TempDir()
-	path := filepath.Join(runtimeDir, pool.Path(input.Revision))
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	legacy, _, err := poolcontract.ProviderData(poolcontract.Pool{}, input, []string{"node"}, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(path, legacy, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	missingCore := filepath.Join(runtimeDir, "missing-core")
-	ctx := context.Background()
-	opts := Options{CorePath: missingCore, RuntimeDir: runtimeDir}
-	if _, err := Prepare(ctx, input, []poolcontract.Pool{pool}, opts); err == nil || !strings.Contains(err.Error(), "automatic pool geography") {
-		t.Fatalf("prepare with a legacy provider = %v, want an attempted probe", err)
-	}
-	if got, err := os.ReadFile(path); err != nil || !bytes.Equal(got, legacy) {
-		t.Fatalf("failed probe replaced the legacy provider: %v", err)
-	}
-	current, _, err := poolcontract.ProviderData(pool, input, []string{"node"}, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := poolcontract.WriteFile(path, current); err != nil {
-		t.Fatal(err)
-	}
-	if got, err := Prepare(ctx, input, []poolcontract.Pool{pool}, opts); err != nil || len(got) != 0 {
-		t.Fatalf("prepare with a current provider = %v, %v, want cached result", got, err)
-	}
-	opts.EnhancedFilter = true
-	if _, err := Prepare(ctx, input, []poolcontract.Pool{pool}, opts); err == nil || !strings.Contains(err.Error(), "automatic pool geography") {
-		t.Fatalf("enhanced preparation reused a basic provider: %v", err)
 	}
 }

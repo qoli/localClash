@@ -29,7 +29,7 @@ type Options struct {
 func Prepare(ctx context.Context, opts Options, cfg localconfig.Config, doc map[string]any) ([]capability.Result, error) {
 	profiles := make([]string, 0, len(cfg.ProxyGroups))
 	for _, group := range cfg.ProxyGroups {
-		if group.Capability == poolcontract.RetiredYouTubeBulkCapability {
+		if group.Capability == poolcontract.RetiredYouTubeBulkCapability || group.Capability == poolcontract.RetiredAutoCapability {
 			continue
 		}
 		profile := group.Capability
@@ -42,6 +42,7 @@ func Prepare(ctx context.Context, opts Options, cfg localconfig.Config, doc map[
 }
 
 func PrepareProfiles(ctx context.Context, opts Options, profiles []string, doc map[string]any) ([]capability.Result, error) {
+
 	profiles = capability.Profiles(profiles)
 	if len(profiles) == 0 {
 		return nil, nil

@@ -297,9 +297,10 @@ type RuleProviderResult struct {
 }
 
 type SubscriptionNode struct {
-	Name     string `json:"name"`
-	Type     string `json:"type,omitempty"`
-	SourceID string `json:"source_id,omitempty"`
+	Name         string `json:"name"`
+	Type         string `json:"type,omitempty"`
+	SourceID     string `json:"source_id,omitempty"`
+	DialerHelper bool   `json:"-"`
 }
 
 type MissingNodesError struct {
@@ -439,6 +440,15 @@ func resolve(opts ResolveOptions, merged *map[string]any) (Resolved, error) {
 		var selected []string
 		var poolCapability string
 		capabilityID := strings.TrimSpace(group.Capability)
+		if capabilityID == poolcontract.RetiredAutoCapability {
+			// Retired generic qualification becomes the ordinary full-input
+			// selector, preserving the group's routing intent and Smart policy.
+			if group.Match != nil || len(group.Nodes) > 0 {
+				return Resolved{}, fmt.Errorf("proxy group %q capability cannot be combined with match or nodes", id)
+			}
+			group.Capability, capabilityID = "", ""
+			group.Match = &Match{Type: "selectable", Min: 1}
+		}
 		_, explicitlyResolved := opts.CapabilityNodes[capabilityID]
 		var err error
 		finishGroup := stage("resolve_proxy_group", map[string]any{
@@ -828,6 +838,12 @@ func BuildSubscriptionNodesFromArtifactsMeasured(artifacts []SubscriptionSourceA
 	var nodes []SubscriptionNode
 	stats := SubscriptionNodeBuildStats{ArtifactCount: len(artifacts)}
 	for _, artifact := range artifacts {
+		helpers := make(map[string]bool)
+		for _, proxy := range artifact.Proxies {
+			if name := stringValue(proxy["dialer-proxy"]); name != "" {
+				helpers[name] = true
+			}
+		}
 		for _, proxy := range artifact.Proxies {
 			stats.ProxyIterations++
 			name := stringValue(proxy["name"])
@@ -848,7 +864,7 @@ func BuildSubscriptionNodesFromArtifactsMeasured(artifacts []SubscriptionSourceA
 			name, checks = uniqueNameMeasured(name, usedNames)
 			stats.UniqueNameChecks += checks
 			usedNames[name] = true
-			nodes = append(nodes, SubscriptionNode{Name: name, Type: stringValue(proxy["type"]), SourceID: artifact.SourceID})
+			nodes = append(nodes, SubscriptionNode{Name: name, Type: stringValue(proxy["type"]), SourceID: artifact.SourceID, DialerHelper: helpers[stringValue(proxy["name"])]})
 			stats.NodeAppends++
 		}
 	}
@@ -879,12 +895,18 @@ func loadMergedSubscriptionNodes(opts SubscriptionNodeOptions, stage localConfig
 		return nil, err
 	}
 	var nodes []SubscriptionNode
+	helpers := make(map[string]bool)
+	for _, proxy := range anyMapSlice(doc["proxies"]) {
+		if name := stringValue(proxy["dialer-proxy"]); name != "" {
+			helpers[name] = true
+		}
+	}
 	for _, proxy := range anyMapSlice(doc["proxies"]) {
 		name := stringValue(proxy["name"])
 		if name == "" {
 			return nil, fmt.Errorf("subscription %q contains a proxy without name", path)
 		}
-		nodes = append(nodes, SubscriptionNode{Name: name, Type: stringValue(proxy["type"])})
+		nodes = append(nodes, SubscriptionNode{Name: name, Type: stringValue(proxy["type"]), DialerHelper: helpers[name]})
 	}
 	if len(nodes) == 0 {
 		return nil, fmt.Errorf("subscription %q has no proxies", path)
@@ -1142,10 +1164,13 @@ func resolveMatchMeasured(id string, match Match, nodes []SubscriptionNode, opti
 	if strings.TrimSpace(match.Type) == "" {
 		match.Type = "name_regex"
 	}
-	if match.Type != "name_regex" {
+	if match.Type != "name_regex" && match.Type != "selectable" {
 		return nil, fmt.Errorf("proxy group %q match type %q is unsupported", id, match.Type)
 	}
 	pattern := strings.TrimSpace(match.Pattern)
+	if match.Type == "selectable" {
+		pattern = ".*"
+	}
 	if pattern == "" {
 		return nil, fmt.Errorf("proxy group %q match.pattern is required", id)
 	}
@@ -1169,6 +1194,9 @@ func resolveMatchMeasured(id string, match Match, nodes []SubscriptionNode, opti
 	var selected []string
 	seen := map[string]bool{}
 	for _, node := range nodes {
+		if match.Type == "selectable" && node.DialerHelper {
+			continue
+		}
 		if stats != nil {
 			stats.MatchNodeScans++
 		}

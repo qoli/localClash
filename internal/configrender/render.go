@@ -7,6 +7,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -178,7 +179,15 @@ func Render(opts Options) (Result, error) {
 			}
 			selection = &customSelection
 		}
-		selection = withoutInactivePools(selection, poolsEnabled)
+		input, err := poolcontract.FromSubscription(source)
+		if err != nil {
+			return Result{}, err
+		}
+		selectableNames, err := proxyprobe.SelectableNames(input.Proxies)
+		if err != nil {
+			return Result{}, err
+		}
+		selection = withoutInactivePools(selection, poolsEnabled, selectableNames)
 		selection = selectionWithRequiredTargets(selection, requiredTargets)
 		renderedFragment, renderStats, err := rulespkg.RenderSelectionWithStats(*selection, opts.RulesCacheDir, proxyNames)
 		if err != nil {
@@ -721,10 +730,16 @@ func buildDynamicConfig(proxies []any, fragment *rulespkg.Fragment, fallbackTarg
 
 // Empty optional groups and their selector references are removed by the normal
 // renderer, including selections retained by a rolled-back upgrade.
-func withoutInactivePools(selection *rulespkg.Selection, poolsEnabled bool) *rulespkg.Selection {
+func withoutInactivePools(selection *rulespkg.Selection, poolsEnabled bool, names []string) *rulespkg.Selection {
 	copy := *selection
 	copy.ProxyGroups = maps.Clone(selection.ProxyGroups)
 	for name, group := range copy.ProxyGroups {
+		if group.PoolCapability == poolcontract.RetiredAutoCapability {
+			group.PoolCapability = ""
+			group.Nodes = slices.Clone(names)
+			copy.ProxyGroups[name] = group
+			continue
+		}
 		if group.PoolCapability == poolcontract.RetiredYouTubeBulkCapability || (!poolsEnabled && group.PoolCapability == poolcontract.SMTPCapability) {
 			copy.ProxyGroups[name] = rulespkg.ProxyGroup{Optional: true, Auto: true}
 		}
@@ -768,7 +783,7 @@ func configurePools(dynamic, source map[string]any, selection *rulespkg.Selectio
 		groupType := stringValue(poolGroups[i]["type"])
 		if pool.Capability == poolcontract.SMTPCapability && groupType == "url-test" {
 			group := poolGroups[i]
-			status := strconv.Itoa(poolcontract.AutoHTTPSProbeStatus)
+			status := strconv.Itoa(poolcontract.HealthCheckStatus)
 			group["expected-status"] = status
 			provider["health-check"] = map[string]any{
 				"enable":          true,
@@ -790,24 +805,10 @@ func configurePools(dynamic, source map[string]any, selection *rulespkg.Selectio
 }
 
 func disablePoolGroups(pools []poolcontract.Pool, groups []map[string]any, proxies []map[string]any) error {
-	var selectable []string
-	for index, pool := range pools {
+	for index := range pools {
 		group := groups[index]
 		delete(group, "use")
 		delete(group, "empty-fallback")
-		if pool.Capability == poolcontract.AutoCapability {
-			if selectable == nil {
-				var err error
-				selectable, err = proxyprobe.SelectableNames(proxies)
-				if err != nil {
-					return err
-				}
-			}
-			if len(selectable) > 0 {
-				group["proxies"] = selectable
-				continue
-			}
-		}
 		// A service-qualified group has no eligible exits while qualification is disabled.
 		group["type"] = "select"
 		group["proxies"] = []string{rulespkg.TerminalReject}

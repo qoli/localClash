@@ -10,7 +10,6 @@ import (
 	"sync"
 
 	"localclash/internal/capability"
-	"localclash/internal/chatgptavailable"
 	"localclash/internal/poolcontract"
 	"localclash/internal/runtimesupervision"
 )
@@ -18,19 +17,22 @@ import (
 const DefaultConcurrency = 16
 
 type Options struct {
-	CorePath        string
-	RuntimeDir      string
-	ProbeDir        string
-	Concurrency     int
-	Force           bool
-	EnhancedFilter  bool
-	VideoDegraded   map[string]bool
-	ChatGPTRound    *chatgptavailable.ProbeRound
-	autoEgressFresh map[string]bool
+	CorePath       string
+	RuntimeDir     string
+	ProbeDir       string
+	Concurrency    int
+	Force          bool
+	EnhancedFilter bool
+	Budget         Budget
+	Source         SourceSpec
+	Reader         JSONReader
+	Transport      TransportFactory
+	ProbeSlots     chan struct{}
 }
 
 // Prepare publishes each successfully qualified pool and returns its result.
-// Basic preparation reuses an existing provider for the revision unless Force is set.
+// Every requested preparation executes fresh communication tests. Previously
+// prepared providers and history are never accepted as this run's evidence.
 func Prepare(ctx context.Context, input poolcontract.Input, pools []poolcontract.Pool, opts Options) ([]capability.Result, error) {
 	parent := filepath.Join(opts.RuntimeDir, poolcontract.Directory)
 	var results []capability.Result
@@ -41,15 +43,6 @@ func Prepare(ctx context.Context, input poolcontract.Input, pools []poolcontract
 		pending := make([]poolPreparation, 0, len(pools))
 		for _, pool := range pools {
 			path := filepath.Join(opts.RuntimeDir, pool.Path(input.Revision))
-			if !opts.Force && !opts.EnhancedFilter {
-				ready, err := poolcontract.PreparedProvider(pool, path)
-				if ready {
-					continue
-				}
-				if err != nil && !errors.Is(err, os.ErrNotExist) {
-					return err
-				}
-			}
 			pending = append(pending, poolPreparation{pool: pool, path: path})
 		}
 		if len(pending) == 0 {
@@ -62,7 +55,16 @@ func Prepare(ctx context.Context, input poolcontract.Input, pools []poolcontract
 		defer os.RemoveAll(stage)
 		probeOpts := opts
 		probeOpts.ProbeDir = stage
-		probeOpts.ChatGPTRound = chatgptavailable.NewProbeRound()
+		if probeOpts.ProbeSlots == nil {
+			concurrency := opts.Concurrency
+			if concurrency == 0 {
+				concurrency = DefaultConcurrency
+			}
+			if concurrency < 0 {
+				return errors.New("probe concurrency must not be negative")
+			}
+			probeOpts.ProbeSlots = make(chan struct{}, concurrency)
+		}
 		qualifyPreparations(pending, func(pool poolcontract.Pool) (capability.Result, error) {
 			return Qualify(ctx, pool, input, probeOpts)
 		})

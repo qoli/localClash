@@ -2,36 +2,90 @@ package poolprepare
 
 import (
 	"context"
+	"encoding/json"
 	"path/filepath"
 
+	"localclash/internal/capability"
 	"localclash/internal/chatgptavailable"
 	"localclash/internal/poolcontract"
 )
 
-type chatGPTPrefilter struct{ capability string }
+type chatGPTTest struct {
+	definition TestDefinition
+	prober     *chatgptavailable.MihomoProber
+	geoPath    string
+	countries  []string
+	geoOrder   *capability.GeoIPOrder
+	enhanced   bool
+}
 
-func (filter chatGPTPrefilter) Probe(ctx context.Context, request ProbeRequest) (ProbeReport, error) {
-	opts := request.Options
+func (test *chatGPTTest) Definition() TestDefinition { return test.definition }
+func (test *chatGPTTest) Order(ctx context.Context, candidates []Candidate) ([]Candidate, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if len(test.countries) > 0 && len(candidates) > 0 {
+		values := make([]chatgptavailable.Candidate, len(candidates))
+		byID := make(map[string]Candidate, len(candidates))
+		for i, c := range candidates {
+			values[i] = chatgptavailable.Candidate{Name: c.Name, Fingerprint: c.ID, Proxy: c.Definition}
+			byID[c.ID] = c
+		}
+		report, err := chatgptavailable.OrderCandidates(values, test.geoPath, test.countries)
+		if err != nil {
+			return nil, err
+		}
+		if test.geoOrder == nil {
+			test.geoOrder = report
+		} else {
+			for country, count := range report.PredictedCounts {
+				test.geoOrder.PredictedCounts[country] += count
+			}
+			for country, count := range report.NameHintCounts {
+				test.geoOrder.NameHintCounts[country] += count
+			}
+		}
+		for i, value := range values {
+			candidates[i] = byID[value.Fingerprint]
+		}
+	}
+	return OrderByEvidence(candidates), nil
+}
+func (test *chatGPTTest) Probe(ctx context.Context, candidate Candidate, transport ProbeTransport) (ProbeResult, error) {
+	client, err := transport.HTTPClient(candidate)
+	if err != nil {
+		return ProbeResult{}, err
+	}
+	defer client.CloseIdleConnections()
+	observation := test.prober.ProbeExit(ctx, chatgptavailable.Candidate{Name: candidate.Name, Fingerprint: candidate.ID, Proxy: candidate.Definition}, client)
+	evidence, err := json.Marshal(observation)
+	if err != nil {
+		return ProbeResult{}, err
+	}
+	result := ProbeResult{Verdict: Failed, Evidence: evidence, Attributes: map[string]string{"country": observation.StatsigCountry}}
+	if observation.Available {
+		result.Verdict = Passed
+	}
+	return result, nil
+}
+func (test *chatGPTTest) annotate(result *capability.Result, run RunResult) {
+	var observations []chatgptavailable.Observation
+	for _, outcome := range run.Results {
+		var observation chatgptavailable.Observation
+		if len(outcome.Evidence) > 0 && json.Unmarshal(outcome.Evidence, &observation) == nil {
+			observations = append(observations, observation)
+		}
+	}
+	result.GeoIPOrder = test.geoOrder
+	result.ChatGPTStreaming = chatgptavailable.StreamingSummary(observations, test.enhanced)
+}
+func newChatGPTTest(definition TestDefinition, opts Options) (CommunicationTest, error) {
 	prober, err := chatgptavailable.NewMihomoProber(chatgptavailable.MihomoOptions{
-		CorePath: opts.CorePath, RuntimeParent: opts.ProbeDir,
-		GeoIPPath:   filepath.Join(opts.RuntimeDir, "geoip.dat"),
-		Definitions: request.Input.Proxies, Concurrency: opts.Concurrency, EnhancedFilter: opts.EnhancedFilter,
-		Round: opts.ChatGPTRound,
+		EnhancedFilter: opts.EnhancedFilter,
 	})
 	if err != nil {
-		return ProbeReport{}, err
+		return nil, err
 	}
-	pool, _ := poolcontract.Lookup(filter.capability)
-	result, err := chatgptavailable.RebuildSelected(ctx, request.Input.Proxies, request.Names, prober, chatgptavailable.Options{
-		SnapshotPath: filepath.Join(opts.ProbeDir, pool.Provider+".json"), VerifyStreaming: opts.EnhancedFilter,
-		QualifiedLimit: request.Policy.QualifiedLimit,
-		GeoIPPath:      filepath.Join(opts.RuntimeDir, "geoip.dat"), CountryOrder: poolcontract.ChatGPTCountryOrder(pool.Capability),
-	})
-	if err != nil {
-		return ProbeReport{}, err
-	}
-	qualified := result.Qualified
-	result.Profile = pool.Capability
-	result.Qualified, result.QualifiedCount = nil, 0
-	return ProbeReport{Stages: []ProbeStage{{ID: StageChatGPT, Qualified: qualified, Measurements: result}}}, nil
+	return &chatGPTTest{definition: definition, prober: prober, enhanced: opts.EnhancedFilter,
+		geoPath: filepath.Join(opts.RuntimeDir, "geoip.dat"), countries: poolcontract.ChatGPTCountryOrder(definition.ID)}, nil
 }

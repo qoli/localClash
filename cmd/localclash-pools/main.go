@@ -15,7 +15,6 @@ import (
 	_ "time/tzdata"
 
 	"localclash/internal/capability"
-	"localclash/internal/chatgptavailable"
 	"localclash/internal/poolcontract"
 	"localclash/internal/poolprepare"
 	"localclash/internal/runtimesupervision"
@@ -45,16 +44,24 @@ func run(ctx context.Context, args []string) error {
 			return errors.New("usage: localclash-pools features")
 		}
 		return json.NewEncoder(os.Stdout).Encode(struct {
-			SMTPPool                 bool `json:"smtp_pool"`
-			YouTubeBulk              bool `json:"youtube_bulk"`
-			EnhancedFilter           bool `json:"enhanced_filter"`
-			EnhancedChatGPTStreaming bool `json:"enhanced_chatgpt_streaming"`
-		}{SMTPPool: true, EnhancedFilter: true, EnhancedChatGPTStreaming: true})
+			SMTPPool                  bool `json:"smtp_pool"`
+			YouTubeBulk               bool `json:"youtube_bulk"`
+			EnhancedFilter            bool `json:"enhanced_filter"`
+			EnhancedChatGPTStreaming  bool `json:"enhanced_chatgpt_streaming"`
+			AutomaticPool             bool `json:"automatic_pool"`
+			CommunicationTestProtocol int  `json:"communication_test_protocol"`
+			HistoryRetest             bool `json:"history_retest"`
+		}{SMTPPool: true, EnhancedFilter: true, EnhancedChatGPTStreaming: true, CommunicationTestProtocol: poolprepare.ProtocolVersion, HistoryRetest: true})
 	case "prepare":
+		budget := testBudgetFlags(flags)
 		core := flags.String("core", "", "Mihomo executable")
 		workDir := flags.String("runtime", "", "Mihomo runtime directory")
 		poolIDs := flags.String("pools", "", "comma-separated capability IDs")
 		if err := flags.Parse(args[1:]); err != nil {
+			return err
+		}
+		selectedBudget, err := budget()
+		if err != nil {
 			return err
 		}
 		if *core == "" || !filepath.IsAbs(*workDir) || *poolIDs == "" || flags.NArg() != 0 {
@@ -80,33 +87,38 @@ func run(ctx context.Context, args []string) error {
 			pools = append(pools, pool)
 		}
 		results, err := poolprepare.Prepare(ctx, input, pools, poolprepare.Options{
-			CorePath: *core, RuntimeDir: *workDir,
+			CorePath: *core, RuntimeDir: *workDir, Budget: selectedBudget,
 		})
 		if err != nil {
 			return err
 		}
 		return json.NewEncoder(os.Stdout).Encode(results)
 	case "refresh", "schedule":
+		budget := testBudgetFlags(flags)
 		workDir := flags.String("runtime", "", "Mihomo runtime directory")
 		period := flags.String("period", defaultPeriod, "5m, 15m, 30m, 1h or daily-08")
-		enhancedFilter := flags.Bool("enhanced-filter", false, "require additional connectivity for the automatic pool and a supported Statsig country and complete SSE and WebSocket streams for the ChatGPT pool")
+		enhancedFilter := flags.Bool("enhanced-filter", false, "require a supported Statsig country and complete SSE and WebSocket streams for ChatGPT")
 		if err := flags.Parse(args[1:]); err != nil {
+			return err
+		}
+		selectedBudget, err := budget()
+		if err != nil {
 			return err
 		}
 		if !filepath.IsAbs(*workDir) || flags.NArg() != 0 {
 			return errors.New("an absolute --runtime directory is required")
 		}
 		if args[0] == "schedule" {
-			return schedule(ctx, *workDir, *period, *enhancedFilter)
+			return schedule(ctx, *workDir, *period, *enhancedFilter, selectedBudget)
 		}
-		results, err := refresh(ctx, *workDir, *enhancedFilter, time.Time{})
+		results, err := refresh(ctx, *workDir, *enhancedFilter, time.Time{}, selectedBudget)
 		return errors.Join(json.NewEncoder(os.Stdout).Encode(results), err)
 	default:
 		return fmt.Errorf("unknown localclash-pools command %q", args[0])
 	}
 }
 
-func rebuild(ctx context.Context, input poolcontract.Input, pools []poolcontract.Pool, live *activeRuntime, config []byte, enhancedFilter bool, since time.Time) ([]capability.Result, error) {
+func rebuild(ctx context.Context, input poolcontract.Input, pools []poolcontract.Pool, live *activeRuntime, config []byte, enhancedFilter bool, since time.Time, budgets ...poolprepare.Budget) ([]capability.Result, error) {
 	workDir := live.workDir
 	parent := filepath.Join(workDir, poolcontract.Directory)
 	var results []capability.Result
@@ -119,19 +131,15 @@ func rebuild(ctx context.Context, input poolcontract.Input, pools []poolcontract
 			return err
 		}
 		defer os.RemoveAll(stage)
-		opts := poolprepare.Options{CorePath: live.state.LauncherPath, RuntimeDir: workDir, ProbeDir: stage, EnhancedFilter: enhancedFilter}
-		opts.ChatGPTRound = chatgptavailable.NewProbeRound()
+		opts := poolprepare.Options{CorePath: live.state.LauncherPath, RuntimeDir: workDir, ProbeDir: stage, EnhancedFilter: enhancedFilter, Reader: live.client, Source: poolprepare.SourceSpec{Kind: "mihomo"}}
+		if len(budgets) > 0 {
+			opts.Budget = budgets[0]
+		}
 		var failures error
 		for _, pool := range pools {
 			path := filepath.Join(workDir, pool.Path(input.Revision))
-			if enhancedFilter && pool.Capability == poolcontract.AutoCapability {
-				var err error
-				opts.VideoDegraded, err = live.videoDegradations(ctx, config, pool, since)
-				if err != nil {
-					failures = errors.Join(failures, fmt.Errorf("%s: %w", pool.Provider, err))
-					continue
-				}
-			}
+			opts.Source.WeightGroup = weightGroupFor(config, pool.Provider)
+			opts.Source.HistoryProvider = pool.Provider
 			result, err := poolprepare.Qualify(ctx, pool, input, opts)
 			if err == nil && result.ShouldPublish() {
 				err = publish(ctx, live, pool, path, input, result)
@@ -165,20 +173,19 @@ func nextRun(now time.Time, period string) (time.Time, error) {
 }
 
 type scheduleStatus struct {
-	Refreshing       bool                                     `json:"refreshing,omitempty"`
-	StartedAt        *time.Time                               `json:"started_at,omitempty"`
-	EnhancedFilter   bool                                     `json:"enhanced_filter"`
-	AutoQuality      *capability.AutoQuality                  `json:"auto_quality,omitempty"`
-	SMTPQuality      *capability.SMTPQuality                  `json:"smtp_quality,omitempty"`
-	ChatGPTStreaming *capability.EnhancedProbeSummary         `json:"chatgpt_streaming,omitempty"`
-	ChatGPTPools     map[string]chatGPTPoolStatus             `json:"chatgpt_pools,omitempty"`
-	DurationMS       int64                                    `json:"duration_ms,omitempty"`
-	NextRunAt        *time.Time                               `json:"next_run_at,omitempty"`
-	LastRunAt        *time.Time                               `json:"last_run_at,omitempty"`
-	LastAutoProbeAt  *time.Time                               `json:"last_auto_probe_at,omitempty"`
-	Qualified        map[string]int                           `json:"qualified,omitempty"`
-	Selections       map[string]*capability.SelectionDecision `json:"selections,omitempty"`
-	Error            string                                   `json:"error,omitempty"`
+	CommunicationTests map[string]json.RawMessage               `json:"communication_tests,omitempty"`
+	Refreshing         bool                                     `json:"refreshing,omitempty"`
+	StartedAt          *time.Time                               `json:"started_at,omitempty"`
+	EnhancedFilter     bool                                     `json:"enhanced_filter"`
+	SMTPQuality        *capability.SMTPQuality                  `json:"smtp_quality,omitempty"`
+	ChatGPTStreaming   *capability.EnhancedProbeSummary         `json:"chatgpt_streaming,omitempty"`
+	ChatGPTPools       map[string]chatGPTPoolStatus             `json:"chatgpt_pools,omitempty"`
+	DurationMS         int64                                    `json:"duration_ms,omitempty"`
+	NextRunAt          *time.Time                               `json:"next_run_at,omitempty"`
+	LastRunAt          *time.Time                               `json:"last_run_at,omitempty"`
+	Qualified          map[string]int                           `json:"qualified,omitempty"`
+	Selections         map[string]*capability.SelectionDecision `json:"selections,omitempty"`
+	Error              string                                   `json:"error,omitempty"`
 	// Counts include completed probe results even when publication was skipped.
 	ChatGPTDiscardedEmpty bool `json:"chatgpt_discarded_empty,omitempty"`
 }
@@ -191,7 +198,7 @@ type chatGPTPoolStatus struct {
 	DiscardedEmpty   bool                             `json:"discarded_empty,omitempty"`
 }
 
-func schedule(ctx context.Context, workDir, period string, enhancedFilter bool) error {
+func schedule(ctx context.Context, workDir, period string, enhancedFilter bool, budgets ...poolprepare.Budget) error {
 	due, err := nextRun(time.Now(), period)
 	if err != nil {
 		return err
@@ -244,24 +251,19 @@ func schedule(ctx context.Context, workDir, period string, enhancedFilter bool) 
 			return err
 		}
 		var since time.Time
-		if status.LastAutoProbeAt != nil {
-			since = *status.LastAutoProbeAt
-		} else if status.LastRunAt != nil {
-			since = *status.LastRunAt
-		}
-		results, err := refresh(ctx, workDir, enhancedFilter, since)
+		results, err := refresh(ctx, workDir, enhancedFilter, since, budgets...)
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
 		finished := time.Now()
 		status.Refreshing = false
 		status.DurationMS = finished.Sub(started).Milliseconds()
-		status.AutoQuality = nil
 		status.SMTPQuality = nil
 		status.ChatGPTStreaming = nil
 		status.ChatGPTPools = make(map[string]chatGPTPoolStatus)
 		status.ChatGPTDiscardedEmpty = false
 		status.Qualified = make(map[string]int, len(results))
+		status.CommunicationTests = make(map[string]json.RawMessage, len(results))
 		status.Selections = make(map[string]*capability.SelectionDecision, len(results))
 		status.LastRunAt = &finished
 		status.Error = ""
@@ -270,6 +272,9 @@ func schedule(ctx context.Context, workDir, period string, enhancedFilter bool) 
 			fmt.Fprintln(os.Stderr, "refresh qualified pools:", err)
 		}
 		for _, result := range results {
+			if len(result.CommunicationTest) > 0 {
+				status.CommunicationTests[result.Profile] = result.CommunicationTest
+			}
 			status.Qualified[result.Profile] = result.QualifiedCount
 			if poolcontract.IsChatGPT(result.Profile) {
 				status.ChatGPTPools[result.Profile] = chatGPTPoolStatus{QualifiedCount: result.QualifiedCount,
@@ -281,11 +286,7 @@ func schedule(ctx context.Context, workDir, period string, enhancedFilter bool) 
 				status.Selections[result.Profile] = result.Selection
 			}
 			switch result.Profile {
-			case poolcontract.AutoCapability:
-				status.AutoQuality = result.AutoQuality
-				if enhancedFilter && result.AutoQuality != nil && result.AutoQuality.VideoDegradedSkipped != nil {
-					status.LastAutoProbeAt = &started
-				}
+
 			case poolcontract.ChatGPTCapability:
 				status.ChatGPTStreaming = result.ChatGPTStreaming
 			case poolcontract.SMTPCapability:

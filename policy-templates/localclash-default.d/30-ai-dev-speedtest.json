@@ -35,7 +35,7 @@
           }
         ],
         "optional": true,
-        "reason": "按节点名称地区提示及 GeoIP DAT 粗排，独立收敛前 50 个通过测试的出口，并按 Statsig 实测地区排序；Smart 按实测地区加权。启用篩選增強时，仅接受测得 ChatGPT 支持地区且通过串流检查的线路。",
+        "reason": "按历史通信测试结果和地区提示预排序，在统一额度内重新验证 ChatGPT 通信资格，将本轮全部合格出口交给 Mihomo，并按 Statsig 实测地区优先选路。增强筛选额外要求支持地区及完整串流。",
         "boundary": "chatgpt_service_qualified_subscription_nodes"
       },
       "ChatGPT 台灣優先": {
@@ -69,7 +69,7 @@
           }
         ],
         "optional": true,
-        "reason": "按节点名称地区提示及 GeoIP DAT 粗排，独立收敛前 50 个通过测试的出口，并按 Statsig 实测地区排序；Smart 按实测地区加权。启用篩選增強时，仅接受测得 ChatGPT 支持地区且通过串流检查的线路。",
+        "reason": "按历史通信测试结果和地区提示预排序，在统一额度内重新验证 ChatGPT 通信资格，将本轮全部合格出口交给 Mihomo，并按 Statsig 实测地区优先选路。增强筛选额外要求支持地区及完整串流。",
         "boundary": "chatgpt_service_qualified_subscription_nodes"
       }
     },

@@ -941,7 +941,7 @@ func TestRenderDefaultsManagedPoolsOffWithoutChangingPolicyTargets(t *testing.T)
 	selection := rules.Selection{
 		Version: 1,
 		ProxyGroups: map[string]rules.ProxyGroup{
-			"Auto":      {Auto: true, PoolCapability: poolcontract.AutoCapability},
+			"Auto":      {Auto: true, PoolCapability: poolcontract.RetiredAutoCapability},
 			"Qualified": {Auto: true, PoolCapability: poolcontract.ChatGPTCapability, Optional: true},
 		},
 		RequiredTargets: []string{"Auto", "Qualified"},
@@ -986,8 +986,8 @@ func TestRenderDefaultsManagedPoolsOffWithoutChangingPolicyTargets(t *testing.T)
 		t.Fatal(err)
 	}
 	enabled := readTestYAML(t, opts.OutputPath)
-	if enabled[poolcontract.DisabledKey] != nil || enabled[poolcontract.RevisionKey] == nil || len(enabled["proxy-providers"].(map[string]any)) != 2 {
-		t.Fatal("re-enabling qualification did not restore the two managed providers")
+	if enabled[poolcontract.DisabledKey] != nil || enabled[poolcontract.RevisionKey] == nil || len(enabled["proxy-providers"].(map[string]any)) != 1 {
+		t.Fatal("re-enabling qualification did not restore the ChatGPT provider")
 	}
 }
 

@@ -18,7 +18,7 @@ func TestSMTPPoolRendering(t *testing.T) {
 		Version:     1,
 		CustomRules: []rules.CustomRule{{ID: "submission", Target: "SMTP", Rules: []rules.CustomRuleLine{{Type: "domain_tcp", Value: "smtp.gmail.com:587"}}}},
 		ProxyGroups: map[string]rules.ProxyGroup{
-			"Auto":       {Auto: true, PoolCapability: poolcontract.AutoCapability},
+			"Auto":       {Auto: true, PoolCapability: poolcontract.RetiredAutoCapability},
 			"SMTP exits": {Auto: true, Optional: true, PoolCapability: pool.Capability},
 		},
 		PolicyGroups: map[string]rules.PolicyGroup{"SMTP": {Manual: true, Exits: []string{"Auto", "DIRECT", "SMTP exits"}}},
@@ -70,8 +70,8 @@ func TestSMTPPoolRendering(t *testing.T) {
 				t.Fatalf("SMTP pool group = %+v", group)
 			}
 			check, _ := provider.(map[string]any)["health-check"].(map[string]any)
-			if check["enable"] != true || check["lazy"] != false || check["url"] != poolcontract.AutoHTTPSProbeURL || check["interval"] != 60 ||
-				check["expected-status"] != strconv.Itoa(poolcontract.AutoHTTPSProbeStatus) || check["expected-status"] != group["expected-status"] || check["url"] != group["url"] || check["interval"] != group["interval"] {
+			if check["enable"] != true || check["lazy"] != false || check["url"] != poolcontract.HealthCheckURL || check["interval"] != 60 ||
+				check["expected-status"] != strconv.Itoa(poolcontract.HealthCheckStatus) || check["expected-status"] != group["expected-status"] || check["url"] != group["url"] || check["interval"] != group["interval"] {
 				t.Fatalf("SMTP provider health check = %+v, group = %+v", check, group)
 			}
 		})

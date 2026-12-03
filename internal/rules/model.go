@@ -68,7 +68,7 @@ const (
 	TerminalDirect           = "DIRECT"
 	TerminalReject           = "REJECT"
 
-	defaultAutoHealthCheckURL             = poolcontract.AutoHTTPSProbeURL
+	defaultAutoHealthCheckURL             = poolcontract.HealthCheckURL
 	defaultAutoHealthCheckIntervalSeconds = 60
 )
 
@@ -945,13 +945,9 @@ func materializeProxyGroups(used map[string]bool, targets preparedTargets) ([]ma
 				groupType = "smart"
 			}
 			rendered := map[string]any{"name": name, "type": groupType, "use": []string{pool.Provider}, "empty-fallback": "REJECT"}
-			automaticPool := pool.Capability == poolcontract.AutoCapability
-			if group.Auto || (group.Smart && automaticPool) {
+			if group.Auto {
 				rendered["url"] = defaultAutoHealthCheckURL
 				rendered["interval"] = defaultAutoHealthCheckIntervalSeconds
-				if automaticPool {
-					rendered["expected-status"] = strconv.Itoa(poolcontract.AutoHTTPSProbeStatus)
-				}
 			}
 			groups = append(groups, rendered)
 			if group.Optional {

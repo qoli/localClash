@@ -134,7 +134,7 @@ func configureProductPools(ctx context.Context, state appinit.RuntimeState, enab
 		opts.Selection = &selection
 		profiles := make([]string, 0, len(selection.ProxyGroups))
 		for _, group := range selection.ProxyGroups {
-			if group.PoolCapability != poolcontract.RetiredYouTubeBulkCapability {
+			if group.PoolCapability != poolcontract.RetiredYouTubeBulkCapability && group.PoolCapability != poolcontract.RetiredAutoCapability {
 				profiles = append(profiles, group.PoolCapability)
 			}
 		}

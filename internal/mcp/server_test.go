@@ -1342,12 +1342,11 @@ sources:
 			t.Fatalf("pool worker paths = %+v", opts)
 		}
 		if config.ProxyGroups["ChatGPT-available"].Capability != poolcontract.ChatGPTCapability ||
-			config.ProxyGroups["⚡ 自动选择"].Capability != poolcontract.AutoCapability {
+			config.ProxyGroups["⚡ 自动选择"].Capability != poolcontract.RetiredAutoCapability {
 			t.Fatalf("worker pool configuration = %+v", config.ProxyGroups)
 		}
 		return []capability.Result{
 			{Profile: poolcontract.ChatGPTCapability, Qualified: []string{"JP 01"}, QualifiedCount: 1},
-			{Profile: poolcontract.AutoCapability, Qualified: []string{"US 01"}, QualifiedCount: 1},
 		}, nil
 	}
 	server.testMihomoConfig = func(_ context.Context, opts mihomotest.TestOptions) (mihomotest.TestResult, error) {
@@ -1381,7 +1380,7 @@ sources:
 		t.Fatalf("localClash impact = %+v", impact)
 	}
 	capabilities := impact["capabilities"].([]any)
-	if len(capabilities) != 2 || capabilities[0].(map[string]any)["qualified_count"] != float64(1) {
+	if len(capabilities) != 1 || capabilities[0].(map[string]any)["qualified_count"] != float64(1) {
 		t.Fatalf("capabilities = %+v", capabilities)
 	}
 	resolvedIntent := readMCPFile(t, intent)
@@ -1398,10 +1397,10 @@ sources:
 		t.Fatalf("ChatGPT policy proxies = %+v", got)
 	}
 	auto := findMCPProxyGroup(t, config, "⚡ 自动选择")
-	if got := auto["use"]; !reflect.DeepEqual(got, []any{"localclash-qualified-auto"}) {
-		t.Fatalf("automatic provider = %+v", got)
+	if got := auto["proxies"]; !reflect.DeepEqual(got, []any{"US 01", "JP 01"}) || auto["use"] != nil {
+		t.Fatalf("full automatic candidate set = %+v", auto)
 	}
-	if auto["url"] != poolcontract.AutoHTTPSProbeURL || auto["expected-status"] != "204" {
+	if auto["expected-status"] != nil {
 		t.Fatalf("automatic provider health check = %+v", auto)
 	}
 

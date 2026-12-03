@@ -8,8 +8,8 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-func TestPreparedAutoProviderRejectsSnapshotsWithoutTTFBRanking(t *testing.T) {
-	pool, _ := Lookup(AutoCapability)
+func TestPreparedSMTPProviderRejectsPreviousProtocol(t *testing.T) {
+	pool, _ := Lookup(SMTPCapability)
 	path := filepath.Join(t.TempDir(), pool.Provider+".yaml")
 	legacy := []byte(`{"x-localclash-qualification-version":5,"proxies":[{"name":"old DoH-ranked exit","type":"ss"}]}`)
 	if err := WriteFile(path, legacy); err != nil {
@@ -62,7 +62,7 @@ func TestPreparedChatGPTRegionProvidersRejectIPOnlyOrdering(t *testing.T) {
 	}
 }
 
-func TestPreparedSMTPProviderRejectsSnapshotsWithoutAllExitFallback(t *testing.T) {
+func TestPreparedSMTPProviderRejectsLegacyQualification(t *testing.T) {
 	pool, _ := Lookup(SMTPCapability)
 	path := filepath.Join(t.TempDir(), pool.Provider+".yaml")
 	legacy := []byte(`{"x-localclash-qualification-version":1,"proxies":[{"name":"localClash 无合格出口","type":"reject"}]}`)
@@ -89,7 +89,7 @@ func TestPreparedSMTPProviderRejectsSnapshotsWithoutAllExitFallback(t *testing.T
 }
 
 func TestProviderDataKeepsSourceOrderAndRejectsEmptyPool(t *testing.T) {
-	pool, _ := Lookup(AutoCapability)
+	pool, _ := Lookup(SMTPCapability)
 	input, err := NewInput([]map[string]any{
 		{"name": "first", "type": "ss", "port": 443, "password": "fixture"},
 		{"name": "second", "type": "trojan", "port": 8443, "password": "fixture"},

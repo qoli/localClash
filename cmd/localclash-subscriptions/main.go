@@ -27,9 +27,10 @@ const usage = `Usage: localclash-subscriptions <command> --workspace DIR
           Use - to read from stdin.
   status  Show configured sources and merged artifact metadata.
   refresh Fetch and merge subscriptions into subscription.gob.
-  qualify --mihomo PATH [--pool auto|chatgpt|both] [--concurrency N] [--force]
+  qualify --mihomo PATH [--pool chatgpt|smtp|all] [--concurrency N] [--force]
           Qualify the merged revision using an isolated Mihomo process.
-          The default pool selection is both. Use --force to recheck a prepared revision.
+          The default pool selection is all. Every run performs fresh tests;
+          --force remains accepted for compatibility.
 
 Successful commands write JSON to stdout. Refresh stage timings go to stderr.
 `
@@ -68,9 +69,9 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	case "status", "refresh":
 	case "qualify":
 		flags.StringVar(&corePath, "mihomo", "", "Mihomo executable")
-		flags.StringVar(&pool, "pool", "both", "auto, chatgpt, or both")
+		flags.StringVar(&pool, "pool", "all", "chatgpt, smtp, or all")
 		flags.IntVar(&concurrency, "concurrency", poolprepare.DefaultConcurrency, "parallel probes per pool")
-		flags.BoolVar(&force, "force", false, "recheck the prepared revision")
+		flags.BoolVar(&force, "force", false, "compatibility flag; every run performs fresh tests")
 	default:
 		return fmt.Errorf("unknown command %q; see --help", command)
 	}
@@ -205,33 +206,33 @@ type qualification struct {
 }
 
 type poolResult struct {
-	Profile                string                  `json:"profile"`
-	Provider               string                  `json:"provider"`
-	Reused                 bool                    `json:"reused"`
-	Candidates             int                     `json:"candidates,omitempty"`
-	Probed                 int                     `json:"probed,omitempty"`
-	ReusedProbeCount       int                     `json:"reused_probe_count,omitempty"`
-	GeoIPOrder             *capability.GeoIPOrder  `json:"geoip_order,omitempty"`
-	PrioritizedCount       int                     `json:"prioritized_count,omitempty"`
-	UnprobedCount          int                     `json:"unprobed_count,omitempty"`
-	CanceledCount          int                     `json:"canceled_count,omitempty"`
-	ObservedQualifiedCount int                     `json:"observed_qualified_count,omitempty"`
-	QualifiedCount         int                     `json:"qualified_count,omitempty"`
-	DurationMS             int64                   `json:"duration_ms,omitempty"`
-	AutoQuality            *capability.AutoQuality `json:"auto_quality,omitempty"`
+	Profile                string                 `json:"profile"`
+	Provider               string                 `json:"provider"`
+	Reused                 bool                   `json:"reused"`
+	Candidates             int                    `json:"candidates,omitempty"`
+	Probed                 int                    `json:"probed,omitempty"`
+	ReusedProbeCount       int                    `json:"reused_probe_count,omitempty"`
+	GeoIPOrder             *capability.GeoIPOrder `json:"geoip_order,omitempty"`
+	PrioritizedCount       int                    `json:"prioritized_count,omitempty"`
+	UnprobedCount          int                    `json:"unprobed_count,omitempty"`
+	CanceledCount          int                    `json:"canceled_count,omitempty"`
+	ObservedQualifiedCount int                    `json:"observed_qualified_count,omitempty"`
+	QualifiedCount         int                    `json:"qualified_count,omitempty"`
+	DurationMS             int64                  `json:"duration_ms,omitempty"`
+	CommunicationTest      json.RawMessage        `json:"communication_test,omitempty"`
 }
 
 func qualify(ctx context.Context, mergedPath, selected string, opts poolprepare.Options) (qualification, error) {
 	var capabilities []string
 	switch selected {
-	case "auto":
-		capabilities = []string{poolcontract.AutoCapability}
+	case "smtp":
+		capabilities = []string{poolcontract.SMTPCapability}
 	case "chatgpt":
 		capabilities = []string{poolcontract.ChatGPTUSCapability, poolcontract.ChatGPTTWCapability}
-	case "both":
-		capabilities = []string{poolcontract.AutoCapability, poolcontract.ChatGPTUSCapability, poolcontract.ChatGPTTWCapability}
+	case "all", "both":
+		capabilities = []string{poolcontract.SMTPCapability, poolcontract.ChatGPTUSCapability, poolcontract.ChatGPTTWCapability}
 	default:
-		return qualification{}, fmt.Errorf("--pool must be auto, chatgpt, or both")
+		return qualification{}, fmt.Errorf("--pool must be chatgpt, smtp, or all")
 	}
 	doc, err := subscriptions.ReadMerged(mergedPath)
 	if errors.Is(err, os.ErrNotExist) {
@@ -267,7 +268,7 @@ func qualify(ctx context.Context, mergedPath, selected string, opts poolprepare.
 					UnprobedCount: result.UnprobedCount, CanceledCount: result.CanceledCount,
 					ObservedQualifiedCount: result.ObservedQualifiedCount,
 					QualifiedCount:         result.QualifiedCount, DurationMS: result.DurationMS,
-					AutoQuality: result.AutoQuality,
+					CommunicationTest: result.CommunicationTest,
 				}
 				break
 			}

@@ -37,6 +37,12 @@ func orderCandidatesByGeoIP(candidates []Candidate, path string, order []string)
 	return report, nil
 }
 
+// OrderCandidates exposes offline geography hints to the common pool protocol.
+// It performs no connectivity test and supplies no qualification verdict.
+func OrderCandidates(candidates []Candidate, path string, order []string) (*capability.GeoIPOrder, error) {
+	return orderCandidatesByGeoIP(candidates, path, order)
+}
+
 // Use only the candidate's own server. A dialer is an intermediate hop.
 // Do not resolve hostnames: the resolver used by the proxy may see other IPs.
 func candidateAddress(candidate Candidate) (string, netip.Addr) {

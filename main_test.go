@@ -563,7 +563,7 @@ func TestRunProductPoolsCanDisableWithRetiredYouTubeSelection(t *testing.T) {
 	if err := rules.WriteSelection(filepath.Join(dir, "localclash-packs.gob"), rules.Selection{
 		Version: 1, RequiredTargets: []string{"YouTube"},
 		ProxyGroups: map[string]rules.ProxyGroup{
-			"Auto": {Auto: true, PoolCapability: poolcontract.AutoCapability},
+			"Auto": {Auto: true, PoolCapability: poolcontract.RetiredAutoCapability},
 			"Bulk": {Auto: true, Optional: true, PoolCapability: poolcontract.RetiredYouTubeBulkCapability},
 		},
 		PolicyGroups: map[string]rules.PolicyGroup{

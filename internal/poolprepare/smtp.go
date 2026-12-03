@@ -7,89 +7,25 @@ import (
 	"fmt"
 	"net"
 	"net/smtp"
-	"slices"
 	"time"
-
-	"localclash/internal/capability"
-	"localclash/internal/poolcontract"
-	"localclash/internal/proxyprobe"
 )
 
 const smtpProbeAddress = "smtp.gmail.com:587"
 const smtpProbeTimeout = 10 * time.Second
 
-type smtpPrefilter struct {
-	probe func(context.Context, poolcontract.Input, []string, int, Options) (smtpBatchResult, error)
-}
+type smtpTest struct{ definition TestDefinition }
 
-type smtpBatchResult struct {
-	qualified []string
-	probed    int
+func (test smtpTest) Definition() TestDefinition { return test.definition }
+func (test smtpTest) Order(_ context.Context, candidates []Candidate) ([]Candidate, error) {
+	return OrderByEvidence(candidates), nil
 }
-
-// Measure SMTP independently of HTTP reachability and admission policy.
-func (filter smtpPrefilter) Probe(ctx context.Context, request ProbeRequest) (ProbeReport, error) {
-	input, names, opts := request.Input, request.Names, request.Options
-	result := capability.Result{Profile: poolcontract.SMTPCapability, Candidates: len(names), SMTPQuality: &capability.SMTPQuality{}}
-	candidates, _, _, err := autoCandidates(input.Proxies, names, nil, nil)
+func (test smtpTest) Probe(ctx context.Context, candidate Candidate, transport ProbeTransport) (ProbeResult, error) {
+	err := probeSMTP(ctx, func(ctx context.Context, address string) (net.Conn, error) {
+		return transport.DialContext(ctx, candidate, address)
+	}, smtpProbeAddress, nil)
+	result := ProbeResult{Verdict: Passed}
 	if err != nil {
-		return ProbeReport{}, err
-	}
-	result.DeduplicatedCount = len(names) - len(candidates)
-	var qualified []string
-	for batch := range slices.Chunk(candidates, proxyprobe.BatchSize) {
-		remaining := 0
-		if request.Policy.QualifiedLimit > 0 {
-			remaining = max(request.Policy.QualifiedLimit, request.Policy.Minimum) - len(qualified)
-			if remaining <= 0 {
-				break
-			}
-		}
-		selected := make([]string, len(batch))
-		for i, candidate := range batch {
-			selected[i] = candidate.name
-		}
-		measured, err := filter.probe(ctx, input, selected, remaining, opts)
-		if err != nil {
-			return ProbeReport{}, err
-		}
-		result.Probed += measured.probed
-		qualified = append(qualified, measured.qualified...)
-	}
-	result.UnprobedCount = len(candidates) - result.Probed
-	result.ObservedQualifiedCount = len(qualified)
-	result.UnavailableCount = result.Probed - result.ObservedQualifiedCount
-	result.SMTPQuality.Probed = result.Probed
-	result.SMTPQuality.Passed = result.ObservedQualifiedCount
-	return ProbeReport{Stages: []ProbeStage{{ID: StageSMTP, Qualified: qualified, Measurements: result}}}, ctx.Err()
-}
-
-func smtpBatch(ctx context.Context, input poolcontract.Input, names []string, needed int, opts Options) (smtpBatchResult, error) {
-	session, err := proxyprobe.Start(ctx, proxyprobe.RequiredDefinitions(input.Proxies, names), names, proxyprobe.Options{
-		CorePath: opts.CorePath, RuntimeParent: opts.ProbeDir, RuntimePrefix: "smtp-pool-",
-	})
-	if err != nil {
-		return smtpBatchResult{}, err
-	}
-	defer session.Close()
-
-	passed := make([]bool, len(names))
-	batch := proxyprobe.RunUntilQualified(ctx, len(names), opts.Concurrency, needed, func(ctx context.Context, i int) bool {
-		probeCtx, cancel := context.WithTimeout(ctx, smtpProbeTimeout)
-		defer cancel()
-		passed[i] = probeSMTP(probeCtx, func(ctx context.Context, address string) (net.Conn, error) {
-			return session.DialContext(ctx, i, address)
-		}, smtpProbeAddress, nil) == nil
-		return passed[i]
-	})
-	if err := errors.Join(ctx.Err(), session.Err()); err != nil {
-		return smtpBatchResult{}, err
-	}
-	result := smtpBatchResult{probed: len(batch.Completed)}
-	for i, ok := range passed {
-		if ok {
-			result.qualified = append(result.qualified, names[i])
-		}
+		result.Verdict, result.Reason = Failed, err.Error()
 	}
 	return result, nil
 }

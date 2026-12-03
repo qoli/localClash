@@ -15,7 +15,7 @@ func TestRenderRetiresYouTubePoolFromOlderSelection(t *testing.T) {
 	selection := rules.Selection{
 		Version: 1, RequiredTargets: []string{"YouTube"},
 		ProxyGroups: map[string]rules.ProxyGroup{
-			"Auto": {Auto: true, PoolCapability: poolcontract.AutoCapability},
+			"Auto": {Auto: true, PoolCapability: poolcontract.RetiredAutoCapability},
 			"Bulk": {Auto: true, Optional: true, PoolCapability: "youtube.sustained-download.v1"},
 		},
 		PolicyGroups: map[string]rules.PolicyGroup{

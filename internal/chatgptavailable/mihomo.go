@@ -7,15 +7,11 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/netip"
 	"net/url"
-	"os"
-	"slices"
 	"strings"
 	"time"
 
 	"github.com/andybalholm/brotli"
-	"localclash/internal/proxyprobe"
 )
 
 const (
@@ -45,11 +41,6 @@ const (
 )
 
 type MihomoOptions struct {
-	CorePath             string
-	RuntimeParent        string
-	GeoIPPath            string // Optional local database for probe timing diagnostics.
-	Definitions          []map[string]any
-	Concurrency          int
 	Attempts             int
 	RequestTimeout       time.Duration
 	RetryDelay           time.Duration // Minimum spacing between the starts of consecutive attempts.
@@ -59,7 +50,6 @@ type MihomoOptions struct {
 	StatsigClientKey     string
 	DNSOverHTTPSEndpoint string
 	EnhancedFilter       bool
-	Round                *ProbeRound
 }
 
 type MihomoProber struct {
@@ -70,51 +60,9 @@ type MihomoProber struct {
 	probeIPPaths func(context.Context, *http.Client) IPVerification
 	probeStreams func(context.Context, *http.Client) *streamVerification
 	streamSlots  chan struct{}
-	batchProbe   func(context.Context, []Candidate, int, int, map[netip.Addr]string, map[string]Observation) ([]Observation, error)
-}
-
-func RebuildWithMihomo(ctx context.Context, proxies []map[string]any, corePath, runtimeParent, snapshotPath string) (Result, error) {
-	return RebuildCandidateWithMihomo(ctx, proxies, corePath, runtimeParent, snapshotPath, snapshotPath)
-}
-
-func RebuildCandidateWithMihomo(ctx context.Context, proxies []map[string]any, corePath, runtimeParent, snapshotPath, previousSnapshotPath string) (Result, error) {
-	eligible, err := SelectableProxyNames(proxies)
-	if err != nil {
-		return Result{}, err
-	}
-	return RebuildSelectedCandidateWithMihomo(ctx, proxies, eligible, corePath, runtimeParent, snapshotPath, previousSnapshotPath)
-}
-
-func RebuildSelectedCandidateWithMihomo(ctx context.Context, proxies []map[string]any, eligible []string, corePath, runtimeParent, snapshotPath, previousSnapshotPath string) (Result, error) {
-	prober, err := NewMihomoProber(MihomoOptions{
-		CorePath:      corePath,
-		RuntimeParent: runtimeParent,
-		Definitions:   proxies,
-	})
-	if err != nil {
-		return Result{}, err
-	}
-	return RebuildSelected(ctx, proxies, eligible, prober, Options{SnapshotPath: snapshotPath, PreviousSnapshotPath: previousSnapshotPath})
 }
 
 func NewMihomoProber(options MihomoOptions) (*MihomoProber, error) {
-	options.CorePath = strings.TrimSpace(options.CorePath)
-	if options.CorePath == "" {
-		return nil, errors.New("ChatGPT capability probe core path is required")
-	}
-	info, err := os.Stat(options.CorePath)
-	if err != nil {
-		return nil, fmt.Errorf("inspect ChatGPT capability probe core: %w", err)
-	}
-	if info.IsDir() {
-		return nil, fmt.Errorf("ChatGPT capability probe core %q is a directory", options.CorePath)
-	}
-	if strings.TrimSpace(options.RuntimeParent) == "" {
-		return nil, errors.New("ChatGPT capability probe runtime parent is required")
-	}
-	if options.Concurrency <= 0 {
-		options.Concurrency = 16
-	}
 	if options.Attempts <= 0 {
 		options.Attempts = 2
 	}
@@ -148,160 +96,14 @@ func NewMihomoProber(options MihomoOptions) (*MihomoProber, error) {
 	return prober, nil
 }
 
-func (p *MihomoProber) Probe(ctx context.Context, candidates []Candidate, qualifiedLimit int) ([]Observation, error) {
-	if len(candidates) == 0 {
-		return nil, errors.New("ChatGPT capability probe candidates are required")
-	}
-	if p.options.Round != nil {
-		if err := p.options.Round.acquire(ctx); err != nil {
-			return nil, err
-		}
-		defer p.options.Round.release()
-	}
-	var observations []Observation
-	var countries map[netip.Addr]string
-	if p.timings != nil && p.options.GeoIPPath != "" {
-		started := time.Now()
-		var err error
-		countries, err = geoipCountries(p.options.GeoIPPath, candidates)
-		outcome := "ok"
-		if err != nil {
-			outcome = "unavailable"
-		}
-		p.recordTiming(ctx, started, probeTiming{Phase: "geoip_lookup", Outcome: outcome}, nil)
-	}
-	qualified := 0
-	for batch := range slices.Chunk(candidates, proxyprobe.BatchSize) {
-		remaining := 0
-		if qualifiedLimit > 0 {
-			remaining = qualifiedLimit - qualified
-			if remaining <= 0 {
-				break
-			}
-		}
-		cached := make(map[string]Observation)
-		if p.options.Round != nil {
-			for _, candidate := range batch {
-				if observation, ok := p.options.Round.observations[candidate.Fingerprint]; ok {
-					cached[candidate.Fingerprint] = observation
-				}
-			}
-		}
-		probe := p.batchProbe
-		if probe == nil {
-			probe = p.probeBatch
-		}
-		result, err := probe(ctx, batch, len(observations), remaining, countries, cached)
-		if err != nil {
-			return nil, err
-		}
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		for index := range result {
-			observation := &result[index]
-			_, observation.Reused = cached[observation.Fingerprint]
-			if p.options.Round != nil {
-				p.options.Round.observations[observation.Fingerprint] = *observation
-			}
-		}
-		observations = append(observations, result...)
-		for _, observation := range result {
-			if observation.Available {
-				qualified++
-			}
-		}
-	}
-	return observations, nil
-}
-
-func (p *MihomoProber) probeBatch(ctx context.Context, candidates []Candidate, offset, needed int, countries map[netip.Addr]string, cached map[string]Observation) ([]Observation, error) {
+// ProbeExit executes the existing communication contract using a caller-owned,
+// exit-pinned transport. Scheduling, budgets and history belong to the common
+// communication-test runner; this method never reuses an older observation.
+func (p *MihomoProber) ProbeExit(ctx context.Context, candidate Candidate, client *http.Client) Observation {
 	started := time.Now()
-	var names []string
-	listeners := make([]int, len(candidates))
-	definitions := p.options.Definitions
-	if len(definitions) == 0 {
-		definitions = make([]map[string]any, 0, len(candidates))
-	}
-	for index, candidate := range candidates {
-		if _, exists := cached[candidate.Fingerprint]; exists {
-			continue
-		}
-		listeners[index] = len(names)
-		names = append(names, candidate.Name)
-		if len(p.options.Definitions) == 0 {
-			candidateDefinitions := candidate.Definitions
-			if len(candidateDefinitions) == 0 {
-				candidateDefinitions = []map[string]any{candidate.Proxy}
-			}
-			definitions = append(definitions, candidateDefinitions...)
-		}
-	}
-	var session *proxyprobe.Session
-	if len(names) > 0 {
-		definitions = proxyprobe.RequiredDefinitions(definitions, names)
-		var err error
-		session, err = proxyprobe.Start(ctx, definitions, names, proxyprobe.Options{
-			CorePath: p.options.CorePath, RuntimeParent: p.options.RuntimeParent,
-			RuntimePrefix: "chatgpt-probe-", ListenerPrefix: "chatgpt-probe",
-		})
-		if err != nil {
-			p.recordTiming(ctx, started, probeTiming{Phase: "session_start", Candidates: len(names), Definitions: len(definitions), Outcome: "error"}, nil)
-			return nil, err
-		}
-		p.recordTiming(ctx, started, probeTiming{Phase: "session_start", Candidates: len(names), Definitions: len(definitions), Outcome: "ready"}, nil)
-		defer session.Close()
-	}
-
-	observations := make([]Observation, len(candidates))
-	batch := proxyprobe.RunUntilQualified(ctx, len(candidates), p.options.Concurrency, needed, func(ctx context.Context, index int) bool {
-		started := time.Now()
-		candidate := candidates[index]
-		candidateCtx := ctx
-		if p.timings != nil {
-			candidateCtx = context.WithValue(ctx, timingCandidate, offset+index+1)
-		}
-		if observation, ok := cached[candidate.Fingerprint]; ok {
-			observations[index] = observation
-		} else {
-			client, clientErr := session.HTTPClient(listeners[index], p.options.RequestTimeout, true)
-			if clientErr != nil {
-				observation := Observation{Fingerprint: candidate.Fingerprint}
-				if p.options.EnhancedFilter {
-					observation.StatsigStatus, observation.StatsigError = statsigTransportFailure, clientErr.Error()
-				} else {
-					observation.OAuthAdmissionStatus, observation.OAuthError = oauthTransportFailure, clientErr.Error()
-				}
-				observations[index] = observation
-			} else {
-				observations[index] = p.probeCandidate(candidateCtx, candidate, client)
-				client.CloseIdleConnections()
-			}
-		}
-		if p.timings != nil {
-			p.recordTiming(candidateCtx, started, candidateTiming(candidate, countries, observations[index]), nil)
-		}
-		return observations[index].Available
-	})
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	if session != nil {
-		if err := session.Err(); err != nil {
-			return nil, err
-		}
-	}
-	slices.Sort(batch.Completed)
-	completed := make([]Observation, 0, len(batch.Completed))
-	for _, index := range batch.Completed {
-		completed = append(completed, observations[index])
-	}
-	p.recordTiming(ctx, started, probeTiming{Phase: "batch", Candidates: len(completed)}, nil)
-	return completed, nil
-}
-
-func SelectableProxyNames(proxies []map[string]any) ([]string, error) {
-	return proxyprobe.SelectableNames(proxies)
+	observation := p.probeCandidate(ctx, candidate, client)
+	p.recordTiming(ctx, started, candidateTiming(candidate, nil, observation), nil)
+	return observation
 }
 
 func (p *MihomoProber) probeCandidate(ctx context.Context, candidate Candidate, client *http.Client) Observation {
