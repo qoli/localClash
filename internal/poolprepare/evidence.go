@@ -28,16 +28,8 @@ func writeAutoProbeEvidence(runtimeDir, revision string, result capability.Resul
 	return writeProbeEvidence(autoProbeEvidencePath(runtimeDir), revision, result)
 }
 
-func bulkProbeEvidencePath(runtimeDir string) string {
-	return filepath.Join(runtimeDir, poolcontract.Directory, "youtube-last-probe.json")
-}
-
 func writeProbeEvidence(path, revision string, result capability.Result) error {
-	phase := result.Phase
-	if phase == "" {
-		phase = capability.PhaseQualification
-	}
-	data, err := json.Marshal(autoProbeEvidence{Version: 1, Phase: phase, InputRevision: revision,
+	data, err := json.Marshal(autoProbeEvidence{Version: 1, Phase: "qualification", InputRevision: revision,
 		CompletedAt: time.Now().UTC(), Result: result})
 	if err != nil {
 		return err

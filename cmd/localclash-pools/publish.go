@@ -22,7 +22,6 @@ import (
 	"localclash/internal/corerun"
 	"localclash/internal/mihomoapi"
 	"localclash/internal/poolcontract"
-	"localclash/internal/proxyprobe"
 	"localclash/internal/runtimesupervision"
 
 	"gopkg.in/yaml.v3"
@@ -98,12 +97,6 @@ func (live *activeRuntime) smartVideoDegradations(ctx context.Context, name stri
 }
 
 func refresh(ctx context.Context, workDir string, enhancedFilter bool, since time.Time) ([]capability.Result, error) {
-	return refreshProfiles(ctx, workDir, enhancedFilter, since, nil)
-}
-
-// A startup catch-up refreshes only missing qualifications; periodic rounds
-// continue to refresh every enabled pool.
-func refreshProfiles(ctx context.Context, workDir string, enhancedFilter bool, since time.Time, profiles []string) ([]capability.Result, error) {
 	live, data, err := readActiveRuntime(workDir)
 	if err != nil {
 		return nil, err
@@ -112,11 +105,6 @@ func refreshProfiles(ctx context.Context, workDir string, enhancedFilter bool, s
 	input, pools, err := decodePoolConfig(data)
 	if err != nil || len(pools) == 0 {
 		return nil, err
-	}
-	if len(profiles) > 0 {
-		pools = slices.DeleteFunc(pools, func(pool poolcontract.Pool) bool {
-			return !slices.Contains(profiles, pool.Capability)
-		})
 	}
 	for _, pool := range pools {
 		if _, err := live.members(ctx, pool); err != nil {
@@ -355,31 +343,9 @@ func verifyPoolInputs(previous, current runtimesupervision.State, config []byte,
 // A missing file can be legitimate on the first refresh. Validate the inline
 // seed against the actual loaded members before using it as the rollback image.
 func (live *activeRuntime) bootstrapProvider(pool poolcontract.Pool, members []string) ([]byte, error) {
-	var data []byte
-	var expected []string
-	var err error
-	if pool.Capability == poolcontract.BulkCapability {
-		config, err := os.ReadFile(live.state.ConfigPath)
-		if err != nil {
-			return nil, err
-		}
-		input, _, err := decodePoolConfig(config)
-		if err != nil {
-			return nil, err
-		}
-		names, err := proxyprobe.SelectableNames(input.Proxies)
-		if err != nil {
-			return nil, err
-		}
-		data, expected, err = poolcontract.ResultProviderData(pool, input, poolcontract.BulkSeed(names))
-		if err != nil {
-			return nil, err
-		}
-	} else {
-		data, expected, err = poolcontract.ProviderData(pool, poolcontract.Input{}, nil, nil)
-		if err != nil {
-			return nil, err
-		}
+	data, expected, err := poolcontract.ProviderData(pool, poolcontract.Input{}, nil, nil)
+	if err != nil {
+		return nil, err
 	}
 	if !slices.Equal(members, expected) {
 		return nil, errors.New("loaded provider has members but its provider file is missing")

@@ -126,6 +126,25 @@ func TestResolveUnknownCapabilityRequiresFreshOrPersistedSelection(t *testing.T)
 	}
 }
 
+func TestResolveRetiresYouTubePoolWithoutReusingOldMembers(t *testing.T) {
+	for _, previous := range [][]string{nil, {"missing-old-node"}} {
+		config := Config{ProxyGroups: map[string]ProxyGroup{
+			"Bulk": {Mode: "auto", Capability: poolcontract.RetiredYouTubeBulkCapability, SelectedNodes: previous},
+		}}
+		resolved, err := Resolve(ResolveOptions{Config: config, SubscriptionNodes: []SubscriptionNode{{Name: "exit"}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		group := resolved.Selection.ProxyGroups["Bulk"]
+		if !group.Optional || group.PoolCapability != "" || len(group.Nodes) != 0 {
+			t.Fatalf("retired pool retained candidates or required qualification: %+v", group)
+		}
+		if config.ProxyGroups["Bulk"].Optional {
+			t.Fatal("resolve changed the durable input")
+		}
+	}
+}
+
 func TestResolveCapabilityRejectsMixedSelectors(t *testing.T) {
 	_, err := Resolve(ResolveOptions{
 		Config: Config{ProxyGroups: map[string]ProxyGroup{

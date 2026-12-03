@@ -458,6 +458,16 @@ func resolve(opts ResolveOptions, merged *map[string]any) (Resolved, error) {
 				finish(err, nil)
 				return Resolved{}, err
 			}
+		} else if capabilityID == poolcontract.RetiredYouTubeBulkCapability {
+			if group.Match != nil || len(group.Nodes) > 0 {
+				err := fmt.Errorf("proxy group %q capability cannot be combined with match or nodes", id)
+				finishGroup(err, nil)
+				finish(err, nil)
+				return Resolved{}, err
+			}
+			group.Optional = true
+			selected = []string{}
+			finishGroup(nil, map[string]any{"retired": true, "selected_nodes": 0})
 		} else if pool, ok := poolcontract.ResolveGroup(capabilityID, group.SmartPriority); ok && !explicitlyResolved {
 			if group.Match != nil || len(group.Nodes) > 0 {
 				err := fmt.Errorf("proxy group %q capability cannot be combined with match or nodes", id)

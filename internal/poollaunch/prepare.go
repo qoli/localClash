@@ -21,22 +21,22 @@ import (
 )
 
 type Options struct {
-	EnhancedFilter bool
-	Workspace      string
-	Core           string
-	Runtime        string
+	Workspace string
+	Core      string
+	Runtime   string
 }
 
 func Prepare(ctx context.Context, opts Options, cfg localconfig.Config, doc map[string]any) ([]capability.Result, error) {
 	profiles := make([]string, 0, len(cfg.ProxyGroups))
 	for _, group := range cfg.ProxyGroups {
-		if group.Capability != poolcontract.BulkCapability || opts.EnhancedFilter {
-			profile := group.Capability
-			if pool, ok := poolcontract.ResolveGroup(profile, group.SmartPriority); ok {
-				profile = pool.Capability
-			}
-			profiles = append(profiles, profile)
+		if group.Capability == poolcontract.RetiredYouTubeBulkCapability {
+			continue
 		}
+		profile := group.Capability
+		if pool, ok := poolcontract.ResolveGroup(profile, group.SmartPriority); ok {
+			profile = pool.Capability
+		}
+		profiles = append(profiles, profile)
 	}
 	return PrepareProfiles(ctx, opts, profiles, doc)
 }
@@ -74,21 +74,20 @@ func PrepareProfiles(ctx context.Context, opts Options, profiles []string, doc m
 	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
 	cmd.WaitDelay = 20 * time.Second
 	cmd.Stdin = bytes.NewReader(data)
-	diagnostics := workerDiagnostics{timings: os.Stderr}
+	var diagnostics bytes.Buffer
 	cmd.Stderr = &diagnostics
 	output, err := cmd.Output()
-	diagnostics.flush()
 	if err != nil {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		if message := strings.TrimSpace(diagnostics.stderr.String()); message != "" {
+		if message := strings.TrimSpace(diagnostics.String()); message != "" {
 			return nil, fmt.Errorf("prepare qualified pools: %w: %s", err, message)
 		}
 		return nil, fmt.Errorf("start pool worker from %s (install matching localClash base assets): %w", binary, err)
 	}
 	if os.Getenv(capability.ChatGPTProbeTimingsEnv) == "1" {
-		_, _ = diagnostics.stderr.WriteTo(os.Stderr)
+		_, _ = diagnostics.WriteTo(os.Stderr)
 	}
 	var results []capability.Result
 	if err := json.Unmarshal(output, &results); err != nil {

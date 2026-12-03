@@ -2548,10 +2548,9 @@ func (s *Server) evaluateLocalClashAfterRefresh(ctx context.Context, configPath,
 	profile, _, err := runtimeprofile.Load(presetPath)
 	if err == nil && !profile.PoolsDisabled {
 		impact.Capabilities, err = s.preparePools(ctx, poollaunch.Options{
-			EnhancedFilter: profile.EnhancedFilter,
-			Workspace:      s.workspaceRoot(),
-			Core:           corePath,
-			Runtime:        filepath.Dir(outputPath),
+			Workspace: s.workspaceRoot(),
+			Core:      corePath,
+			Runtime:   filepath.Dir(outputPath),
 		}, config, subscriptionDoc)
 	}
 	if err != nil {

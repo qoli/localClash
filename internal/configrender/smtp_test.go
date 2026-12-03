@@ -37,10 +37,13 @@ func TestSMTPPoolRendering(t *testing.T) {
 			if _, err := runtimeprofile.Configure(profilePath, "", tc.core); err != nil {
 				t.Fatal(err)
 			}
+			if err := runtimeprofile.SetPoolOptions(profilePath, tc.enabled, tc.enhanced); err != nil {
+				t.Fatal(err)
+			}
 			opts := Options{
 				SourcePath: paths.subscription, Selection: &selection, RulesCacheDir: paths.cacheDir,
 				OutputPath: filepath.Join(t.TempDir(), "out.yaml"), RuntimeProfilePath: profilePath,
-				PoolsEnabled: &tc.enabled, EnhancedFilter: &tc.enhanced,
+				PoolsEnabled: &tc.enabled,
 			}
 			if _, err := Render(opts); err != nil {
 				t.Fatal(err)

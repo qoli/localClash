@@ -11,7 +11,6 @@ const (
 	StageEnhanced = "enhanced"
 	StageBasic    = "basic"
 	StageSMTP     = "smtp"
-	StageYouTube  = "youtube"
 	StageChatGPT  = "chatgpt"
 	StageAll      = "all"
 )

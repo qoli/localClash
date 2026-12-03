@@ -14,6 +14,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -541,6 +542,108 @@ custom_rules:
 	}
 }
 
+func TestRunProductPoolsCanDisableWithRetiredYouTubeSelection(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+	t.Setenv("LOCALCLASH_WORKDIR", dir)
+	profilePath := filepath.Join(dir, runtimeprofile.DefaultPath)
+	if err := runtimeprofile.SetPoolOptions(profilePath, true, true); err != nil {
+		t.Fatal(err)
+	}
+	writeMainExecutableCore(t, filepath.Join(dir, runtimeprofile.MetaCorePath), "Mihomo retired-pool fixture")
+	writeMainTestFile(t, filepath.Join(dir, "subscription.gob"), `proxies:
+  - name: US 01
+    type: ss
+    server: us.example
+    port: 443
+    cipher: aes-128-gcm
+    password: secret
+`)
+	writeMainTestPackIndex(t, filepath.Join(dir, ".runtime", "rules", "packs"))
+	if err := rules.WriteSelection(filepath.Join(dir, "localclash-packs.gob"), rules.Selection{
+		Version: 1, RequiredTargets: []string{"YouTube"},
+		ProxyGroups: map[string]rules.ProxyGroup{
+			"Auto": {Auto: true, PoolCapability: poolcontract.AutoCapability},
+			"Bulk": {Auto: true, Optional: true, PoolCapability: poolcontract.RetiredYouTubeBulkCapability},
+		},
+		PolicyGroups: map[string]rules.PolicyGroup{
+			"YouTube": {Manual: true, Exits: []string{"Auto", "Bulk", "DIRECT"}},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	output := captureStdout(t, func() error {
+		return run([]string{"config", "pools", "--enabled", "false", "--json"})
+	})
+	var result struct {
+		OK     bool             `json:"ok"`
+		Status poolConfigStatus `json:"status"`
+	}
+	if err := json.Unmarshal([]byte(output), &result); err != nil || !result.OK || result.Status.Enabled {
+		t.Fatalf("disable after an upgrade rollback = %s, error=%v", output, err)
+	}
+	data, err := os.ReadFile(filepath.Join(dir, ".runtime", "mihomo", "config.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rendered struct {
+		Groups []struct {
+			Name    string   `yaml:"name"`
+			Proxies []string `yaml:"proxies"`
+		} `yaml:"proxy-groups"`
+		Rules []string `yaml:"rules"`
+	}
+	if err := yaml.Unmarshal(data, &rendered); err != nil {
+		t.Fatal(err)
+	}
+	foundYouTube := false
+	for _, group := range rendered.Groups {
+		if group.Name == "Bulk" {
+			t.Fatal("pool disable retained the retired group")
+		}
+		if group.Name == "YouTube" {
+			foundYouTube = slices.Equal(group.Proxies, []string{"Auto", "DIRECT"})
+		}
+	}
+	if !foundYouTube || !slices.Contains(rendered.Rules, "MATCH,DIRECT") {
+		t.Fatal("pool disable did not preserve the service choices and DIRECT fallback")
+	}
+	profile, _, err := runtimeprofile.Load(profilePath)
+	if err != nil || !profile.PoolsDisabled || !profile.EnhancedFilter {
+		t.Fatalf("saved pool settings = %+v, error=%v", profile, err)
+	}
+}
+
+func TestRunProductPoolsEnhancedFilterDoesNotPrepareOrReloadPools(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+	t.Setenv("LOCALCLASH_WORKDIR", dir)
+	profilePath := filepath.Join(dir, runtimeprofile.DefaultPath)
+	if err := runtimeprofile.SetPoolOptions(profilePath, true, false); err != nil {
+		t.Fatal(err)
+	}
+	// Changing only the scheduler's enhanced checks needs no subscriptions,
+	// core, provider qualification or configuration reload.
+	for _, changed := range []bool{true, false} {
+		output := captureStdout(t, func() error {
+			return run([]string{"config", "pools", "--enhanced-filter", "true", "--json"})
+		})
+		var result struct {
+			OK      bool             `json:"ok"`
+			Changed bool             `json:"changed"`
+			Status  poolConfigStatus `json:"status"`
+		}
+		if err := json.Unmarshal([]byte(output), &result); err != nil || !result.OK || result.Changed != changed ||
+			!result.Status.Enabled || !result.Status.EnhancedFilter || result.Status.Reloaded {
+			t.Fatalf("enhanced-only pool setting = %s, error=%v", output, err)
+		}
+		profile, _, err := runtimeprofile.Load(profilePath)
+		if err != nil || profile.PoolsDisabled || !profile.EnhancedFilter {
+			t.Fatalf("saved pool options = %+v, error=%v", profile, err)
+		}
+	}
+}
+
 func TestRunProductSubscriptionRefreshBuildsCapabilityForFollowingRender(t *testing.T) {
 	dir := t.TempDir()
 	t.Chdir(dir)
@@ -711,12 +814,14 @@ func TestRunProductSubscriptionRefreshRebuildsTemplateOwnedGroupsBeforeCapabilit
 	writeMainTestFile(t, filepath.Join(dir, configpatch.RegistryDirName, "default.old_old.json"), `{
   "version":1,"patch_id":"default.old","title":"Old","source":"policy_template",
   "source_ref":"old.json","status":"enabled","order_id":"0200.000000","overlay":{"proxy_groups":[
-    {"id":"ChatGPT-old","mode":"auto","capability":"openai.chatgpt.statsig.v1","optional":true}
+    {"id":"ChatGPT-old","mode":"auto","capability":"openai.chatgpt.statsig.v1","optional":true},
+    {"id":"📦 大流量优选","mode":"auto","capability":"youtube.sustained-download.v1","optional":true}
   ]}
 }`)
 	writeMainTestFile(t, filepath.Join(dir, "localclash-intent.json"), `{
   "version":4,"policy_template":"localclash-default","proxy_groups":{
-    "ChatGPT-old":{"mode":"auto","capability":"openai.chatgpt.statsig.v1","optional":true}
+    "ChatGPT-old":{"mode":"auto","capability":"openai.chatgpt.statsig.v1","optional":true},
+    "📦 大流量优选":{"mode":"auto","capability":"youtube.sustained-download.v1","optional":true}
   }
 }`)
 
@@ -725,6 +830,9 @@ func TestRunProductSubscriptionRefreshRebuildsTemplateOwnedGroupsBeforeCapabilit
 	preparePoolWorker = func(_ context.Context, _ poollaunch.Options, config localconfig.Config, _ map[string]any) ([]capability.Result, error) {
 		if got := config.ProxyGroups["ChatGPT-current"].Capability; got != poolcontract.ChatGPTCapability {
 			t.Fatalf("worker received stale template groups: %+v", config.ProxyGroups)
+		}
+		if _, exists := config.ProxyGroups["📦 大流量优选"]; exists {
+			t.Fatal("subscription refresh sent the retired throughput pool to the worker")
 		}
 		return nil, nil
 	}
@@ -740,6 +848,9 @@ func TestRunProductSubscriptionRefreshRebuildsTemplateOwnedGroupsBeforeCapabilit
 	}
 	if _, exists := config.ProxyGroups["ChatGPT-old"]; exists {
 		t.Fatalf("old template-owned group survived refresh: %+v", config.ProxyGroups)
+	}
+	if _, exists := config.ProxyGroups["📦 大流量优选"]; exists {
+		t.Fatal("retired throughput pool survived template synchronization")
 	}
 	if got := config.ProxyGroups["ChatGPT-current"].Capability; got != poolcontract.ChatGPTCapability {
 		t.Fatalf("current capability = %q", got)

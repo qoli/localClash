@@ -53,18 +53,6 @@ func Qualify(ctx context.Context, pool poolcontract.Pool, input poolcontract.Inp
 	if opts.Concurrency == 0 {
 		opts.Concurrency = DefaultConcurrency
 	}
-	if pool.Capability == poolcontract.BulkCapability && !opts.EnhancedFilter {
-		if err := ctx.Err(); err != nil {
-			return capability.Result{}, err
-		}
-		result := poolcontract.BulkSeed(names)
-		if opts.RuntimeDir != "" {
-			if err := writeProbeEvidence(bulkProbeEvidencePath(opts.RuntimeDir), input.Revision, result); err != nil {
-				return capability.Result{}, fmt.Errorf("record YouTube pool bootstrap: %w", err)
-			}
-		}
-		return result, nil
-	}
 	definition, err := definitionFor(pool.Capability, opts)
 	if err != nil {
 		return capability.Result{}, err
@@ -90,9 +78,6 @@ func runPrefilter(ctx context.Context, request ProbeRequest, definition PoolDefi
 		return capability.Result{}, err
 	}
 	result := report.Stages[decision.stage].Measurements
-	if result.Profile == poolcontract.BulkCapability {
-		result.Phase = capability.PhaseQualification
-	}
 	result.Qualified = decision.Members
 	result.QualifiedCount = len(decision.Members)
 	result.RetainedCount += decision.Summary.FallbackCount
@@ -108,11 +93,6 @@ func runPrefilter(ctx context.Context, request ProbeRequest, definition PoolDefi
 			return capability.Result{}, fmt.Errorf("record automatic pool qualification: %w", err)
 		}
 	}
-	if result.Profile == poolcontract.BulkCapability && request.Options.RuntimeDir != "" {
-		if err := writeProbeEvidence(bulkProbeEvidencePath(request.Options.RuntimeDir), request.Input.Revision, result); err != nil {
-			return capability.Result{}, fmt.Errorf("record YouTube pool qualification: %w", err)
-		}
-	}
 	return result, nil
 }
 
@@ -125,19 +105,5 @@ func applyLegacySelection(result *capability.Result, report ProbeReport) {
 	}
 	if quality := result.SMTPQuality; quality != nil {
 		quality.UsedAllFallback = all
-	}
-	if quality := result.BulkQuality; quality != nil {
-		quality.UsedAllFallback = all
-		quality.Reserves = result.Selection.FallbackCount
-		if all {
-			if result.BulkTiers == nil {
-				result.BulkTiers = make(map[string]string)
-			}
-			for _, name := range result.Qualified {
-				if result.BulkTiers[name] == "" {
-					result.BulkTiers[name] = "reserve"
-				}
-			}
-		}
 	}
 }

@@ -41,7 +41,6 @@ type Options struct {
 	RulesCacheDir      string
 	RuntimeProfilePath string
 	PoolsEnabled       *bool
-	EnhancedFilter     *bool
 	CustomSitesProxy   string
 	CustomSitesDirect  string
 	CustomSitesReject  string
@@ -147,10 +146,6 @@ func Render(opts Options) (Result, error) {
 	if opts.PoolsEnabled != nil {
 		poolsEnabled = *opts.PoolsEnabled
 	}
-	enhanced := runtimeFile.EnhancedFilter
-	if opts.EnhancedFilter != nil {
-		enhanced = *opts.EnhancedFilter
-	}
 	var fragment *rulespkg.Fragment
 	var selection *rulespkg.Selection
 	if opts.Selection != nil || opts.PacksSelectionPath != "" {
@@ -183,9 +178,7 @@ func Render(opts Options) (Result, error) {
 			}
 			selection = &customSelection
 		}
-		if !poolsEnabled || !enhanced {
-			selection = withoutInactivePools(selection, poolsEnabled)
-		}
+		selection = withoutInactivePools(selection, poolsEnabled)
 		selection = selectionWithRequiredTargets(selection, requiredTargets)
 		renderedFragment, renderStats, err := rulespkg.RenderSelectionWithStats(*selection, opts.RulesCacheDir, proxyNames)
 		if err != nil {
@@ -726,12 +719,13 @@ func buildDynamicConfig(proxies []any, fragment *rulespkg.Fragment, fallbackTarg
 	return config, nil
 }
 
-// An empty optional group is removed by the normal selection renderer.
+// Empty optional groups and their selector references are removed by the normal
+// renderer, including selections retained by a rolled-back upgrade.
 func withoutInactivePools(selection *rulespkg.Selection, poolsEnabled bool) *rulespkg.Selection {
 	copy := *selection
 	copy.ProxyGroups = maps.Clone(selection.ProxyGroups)
 	for name, group := range copy.ProxyGroups {
-		if group.PoolCapability == poolcontract.BulkCapability || (!poolsEnabled && group.PoolCapability == poolcontract.SMTPCapability) {
+		if group.PoolCapability == poolcontract.RetiredYouTubeBulkCapability || (!poolsEnabled && group.PoolCapability == poolcontract.SMTPCapability) {
 			copy.ProxyGroups[name] = rulespkg.ProxyGroup{Optional: true, Auto: true}
 		}
 	}
@@ -772,20 +766,6 @@ func configurePools(dynamic, source map[string]any, selection *rulespkg.Selectio
 			"payload": []map[string]any{poolcontract.Reject()},
 		}
 		groupType := stringValue(poolGroups[i]["type"])
-		if pool.Capability == poolcontract.BulkCapability {
-			if !smart && groupType == "url-test" {
-				poolGroups[i]["type"] = "fallback"
-			}
-			names, err := proxyprobe.SelectableNames(input.Proxies)
-			if err != nil {
-				return err
-			}
-			seed, _, err := poolcontract.BulkProxies(input, poolcontract.BulkSeed(names))
-			if err != nil {
-				return err
-			}
-			provider["payload"] = seed
-		}
 		if pool.Capability == poolcontract.SMTPCapability && groupType == "url-test" {
 			group := poolGroups[i]
 			status := strconv.Itoa(poolcontract.AutoHTTPSProbeStatus)
@@ -908,9 +888,6 @@ func applySmartCoreProxyGroups(config map[string]any, opts runtimeprofile.SmartO
 			if selection != nil {
 				if selected, exists := selection.ProxyGroups[name]; exists {
 					priority := selected.SmartPriority
-					if selected.PoolCapability == poolcontract.BulkCapability && len(priority) == 0 {
-						priority = poolcontract.BulkSmartPriority()
-					}
 					measuredCountry := poolcontract.IsChatGPT(selected.PoolCapability)
 					if measuredCountry {
 						priority = poolcontract.ChatGPTSmartPriority(priority)

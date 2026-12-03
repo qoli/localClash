@@ -43,7 +43,7 @@ func runProductPools(args []string, state appinit.RuntimeState) error {
 		}
 	}
 	flags.Func("enabled", "enable or disable qualified proxy pools", boolOption(&enabled))
-	flags.Func("enhanced-filter", "expose the enhanced YouTube throughput pool", boolOption(&enhanced))
+	flags.Func("enhanced-filter", "configure enhanced connectivity and ChatGPT streaming checks", boolOption(&enhanced))
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
@@ -80,12 +80,12 @@ func runProductPools(args []string, state appinit.RuntimeState) error {
 		if !changePools && status.EnhancedFilter == profile.EnhancedFilter {
 			return nil
 		}
-		if !changePools && !status.Enabled {
-			err := runtimeprofile.SetPoolOptions(state.Paths.RuntimeProfilePath, false, status.EnhancedFilter)
+		if !changePools {
+			err := runtimeprofile.SetPoolOptions(state.Paths.RuntimeProfilePath, status.Enabled, status.EnhancedFilter)
 			changed = err == nil
 			return err
 		}
-		reloaded, err := configureProductPools(ctx, state, status.Enabled, status.EnhancedFilter, changePools)
+		reloaded, err := configureProductPools(ctx, state, status.Enabled, status.EnhancedFilter)
 		changed = err == nil
 		status.Reloaded = reloaded
 		return err
@@ -99,7 +99,7 @@ func runProductPools(args []string, state appinit.RuntimeState) error {
 	})
 }
 
-func configureProductPools(ctx context.Context, state appinit.RuntimeState, enabled, enhanced, changePools bool) (bool, error) {
+func configureProductPools(ctx context.Context, state appinit.RuntimeState, enabled, enhanced bool) (bool, error) {
 	paths := state.Paths
 	previousHash, err := mihomotest.ConfigSHA256(paths.GeneratedConfig)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -126,7 +126,6 @@ func configureProductPools(ctx context.Context, state appinit.RuntimeState, enab
 	opts.OutputPath = filepath.Join(dir, "config.yaml")
 	opts.Source = source
 	opts.PoolsEnabled = &enabled
-	opts.EnhancedFilter = &enhanced
 	if enabled && opts.PacksSelectionPath != "" {
 		selection, err := rules.LoadSelection(opts.PacksSelectionPath)
 		if err != nil {
@@ -135,7 +134,7 @@ func configureProductPools(ctx context.Context, state appinit.RuntimeState, enab
 		opts.Selection = &selection
 		profiles := make([]string, 0, len(selection.ProxyGroups))
 		for _, group := range selection.ProxyGroups {
-			if (group.PoolCapability == poolcontract.BulkCapability && enhanced) || (group.PoolCapability != poolcontract.BulkCapability && changePools) {
+			if group.PoolCapability != poolcontract.RetiredYouTubeBulkCapability {
 				profiles = append(profiles, group.PoolCapability)
 			}
 		}

@@ -26,6 +26,10 @@ const (
 	RejectName           = "localClash 无合格出口"
 )
 
+// RetiredYouTubeBulkCapability is recognized only to retire older intent and
+// selections. It must not be registered or sent to the qualification worker.
+const RetiredYouTubeBulkCapability = "youtube.sustained-download.v1"
+
 type Pool struct {
 	Capability           string
 	Provider             string
@@ -38,7 +42,6 @@ var registeredPools = []Pool{
 	{Capability: ChatGPTUSCapability, Provider: "localclash-qualified-chatgpt-us", QualificationVersion: 2},
 	{Capability: ChatGPTTWCapability, Provider: "localclash-qualified-chatgpt-tw", QualificationVersion: 2},
 	{Capability: SMTPCapability, Provider: "localclash-qualified-smtp", QualificationVersion: 3},
-	{Capability: BulkCapability, Provider: "localclash-qualified-youtube-bulk", QualificationVersion: 5},
 }
 
 func All() []Pool { return slices.Clone(registeredPools) }

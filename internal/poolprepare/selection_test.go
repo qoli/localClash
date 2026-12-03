@@ -22,7 +22,7 @@ func TestAvailabilityPoolsShareSelectionPolicy(t *testing.T) {
 	for i := range names {
 		names[i] = fmt.Sprintf("exit-%03d", i)
 	}
-	for _, id := range []string{poolcontract.AutoCapability, poolcontract.SMTPCapability, poolcontract.BulkCapability} {
+	for _, id := range []string{poolcontract.AutoCapability, poolcontract.SMTPCapability} {
 		for _, passed := range []int{0, 7, 8, 12, len(names)} {
 			t.Run(fmt.Sprintf("%s/%d", id, passed), func(t *testing.T) {
 				definition, err := definitionFor(id, Options{})

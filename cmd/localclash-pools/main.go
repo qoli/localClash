@@ -9,7 +9,6 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
-	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -50,7 +49,7 @@ func run(ctx context.Context, args []string) error {
 			YouTubeBulk              bool `json:"youtube_bulk"`
 			EnhancedFilter           bool `json:"enhanced_filter"`
 			EnhancedChatGPTStreaming bool `json:"enhanced_chatgpt_streaming"`
-		}{SMTPPool: true, YouTubeBulk: true, EnhancedFilter: true, EnhancedChatGPTStreaming: true})
+		}{SMTPPool: true, EnhancedFilter: true, EnhancedChatGPTStreaming: true})
 	case "prepare":
 		core := flags.String("core", "", "Mihomo executable")
 		workDir := flags.String("runtime", "", "Mihomo runtime directory")
@@ -124,9 +123,6 @@ func rebuild(ctx context.Context, input poolcontract.Input, pools []poolcontract
 		opts.ChatGPTRound = chatgptavailable.NewProbeRound()
 		var failures error
 		for _, pool := range pools {
-			if pool.Capability == poolcontract.BulkCapability && !enhancedFilter {
-				continue
-			}
 			path := filepath.Join(workDir, pool.Path(input.Revision))
 			if enhancedFilter && pool.Capability == poolcontract.AutoCapability {
 				var err error
@@ -169,24 +165,20 @@ func nextRun(now time.Time, period string) (time.Time, error) {
 }
 
 type scheduleStatus struct {
-	Pending                  []string                         `json:"pending,omitempty"`
-	Refreshing               bool                             `json:"refreshing,omitempty"`
-	StartedAt                *time.Time                       `json:"started_at,omitempty"`
-	BulkQualificationVersion int                              `json:"youtube_qualification_version,omitempty"`
-	BulkQuality              *capability.BulkQuality          `json:"youtube_bulk,omitempty"`
-	EnhancedFilter           bool                             `json:"enhanced_filter"`
-	AutoQuality              *capability.AutoQuality          `json:"auto_quality,omitempty"`
-	SMTPQuality              *capability.SMTPQuality          `json:"smtp_quality,omitempty"`
-	ChatGPTStreaming         *capability.EnhancedProbeSummary `json:"chatgpt_streaming,omitempty"`
-	ChatGPTPools             map[string]chatGPTPoolStatus     `json:"chatgpt_pools,omitempty"`
-	DurationMS               int64                            `json:"duration_ms,omitempty"`
-	NextRunAt                *time.Time                       `json:"next_run_at,omitempty"`
-	LastRunAt                *time.Time                       `json:"last_run_at,omitempty"`
-	LastAutoProbeAt          *time.Time                       `json:"last_auto_probe_at,omitempty"`
-	// A startup catch-up preserves completed results for unaffected profiles.
-	Qualified  map[string]int                           `json:"qualified,omitempty"`
-	Selections map[string]*capability.SelectionDecision `json:"selections,omitempty"`
-	Error      string                                   `json:"error,omitempty"`
+	Refreshing       bool                                     `json:"refreshing,omitempty"`
+	StartedAt        *time.Time                               `json:"started_at,omitempty"`
+	EnhancedFilter   bool                                     `json:"enhanced_filter"`
+	AutoQuality      *capability.AutoQuality                  `json:"auto_quality,omitempty"`
+	SMTPQuality      *capability.SMTPQuality                  `json:"smtp_quality,omitempty"`
+	ChatGPTStreaming *capability.EnhancedProbeSummary         `json:"chatgpt_streaming,omitempty"`
+	ChatGPTPools     map[string]chatGPTPoolStatus             `json:"chatgpt_pools,omitempty"`
+	DurationMS       int64                                    `json:"duration_ms,omitempty"`
+	NextRunAt        *time.Time                               `json:"next_run_at,omitempty"`
+	LastRunAt        *time.Time                               `json:"last_run_at,omitempty"`
+	LastAutoProbeAt  *time.Time                               `json:"last_auto_probe_at,omitempty"`
+	Qualified        map[string]int                           `json:"qualified,omitempty"`
+	Selections       map[string]*capability.SelectionDecision `json:"selections,omitempty"`
+	Error            string                                   `json:"error,omitempty"`
 	// Counts include completed probe results even when publication was skipped.
 	ChatGPTDiscardedEmpty bool `json:"chatgpt_discarded_empty,omitempty"`
 }
@@ -218,21 +210,17 @@ func schedule(ctx context.Context, workDir, period string, enhancedFilter bool) 
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	startupProfiles, err := startupPendingPools(workDir, enhancedFilter)
-	if err != nil {
-		return err
+	for profile := range status.Qualified {
+		if _, supported := poolcontract.Lookup(profile); !supported {
+			delete(status.Qualified, profile)
+		}
 	}
-	status.Pending = slices.Clone(startupProfiles)
-	bulk, _ := poolcontract.Lookup(poolcontract.BulkCapability)
-	if status.BulkQualificationVersion != bulk.QualificationVersion || slices.Contains(startupProfiles, poolcontract.BulkCapability) {
-		status.BulkQuality = nil
-		delete(status.Qualified, poolcontract.BulkCapability)
-		delete(status.Selections, poolcontract.BulkCapability)
+	for profile := range status.Selections {
+		if _, supported := poolcontract.Lookup(profile); !supported {
+			delete(status.Selections, profile)
+		}
 	}
 	status.Refreshing, status.StartedAt = false, nil
-	if len(startupProfiles) > 0 {
-		due = time.Now()
-	}
 	for {
 		status.EnhancedFilter = enhancedFilter
 		status.NextRunAt = &due
@@ -261,41 +249,27 @@ func schedule(ctx context.Context, workDir, period string, enhancedFilter bool) 
 		} else if status.LastRunAt != nil {
 			since = *status.LastRunAt
 		}
-		partial := len(startupProfiles) > 0
-		results, err := refreshProfiles(ctx, workDir, enhancedFilter, since, startupProfiles)
-		startupProfiles = nil
+		results, err := refresh(ctx, workDir, enhancedFilter, since)
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
 		finished := time.Now()
 		status.Refreshing = false
 		status.DurationMS = finished.Sub(started).Milliseconds()
-		if !partial {
-			status.BulkQuality = nil
-			status.AutoQuality = nil
-			status.SMTPQuality = nil
-			status.ChatGPTStreaming = nil
-			status.ChatGPTPools = make(map[string]chatGPTPoolStatus)
-			status.ChatGPTDiscardedEmpty = false
-			status.Qualified = make(map[string]int, len(results))
-			status.Selections = make(map[string]*capability.SelectionDecision, len(results))
-		}
+		status.AutoQuality = nil
+		status.SMTPQuality = nil
+		status.ChatGPTStreaming = nil
+		status.ChatGPTPools = make(map[string]chatGPTPoolStatus)
+		status.ChatGPTDiscardedEmpty = false
+		status.Qualified = make(map[string]int, len(results))
+		status.Selections = make(map[string]*capability.SelectionDecision, len(results))
 		status.LastRunAt = &finished
 		status.Error = ""
 		if err != nil {
 			status.Error = err.Error()
 			fmt.Fprintln(os.Stderr, "refresh qualified pools:", err)
 		}
-		if status.Qualified == nil {
-			status.Qualified = make(map[string]int)
-		}
-		if status.Selections == nil {
-			status.Selections = make(map[string]*capability.SelectionDecision)
-		}
 		for _, result := range results {
-			if result.ShouldPublish() {
-				status.Pending = slices.DeleteFunc(status.Pending, func(profile string) bool { return profile == result.Profile })
-			}
 			status.Qualified[result.Profile] = result.QualifiedCount
 			if poolcontract.IsChatGPT(result.Profile) {
 				status.ChatGPTPools[result.Profile] = chatGPTPoolStatus{QualifiedCount: result.QualifiedCount,
@@ -307,9 +281,6 @@ func schedule(ctx context.Context, workDir, period string, enhancedFilter bool) 
 				status.Selections[result.Profile] = result.Selection
 			}
 			switch result.Profile {
-			case poolcontract.BulkCapability:
-				status.BulkQuality = result.BulkQuality
-				status.BulkQualificationVersion = bulk.QualificationVersion
 			case poolcontract.AutoCapability:
 				status.AutoQuality = result.AutoQuality
 				if enhancedFilter && result.AutoQuality != nil && result.AutoQuality.VideoDegradedSkipped != nil {

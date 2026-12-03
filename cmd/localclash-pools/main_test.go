@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -51,7 +52,7 @@ func TestSchedulerRecordsEnhancedModeAndPreservesLegacyStatus(t *testing.T) {
 		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(path, []byte(`{"last_run_at":"2026-11-12T08:00:00Z","qualified":{"network.doh.qualified.v1":5}}`), 0o600); err != nil {
+		if err := os.WriteFile(path, []byte(`{"last_run_at":"2026-11-12T08:00:00Z","pending":["youtube.sustained-download.v1"],"youtube_qualification_version":5,"youtube_bulk":{"measured":10},"qualified":{"network.doh.qualified.v1":5,"youtube.sustained-download.v1":10},"selections":{"youtube.sustained-download.v1":{"stage":"youtube","action":"publish"}}}`), 0o600); err != nil {
 			t.Fatal(err)
 		}
 		ctx, cancel := context.WithCancel(t.Context())
@@ -71,7 +72,8 @@ func TestSchedulerRecordsEnhancedModeAndPreservesLegacyStatus(t *testing.T) {
 		if err := json.Unmarshal(data, &status); err != nil {
 			t.Fatal(err)
 		}
-		if status.EnhancedFilter != enhanced || status.LastRunAt == nil || status.NextRunAt == nil || status.Qualified[poolcontract.AutoCapability] != 5 {
+		if status.EnhancedFilter != enhanced || status.LastRunAt == nil || status.NextRunAt == nil || status.Qualified[poolcontract.AutoCapability] != 5 ||
+			status.NextRunAt.Before(time.Now().Add(4*time.Minute)) || len(status.Qualified) != 1 || len(status.Selections) != 0 || strings.Contains(string(data), "youtube") || strings.Contains(string(data), "pending") {
 			t.Fatalf("enhanced=%t, status = %+v", enhanced, status)
 		}
 	}

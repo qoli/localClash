@@ -23,11 +23,6 @@ var definitions = map[string]PoolDefinition{
 		Policy: SelectionPolicy{Stages: []string{StageSMTP}, Minimum: minimumQualifiedExits,
 			QualifiedLimit: poolcontract.QualifiedLimit, OnInsufficient: UseAll},
 	},
-	poolcontract.BulkCapability: {
-		Prefilter: bulkPrefilter{},
-		Policy: SelectionPolicy{Stages: []string{StageYouTube}, Minimum: minimumQualifiedExits,
-			QualifiedLimit: poolcontract.QualifiedLimit, OnInsufficient: UseAll},
-	},
 	poolcontract.ChatGPTCapability: {
 		Prefilter: chatGPTPrefilter{capability: poolcontract.ChatGPTCapability},
 		Policy: SelectionPolicy{Stages: []string{StageChatGPT}, Minimum: 1,

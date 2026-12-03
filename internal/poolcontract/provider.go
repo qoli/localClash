@@ -18,7 +18,6 @@ const (
 type providerDocument struct {
 	Proxies              []map[string]any `json:"proxies"`
 	QualificationVersion int              `json:"x-localclash-qualification-version,omitempty"`
-	QualificationPhase   string           `json:"x-localclash-qualification-phase,omitempty"`
 }
 
 func PreparedProvider(pool Pool, path string) (bool, error) {
@@ -29,10 +28,11 @@ func PreparedProvider(pool Pool, path string) (bool, error) {
 	}
 	document, err := readProvider(path)
 	ready := document.QualificationVersion == registered.QualificationVersion && len(document.Proxies) > 0
-	if pool.Capability == BulkCapability {
-		ready = ready && document.QualificationPhase == capability.PhaseQualification
-	}
 	return ready, err
+}
+
+func ResultProviderData(pool Pool, input Input, result capability.Result) ([]byte, []string, error) {
+	return ProviderData(pool, input, result.Qualified, result.StatsigCountries)
 }
 
 // ReadProviderProxies reads definitions from a previously written pool.
