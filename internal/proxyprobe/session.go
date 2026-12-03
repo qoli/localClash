@@ -18,6 +18,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"gopkg.in/yaml.v3"
@@ -36,11 +37,14 @@ type Options struct {
 	RuntimeParent  string
 	RuntimePrefix  string
 	ListenerPrefix string
+	// PacketTargets uses fixed-target UDP tunnels instead of candidate HTTP listeners.
+	PacketTargets []string
 }
 
 type Session struct {
 	ports   []int
 	process *probeProcess
+	packets bool
 }
 
 func Start(ctx context.Context, proxies []map[string]any, candidateNames []string, options Options) (*Session, error) {
@@ -64,6 +68,9 @@ func Start(ctx context.Context, proxies []map[string]any, candidateNames []strin
 	}
 	if len(candidateNames) == 0 {
 		return nil, errors.New("isolated proxy probe candidates are required")
+	}
+	if len(options.PacketTargets) != 0 && len(options.PacketTargets) != len(candidateNames) {
+		return nil, errors.New("isolated UDP probe requires one target per candidate")
 	}
 	if options.RuntimePrefix == "" {
 		options.RuntimePrefix = "proxy-probe-"
@@ -103,12 +110,18 @@ func Start(ctx context.Context, proxies []map[string]any, candidateNames []strin
 	// Mihomo starts accepting connections before it enables TCP forwarding.
 	// Test a local request through DIRECT so readiness does not depend on a node.
 	listenerNames := append(slices.Clone(candidateNames), "DIRECT")
-	listenerPorts, err := reservePorts(len(listenerNames))
+	packets := len(options.PacketTargets) > 0
+	var listenerPorts []int
+	if packets {
+		listenerPorts, err = reservePacketPorts(len(candidateNames))
+	} else {
+		listenerPorts, err = reservePorts(len(listenerNames))
+	}
 	if err != nil {
 		return nil, err
 	}
 	configPath := filepath.Join(runtimeDir, "config.yaml")
-	if err := writeConfig(configPath, proxies, listenerNames, listenerPorts, options.ListenerPrefix); err != nil {
+	if err := writeConfig(configPath, proxies, listenerNames, listenerPorts, options.ListenerPrefix, options.PacketTargets); err != nil {
 		return nil, err
 	}
 	probeCore := filepath.Join(runtimeDir, "mihomo-probe")
@@ -117,13 +130,13 @@ func Start(ctx context.Context, proxies []map[string]any, candidateNames []strin
 	}
 	ports := listenerPorts[:len(candidateNames)]
 	readyPort := listenerPorts[len(candidateNames)]
-	process, err := startCore(ctx, probeCore, runtimeDir, configPath, ports, readyPort, "http://"+readyListener.Addr().String())
+	process, err := startCore(ctx, probeCore, runtimeDir, configPath, ports, readyPort, "http://"+readyListener.Addr().String(), packets)
 	if err != nil {
 		return nil, err
 	}
 	process.runtimeDir = runtimeDir
 	cleanup = false
-	return &Session{ports: ports, process: process}, nil
+	return &Session{ports: ports, process: process, packets: packets}, nil
 }
 
 func copyCore(source, target string) error {
@@ -153,15 +166,23 @@ func (s *Session) Len() int {
 }
 
 func (s *Session) HTTPClient(index int, timeout time.Duration, reuseConnections bool) (*http.Client, error) {
-	if s == nil || index < 0 || index >= len(s.ports) {
+	if s == nil || s.packets || index < 0 || index >= len(s.ports) {
 		return nil, fmt.Errorf("isolated proxy probe candidate index %d is out of range", index)
 	}
 	return newProxyHTTPClient(s.ports[index], timeout, reuseConnections), nil
 }
 
+// DialPacketContext reaches the fixed target through the candidate's isolated UDP tunnel.
+func (s *Session) DialPacketContext(ctx context.Context, index int) (net.Conn, error) {
+	if s == nil || !s.packets || index < 0 || index >= len(s.ports) {
+		return nil, errors.New("isolated UDP probe candidate is unavailable")
+	}
+	return (&net.Dialer{}).DialContext(ctx, "udp4", net.JoinHostPort("127.0.0.1", strconv.Itoa(s.ports[index])))
+}
+
 // DialContext opens a TCP tunnel through the same per-candidate HTTP listener.
 func (s *Session) DialContext(ctx context.Context, index int, address string) (net.Conn, error) {
-	if s == nil || index < 0 || index >= len(s.ports) {
+	if s == nil || s.packets || index < 0 || index >= len(s.ports) {
 		return nil, fmt.Errorf("isolated proxy probe candidate index %d is out of range", index)
 	}
 	proxy := net.JoinHostPort("127.0.0.1", strconv.Itoa(s.ports[index]))
@@ -233,7 +254,7 @@ func (s *Session) Err() error {
 	if err := s.process.exitError(); err != nil {
 		return err
 	}
-	unavailable, err := s.process.unavailableListeners(s.ports)
+	unavailable, err := s.process.unavailableListeners(s.ports, s.packets)
 	if len(unavailable) == 0 && err == nil {
 		return s.process.exitError()
 	}
@@ -252,13 +273,26 @@ func (s *Session) Err() error {
 	return fmt.Errorf("isolated Mihomo lost %d of %d proxy probe listeners; first unavailable listener 127.0.0.1:%d: %s: %s", len(unavailable), len(s.ports), unavailable[0], detail, s.process.output.String())
 }
 
-func (p *probeProcess) unavailableListeners(ports []int) ([]int, error) {
+func (p *probeProcess) unavailableListeners(ports []int, packets bool) ([]int, error) {
 	if runtime.GOOS == "linux" {
-		return missingLinuxListeners(p.cmd.Process.Pid, ports)
+		return missingLinuxListeners(p.cmd.Process.Pid, ports, packets)
 	}
 	var unavailable []int
 	var firstErr error
 	for _, port := range ports {
+		if packets {
+			listener, err := net.ListenPacket("udp4", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
+			if listener != nil {
+				_ = listener.Close()
+			}
+			if !errors.Is(err, syscall.EADDRINUSE) {
+				unavailable = append(unavailable, port)
+				if firstErr == nil {
+					firstErr = err
+				}
+			}
+			continue
+		}
 		connection, err := net.DialTimeout("tcp", "127.0.0.1:"+strconv.Itoa(port), 200*time.Millisecond)
 		if err != nil {
 			unavailable = append(unavailable, port)
@@ -299,7 +333,7 @@ func reservePorts(count int) ([]int, error) {
 	return ports, nil
 }
 
-func writeConfig(path string, proxies []map[string]any, candidateNames []string, ports []int, listenerPrefix string) error {
+func writeConfig(path string, proxies []map[string]any, candidateNames []string, ports []int, listenerPrefix string, packetTargets []string) error {
 	if len(candidateNames) != len(ports) {
 		return fmt.Errorf("isolated proxy probe has %d candidates but %d ports", len(candidateNames), len(ports))
 	}
@@ -309,13 +343,19 @@ func writeConfig(path string, proxies []map[string]any, candidateNames []string,
 		if name == "" {
 			return fmt.Errorf("isolated proxy probe candidate %d has no name", index)
 		}
-		listeners = append(listeners, map[string]any{
+		listener := map[string]any{
 			"name":   fmt.Sprintf("%s-%d", listenerPrefix, index),
 			"type":   "http",
 			"listen": "127.0.0.1",
 			"port":   ports[index],
 			"proxy":  name,
-		})
+		}
+		if index < len(packetTargets) {
+			listener["type"] = "tunnel"
+			listener["network"] = []string{"udp"}
+			listener["target"] = packetTargets[index]
+		}
+		listeners = append(listeners, listener)
 	}
 	config := map[string]any{
 		"allow-lan":    false,
@@ -346,7 +386,7 @@ type probeProcess struct {
 	once       sync.Once
 }
 
-func startCore(ctx context.Context, corePath, runtimeDir, configPath string, ports []int, readyPort int, readyURL string) (*probeProcess, error) {
+func startCore(ctx context.Context, corePath, runtimeDir, configPath string, ports []int, readyPort int, readyURL string, packets bool) (*probeProcess, error) {
 	processCtx, cancel := context.WithCancel(ctx)
 	cmd := exec.CommandContext(processCtx, corePath, "-d", runtimeDir, "-f", configPath)
 	output := &limitedBuffer{limit: 8192}
@@ -369,9 +409,13 @@ func startCore(ctx context.Context, corePath, runtimeDir, configPath string, por
 	client := newProxyHTTPClient(readyPort, pollInterval, false)
 	ticker := time.NewTicker(pollInterval)
 	defer ticker.Stop()
+	readyCount := readyListenerCount
+	if packets {
+		readyCount = readyPacketListenerCount
+	}
 	for {
 		forwarding := proxyCanForward(ctx, client, readyURL)
-		if forwarding && readyListenerCount(ports) == len(ports) {
+		if forwarding && readyCount(ports) == len(ports) {
 			return process, nil
 		}
 		select {
@@ -379,7 +423,7 @@ func startCore(ctx context.Context, corePath, runtimeDir, configPath string, por
 			return nil, fmt.Errorf("isolated Mihomo exited before proxy probe was ready: %v: %s", process.waitErr, output.String())
 		case <-ticker.C:
 		case <-deadline.C:
-			ready := readyListenerCount(ports)
+			ready := readyCount(ports)
 			process.stop()
 			return nil, fmt.Errorf("isolated Mihomo proxy probe not ready before timeout (local forwarding: %t, candidate listeners: %d of %d): %s", forwarding, ready, len(ports), output.String())
 		case <-ctx.Done():
@@ -387,6 +431,45 @@ func startCore(ctx context.Context, corePath, runtimeDir, configPath string, por
 			return nil, ctx.Err()
 		}
 	}
+}
+
+func readyPacketListenerCount(ports []int) int {
+	ready := 0
+	for _, port := range ports {
+		listener, err := net.ListenPacket("udp4", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
+		if errors.Is(err, syscall.EADDRINUSE) {
+			ready++
+		}
+		if listener != nil {
+			_ = listener.Close()
+		}
+	}
+	return ready
+}
+
+// Packet candidates reserve UDP ports; the final DIRECT readiness listener is HTTP.
+func reservePacketPorts(count int) ([]int, error) {
+	var listeners []io.Closer
+	defer func() {
+		for _, listener := range listeners {
+			_ = listener.Close()
+		}
+	}()
+	ports := make([]int, 0, count+1)
+	for range count {
+		listener, err := net.ListenPacket("udp4", "127.0.0.1:0")
+		if err != nil {
+			return nil, err
+		}
+		listeners = append(listeners, listener)
+		ports = append(ports, listener.LocalAddr().(*net.UDPAddr).Port)
+	}
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return nil, err
+	}
+	listeners = append(listeners, listener)
+	return append(ports, listener.Addr().(*net.TCPAddr).Port), nil
 }
 
 func proxyCanForward(ctx context.Context, client *http.Client, target string) bool {

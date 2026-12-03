@@ -136,7 +136,7 @@ func TestWriteConfigUsesAllDefinitionsAndDedicatedCandidateListeners(t *testing.
 		{"name": "US alias", "type": "ss", "server": "127.0.0.1", "port": 10001, "cipher": "aes-128-gcm", "password": "secret"},
 		{"name": "JP 01", "type": "trojan", "server": "127.0.0.1", "port": 10002, "password": "secret"},
 	}
-	if err := writeConfig(path, proxies, []string{"US 01", "JP 01"}, []int{19001, 19002}, "test-probe"); err != nil {
+	if err := writeConfig(path, proxies, []string{"US 01", "JP 01"}, []int{19001, 19002}, "test-probe", nil); err != nil {
 		t.Fatal(err)
 	}
 	data, err := os.ReadFile(path)
@@ -246,7 +246,7 @@ func TestGeneratedConfigPassesBundledMihomoValidation(t *testing.T) {
 		"name": "US 01", "type": "ss", "server": "127.0.0.1", "port": 10001,
 		"cipher": "aes-128-gcm", "password": "secret",
 	}}
-	if err := writeConfig(configPath, proxies, []string{"US 01", "DIRECT"}, []int{19001, 19002}, "test-probe"); err != nil {
+	if err := writeConfig(configPath, proxies, []string{"US 01", "DIRECT"}, []int{19001, 19002}, "test-probe", nil); err != nil {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -254,5 +254,67 @@ func TestGeneratedConfigPassesBundledMihomoValidation(t *testing.T) {
 	output, err := exec.CommandContext(ctx, corePath, "-t", "-d", dir, "-f", configPath).CombinedOutput()
 	if err != nil {
 		t.Fatalf("mihomo rejected probe config: %v\n%s", err, output)
+	}
+}
+
+func TestPacketSessionForwardsDIRECTAndCleansUp(t *testing.T) {
+	if runtime.GOOS != "darwin" || runtime.GOARCH != "arm64" {
+		t.Skip("bundled validation core is darwin-arm64")
+	}
+	corePath := filepath.Clean(filepath.Join("..", "..", "bin", "darwin-arm64", "mihomo-meta"))
+	if _, err := os.Stat(corePath); err != nil {
+		t.Skipf("bundled Mihomo core unavailable: %v", err)
+	}
+	endpoint, err := net.ListenPacket("udp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer endpoint.Close()
+	go func() {
+		buffer := make([]byte, 1024)
+		n, peer, err := endpoint.ReadFrom(buffer)
+		if err == nil {
+			_, _ = endpoint.WriteTo(buffer[:n], peer)
+		}
+	}()
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	session, err := Start(ctx, []map[string]any{{
+		"name": "unused", "type": "ss", "server": "127.0.0.1", "port": 10001,
+		"cipher": "aes-128-gcm", "password": "secret",
+	}}, []string{"DIRECT"}, Options{CorePath: corePath, RuntimeParent: t.TempDir(), PacketTargets: []string{endpoint.LocalAddr().String()}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer session.Close()
+	conn, err := session.DialPacketContext(ctx, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if err := conn.SetDeadline(time.Now().Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.Write([]byte("UDP through DIRECT")); err != nil {
+		t.Fatal(err)
+	}
+	buffer := make([]byte, 1024)
+	n, err := conn.Read(buffer)
+	if err != nil || string(buffer[:n]) != "UDP through DIRECT" {
+		t.Fatalf("UDP reply = %q, %v", buffer[:n], err)
+	}
+	if err := session.Err(); err != nil {
+		t.Fatalf("healthy UDP session = %v", err)
+	}
+	if _, err := session.HTTPClient(0, time.Second, false); err == nil {
+		t.Fatal("UDP session accepted HTTP client")
+	}
+	if _, err := session.DialContext(ctx, 0, "example.org:443"); err == nil {
+		t.Fatal("UDP session accepted CONNECT")
+	}
+	runtimeDir := session.process.runtimeDir
+	session.Close()
+	if _, err := os.Stat(runtimeDir); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("closed session directory still exists: %v", err)
 	}
 }

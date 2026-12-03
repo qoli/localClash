@@ -1,12 +1,22 @@
 module localclash
 
-go 1.24
+go 1.24.0
 
 require (
 	github.com/andybalholm/brotli v1.1.1
 	github.com/coder/websocket v1.8.15
+	github.com/pion/stun/v3 v3.1.6
 	google.golang.org/protobuf v1.36.8
 	gopkg.in/yaml.v3 v3.0.1
+)
+
+require (
+	github.com/pion/dtls/v3 v3.1.4 // indirect
+	github.com/pion/logging v0.2.4 // indirect
+	github.com/pion/transport/v4 v4.0.2 // indirect
+	github.com/wlynxg/anet v0.0.5 // indirect
+	golang.org/x/crypto v0.48.0 // indirect
+	golang.org/x/sys v0.41.0 // indirect
 )
 
 // Bound the v3.0.1 emitter queue for large generated configs (go-yaml/yaml#873).

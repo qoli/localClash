@@ -133,23 +133,35 @@ type AutoQuality struct {
 // PoolSamplingQuality separates geography acquisition from fresh qualification.
 // Neither cached geography nor previous latency is evidence of current admission.
 type PoolSamplingQuality struct {
-	Strategy                string              `json:"strategy"`
-	Universe                int                 `json:"universe"`
-	MinimumProbes           int                 `json:"minimum_probes"`
-	AvailableCandidates     int                 `json:"available_candidates"`
-	OriginCountry           string              `json:"origin_country"`
-	GeoModel                string              `json:"geo_model"`
-	LocatedEgresses         int                 `json:"located_egresses"`
-	EgressDiscoveryProbed   int                 `json:"egress_discovery_probed"`
-	EgressDiscoveryFailed   int                 `json:"egress_discovery_failed"`
-	GeographyDurationMS     int64               `json:"geography_duration_ms"`
-	QualificationDurationMS int64               `json:"qualification_duration_ms"`
-	Probes                  []PoolProbeEvidence `json:"probes"`
+	Strategy                string                `json:"strategy"`
+	Universe                int                   `json:"universe"`
+	MinimumProbes           int                   `json:"minimum_probes"`
+	AvailableCandidates     int                   `json:"available_candidates"`
+	OriginCountry           string                `json:"origin_country"`
+	OriginSource            string                `json:"origin_source,omitempty"`
+	OriginEndpoint          string                `json:"origin_endpoint,omitempty"`
+	OriginAddressFamily     string                `json:"origin_address_family,omitempty"`
+	OriginProbes            []OriginProbeEvidence `json:"origin_probes,omitempty"`
+	GeoModel                string                `json:"geo_model"`
+	LocatedEgresses         int                   `json:"located_egresses"`
+	EgressDiscoveryProbed   int                   `json:"egress_discovery_probed"`
+	EgressDiscoveryFailed   int                   `json:"egress_discovery_failed"`
+	GeographyDurationMS     int64                 `json:"geography_duration_ms"`
+	QualificationDurationMS int64                 `json:"qualification_duration_ms"`
+	Probes                  []PoolProbeEvidence   `json:"probes"`
 }
 
 // Keep the automatic pool's existing Go interface and JSON contract.
 type AutoSamplingQuality = PoolSamplingQuality
 type AutoProbeEvidence = PoolProbeEvidence
+
+type OriginProbeEvidence struct {
+	Server     string `json:"server"`
+	DurationMS int64  `json:"duration_ms"`
+	Error      string `json:"error,omitempty"`
+	Selected   bool   `json:"selected,omitempty"`
+	Canceled   bool   `json:"canceled,omitempty"`
+}
 
 type PoolProbeEvidence struct {
 	Name             string   `json:"name"`

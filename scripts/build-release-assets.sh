@@ -86,6 +86,7 @@ for goarch in amd64 arm64; do
 done
 cp third-party-licenses/coder-websocket.txt "$geox_tmp/bin/localclash-pools-websocket.LICENSE.txt"
 cp third-party-licenses/protobuf-go.txt "$geox_tmp/bin/localclash-pools-protobuf.LICENSE.txt"
+cp third-party-licenses/pion-stun.txt "$geox_tmp/bin/localclash-pools-stun.LICENSE.txt"
 fetch_asset "$geox_tmp/.runtime/mihomo/Country.mmdb" \
 	$(raw_github_mirrors "https://raw.githubusercontent.com/alecthw/mmdb_china_ip_list/release/Country.mmdb") \
 	"https://testingcf.jsdelivr.net/gh/alecthw/mmdb_china_ip_list@release/Country.mmdb"
@@ -149,6 +150,7 @@ cat > "$dist/localclash-release-manifest.json" <<EOF
       "bin/linux-arm64/localclash-pools",
       "bin/localclash-pools-websocket.LICENSE.txt",
       "bin/localclash-pools-protobuf.LICENSE.txt",
+      "bin/localclash-pools-stun.LICENSE.txt",
       ".runtime/mihomo/Country.mmdb",
       ".runtime/mihomo/geoip.dat",
       ".runtime/mihomo/geosite.dat",

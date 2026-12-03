@@ -14,7 +14,7 @@ import (
 
 // Loopback connection attempts can time out while a listener has a full accept
 // queue. Read the listening sockets owned by the isolated process directly.
-func missingLinuxListeners(pid int, ports []int) ([]int, error) {
+func missingLinuxListeners(pid int, ports []int, packets bool) ([]int, error) {
 	proc := filepath.Join("/proc", strconv.Itoa(pid))
 	fdDir := filepath.Join(proc, "fd")
 	fds, err := os.ReadDir(fdDir)
@@ -34,21 +34,25 @@ func missingLinuxListeners(pid int, ports []int) ([]int, error) {
 			owned[strings.TrimSuffix(inode, "]")] = true
 		}
 	}
-	table, err := os.Open(filepath.Join(proc, "net", "tcp"))
+	network, state := "tcp", "0A"
+	if packets {
+		network, state = "udp", "07"
+	}
+	table, err := os.Open(filepath.Join(proc, "net", network))
 	if err != nil {
 		return nil, err
 	}
 	defer table.Close()
-	return missingOwnedLoopbackPorts(table, owned, ports)
+	return missingOwnedLoopbackPorts(table, owned, ports, state)
 }
 
-func missingOwnedLoopbackPorts(table io.Reader, owned map[string]bool, ports []int) ([]int, error) {
+func missingOwnedLoopbackPorts(table io.Reader, owned map[string]bool, ports []int, state string) ([]int, error) {
 	loopback := fmt.Sprintf("%08X:", binary.NativeEndian.Uint32([]byte{127, 0, 0, 1}))
 	ready := make(map[int]bool, len(ports))
 	lines := bufio.NewScanner(table)
 	for lines.Scan() {
 		fields := strings.Fields(lines.Text())
-		if len(fields) < 10 || fields[3] != "0A" || !owned[fields[9]] {
+		if len(fields) < 10 || fields[3] != state || !owned[fields[9]] {
 			continue
 		}
 		// Linux reports IPv4 loopback in host byte order and the port in hex.

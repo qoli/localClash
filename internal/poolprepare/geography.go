@@ -57,14 +57,11 @@ func preparePoolGeography(ctx context.Context, proxies []map[string]any, candida
 	if err != nil {
 		return result, fmt.Errorf("read automatic pool geoip.dat: %w", err)
 	}
-	origin, err := probeEgressBatch(ctx, proxies, []string{"DIRECT"}, opts)
+	origin, err := probeOriginIP(ctx, proxies, opts)
 	if err != nil {
-		return result, err
+		return result, fmt.Errorf("observe WAN NAT mapping through mainland STUN/DIRECT: %w", err)
 	}
-	if origin[0].Error != "" {
-		return result, fmt.Errorf("observe WAN public IP through DIRECT: %s", origin[0].Error)
-	}
-	originAddress := netip.MustParseAddr(origin[0].IP)
+	originAddress := origin.Address
 	originCountries, err := database.Countries([]netip.Addr{originAddress})
 	if err != nil {
 		return result, fmt.Errorf("locate WAN public IP: %w", err)
@@ -74,6 +71,18 @@ func preparePoolGeography(ctx context.Context, proxies []map[string]any, candida
 		return result, errors.New("WAN public IP has no unambiguous GEO country representative")
 	}
 	result.summary.OriginCountry = originCountry
+	result.summary.OriginSource = "stun_" + origin.Attribute
+	result.summary.OriginEndpoint = origin.Server
+	for _, attempt := range origin.Attempts {
+		result.summary.OriginProbes = append(result.summary.OriginProbes, capability.OriginProbeEvidence{
+			Server: attempt.Server, DurationMS: attempt.DurationMS, Error: attempt.Error,
+			Selected: attempt.Selected, Canceled: attempt.Canceled,
+		})
+	}
+	result.summary.OriginAddressFamily = "ipv4"
+	if originAddress.Is6() {
+		result.summary.OriginAddressFamily = "ipv6"
+	}
 	result.summary.GeoModel = "country_representative"
 	var missing []autoCandidate
 	seen := make(map[string]bool)
