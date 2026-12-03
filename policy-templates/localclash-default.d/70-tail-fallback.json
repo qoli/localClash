@@ -55,6 +55,17 @@
     },
     "custom_rules": [
       {
+        "id": "twitch-fastly-media",
+        "target": "🎞 媒体",
+        "reason": "Keep Twitch's Fastly CDN with the existing media policy; the upstream entertainment and Twitch GEOSITE tags omit this hostname family.",
+        "rules": [
+          {
+            "type": "domain_suffix",
+            "value": "twitch.map.fastly.net"
+          }
+        ]
+      },
+      {
         "id": "degyax-non-china",
         "target": "🌍 非中國網站",
         "reason": "Route degyax.com and its subdomains through the default non-China website selector.",
