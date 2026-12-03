@@ -1,0 +1,482 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+package outboundgroup
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"math/rand"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/metacubex/mihomo/adapter"
+	"github.com/metacubex/mihomo/adapter/outbound"
+	providerImpl "github.com/metacubex/mihomo/adapter/provider"
+	"github.com/metacubex/mihomo/component/profile/cachefile"
+	"github.com/metacubex/mihomo/component/smart"
+	C "github.com/metacubex/mihomo/constant"
+	P "github.com/metacubex/mihomo/constant/provider"
+	"github.com/metacubex/mihomo/log"
+	"github.com/metacubex/mihomo/tunnel"
+	"github.com/metacubex/mihomo/tunnel/statistic"
+)
+
+type failureConfig struct {
+	Sizes      []int  `json:"sizes"`
+	Rounds     int    `json:"rounds"`
+	Requests   int    `json:"requests"`
+	Burst      int    `json:"burst"`
+	Waves      int    `json:"waves"`
+	DeadlineMS int    `json:"deadline_ms"`
+	RetryMS    int    `json:"retry_ms"`
+	Priority   string `json:"priority"`
+}
+
+type failureRecorder struct {
+	mu           sync.Mutex
+	enc          *json.Encoder
+	leaders      int
+	waits        int
+	byCaller     map[string]int
+	byNode       map[string]int
+	dials        int
+	health       atomic.Int64
+	target       atomic.Int64
+	applications atomic.Int64
+}
+
+func (r *failureRecorder) event(kind string, values map[string]any) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	values["kind"], values["unix_ns"] = kind, time.Now().UnixNano()
+	_ = r.enc.Encode(values)
+}
+
+type failureProxy struct {
+	C.Proxy
+	index    int
+	recorder *failureRecorder
+}
+
+func (p failureProxy) LastDelayForTestUrl(string) uint16 { return uint16(10 + p.index) }
+func (p failureProxy) DialContext(ctx context.Context, m *C.Metadata) (C.Conn, error) {
+	start := time.Now()
+	p.recorder.mu.Lock()
+	p.recorder.dials++
+	p.recorder.byCaller[m.UUID]++
+	p.recorder.byNode[p.Name()]++
+	p.recorder.mu.Unlock()
+	c, err := p.Proxy.DialContext(ctx, m)
+	p.recorder.event("dial", map[string]any{"caller": m.UUID, "node": p.Name(), "elapsed_ns": time.Since(start).Nanoseconds(), "error": fmt.Sprint(err), "context_error": fmt.Sprint(ctx.Err())})
+	return c, err
+}
+
+type failureEndpoint struct {
+	scenario string
+	active   atomic.Bool
+	badNode  atomic.Int64
+	recorder *failureRecorder
+	sockets  sync.Map
+	server   *httptest.Server
+}
+
+func newFailureEndpoint(tb testing.TB, scenario string, rec *failureRecorder) *failureEndpoint {
+	tb.Helper()
+	f := &failureEndpoint{scenario: scenario, recorder: rec}
+	f.badNode.Store(0)
+	f.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodConnect {
+			http.Error(w, "CONNECT required", 405)
+			return
+		}
+		node, _ := strconv.Atoi(r.Header.Get("X-Experiment-Node"))
+		health := strings.HasPrefix(r.Host, "health.failures.test:")
+		if health {
+			rec.health.Add(1)
+		} else {
+			rec.target.Add(1)
+		}
+		bad := f.active.Load() && !health
+		if strings.HasPrefix(scenario, "prefix50_") {
+			bad = bad && node < 50
+		}
+		if strings.HasPrefix(scenario, "cached_connect_stall") || scenario == "cached_read_stall" {
+			bad = bad && int64(node) == f.badNode.Load()
+		}
+		if bad && (scenario == "target_reject" || strings.HasPrefix(scenario, "prefix50_") || strings.HasPrefix(scenario, "burst_")) {
+			if strings.HasPrefix(scenario, "burst_") {
+				time.Sleep(100 * time.Millisecond)
+			}
+			http.Error(w, "controlled target failure", http.StatusServiceUnavailable)
+			return
+		}
+		c, rw, err := w.(http.Hijacker).Hijack()
+		if err != nil {
+			return
+		}
+		f.sockets.Store(c, true)
+		defer f.sockets.Delete(c)
+		defer c.Close()
+		if bad && (scenario == "target_stall" || strings.HasPrefix(scenario, "cached_connect_stall")) {
+			_, _ = io.Copy(io.Discard, rw)
+			return
+		}
+		_, _ = io.WriteString(rw, "HTTP/1.1 200 Connection established\r\n\r\n")
+		_ = rw.Flush()
+		if health {
+			_, err := http.ReadRequest(rw.Reader)
+			if err == nil {
+				_, _ = io.WriteString(c, "HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")
+			}
+			return
+		}
+		rec.applications.Add(1)
+		if bad && scenario == "cached_read_stall" {
+			_, _ = io.Copy(io.Discard, rw)
+			return
+		}
+		_, _ = io.Copy(c, rw)
+	}))
+	return f
+}
+
+func (f *failureEndpoint) close() {
+	f.sockets.Range(func(k, _ any) bool { _ = k.(net.Conn).Close(); return true })
+	f.server.Close()
+}
+
+type failureRow struct {
+	Scenario        string `json:"scenario"`
+	Nodes           int    `json:"nodes"`
+	Round           int    `json:"round"`
+	Request         int    `json:"request"`
+	Wave            int    `json:"wave"`
+	Caller          string `json:"caller"`
+	ElapsedNS       int64  `json:"elapsed_ns"`
+	DialNS          int64  `json:"dial_ns"`
+	StartedNS       int64  `json:"started_unix_ns"`
+	FinishedNS      int64  `json:"finished_unix_ns"`
+	Success         bool   `json:"success"`
+	DialSuccess     bool   `json:"dial_success"`
+	Error           string `json:"error"`
+	Attempts        int    `json:"attempts"`
+	WinnerBefore    string `json:"winner_before"`
+	WinnerAfter     string `json:"winner_after"`
+	ExcludedNodes   int    `json:"excluded_nodes"`
+	HostBlocked     bool   `json:"host_blocked"`
+	FloodSuppressed bool   `json:"flood_suppressed"`
+	FloodCount      int64  `json:"flood_count"`
+}
+
+func failureMetadata(caller, target string) C.Metadata {
+	return C.Metadata{NetWork: C.TCP, Type: C.HTTP, Host: "app.failures.test", DstPort: 443, SmartTarget: target, UUID: caller}
+}
+
+func failureCached(s *Smart, m *C.Metadata) string {
+	target, asn := smartWinnerCacheScope(m, "")
+	entry, _ := s.store.GetUnwrapResult(s.Name(), s.configName, target, asn)
+	if entry != nil {
+		return entry.Proxy
+	}
+	return ""
+}
+
+func failureCall(s *Smart, cfg failureConfig, caller, target string) failureRow {
+	m := failureMetadata(caller, target)
+	row := failureRow{Caller: caller, StartedNS: time.Now().UnixNano()}
+	row.WinnerBefore = failureCached(s, &m)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(cfg.DeadlineMS)*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	conn, err := s.DialContext(ctx, &m)
+	row.DialNS = time.Since(start).Nanoseconds()
+	row.DialSuccess = err == nil
+	if err == nil {
+		deadline, _ := ctx.Deadline()
+		_ = conn.SetDeadline(deadline)
+		tracked := statistic.NewTCPTracker(conn, statistic.DefaultManager, &m, nil, 0, 0, true)
+		payload := []byte("oracle/" + caller)
+		_, err = tracked.Write(payload)
+		if err == nil {
+			got := make([]byte, len(payload))
+			_, err = io.ReadFull(tracked, got)
+			if err == nil && string(got) != string(payload) {
+				err = fmt.Errorf("payload mismatch")
+			}
+		}
+		_ = tracked.Close()
+	}
+	row.ElapsedNS = time.Since(start).Nanoseconds()
+	row.FinishedNS = time.Now().UnixNano()
+	row.Success = err == nil
+	row.Error = fmt.Sprint(err)
+	return row
+}
+
+func failureSnapshot(row *failureRow, s *Smart, rec *failureRecorder, target string) {
+	m := failureMetadata(row.Caller, target)
+	m.WildcardTarget = smart.GetEffectiveTarget(m.Host, "")
+	row.WinnerAfter = failureCached(s, &m)
+	lookup, extras := failLookupTargets(&m, false)
+	nodes, blocked := s.store.GetHostStatus(s.Name(), s.configName, lookup, int(s.hostFailLimit.Load()), extras...)
+	row.ExcludedNodes, row.HostBlocked = len(nodes), blocked
+	row.FloodSuppressed = s.suppressStats.Load()
+	row.FloodCount = s.suppressCount.Load()
+	rec.mu.Lock()
+	row.Attempts = rec.byCaller[row.Caller]
+	rec.mu.Unlock()
+}
+
+func failureEpisode(t *testing.T, cfg failureConfig, scenario string, n, round int, rows, episodes, events *json.Encoder) {
+	t.Helper()
+	group := fmt.Sprintf("failure__%s__N%d__R%d", scenario, n, round)
+	rec := &failureRecorder{enc: events, byCaller: map[string]int{}, byNode: map[string]int{}}
+	f := newFailureEndpoint(t, scenario, rec)
+	defer f.close()
+	port := f.server.Listener.Addr().(*net.TCPAddr).Port
+	proxies := make([]C.Proxy, n)
+	for i := range proxies {
+		h, err := outbound.NewHttp(outbound.HttpOption{Name: fmt.Sprintf("HK exit %04d", i), Server: "127.0.0.1", Port: port, Headers: map[string]string{"X-Experiment-Node": strconv.Itoa(i)}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		proxies[i] = failureProxy{Proxy: adapter.NewProxy(h), index: i, recorder: rec}
+	}
+	healthURL := "http://health.failures.test/generate_204"
+	hc := providerImpl.NewHealthCheck(proxies, healthURL, 0, 0, true, nil)
+	pd, err := providerImpl.NewCompatibleProvider(group, proxies, hc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pd.Close()
+	s, err := NewSmart(GroupCommonOption{Name: group, URL: healthURL, Interval: 300}, SmartOption{PolicyPriority: cfg.Priority}, proxies[0], []P.ProxyProvider{pd})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	// Use the product's mature group rule, rather than the old benchmark's
+	// manually set limit of two. Keep the real health checks and async stats.
+	s.applyHostFailLimit()
+	sub := log.Subscribe()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for e := range sub {
+			if !strings.Contains(e.Payload, group) {
+				continue
+			}
+			rec.mu.Lock()
+			if strings.Contains(e.Payload, "Selection leader:") {
+				rec.leaders++
+			}
+			if strings.Contains(e.Payload, "Selection follower") {
+				rec.waits++
+			}
+			rec.mu.Unlock()
+			if strings.Contains(e.Payload, "Selection ") || strings.Contains(e.Payload, "activate health check") || strings.Contains(e.Payload, "detected") || strings.Contains(e.Payload, "excluded") {
+				rec.event("smart_log", map[string]any{"group": group, "payload": e.Payload})
+			}
+		}
+	}()
+	defer func() { log.UnSubscribe(sub); <-done }()
+	target := group + "__same_target"
+	if strings.HasPrefix(scenario, "cached_") {
+		warm := failureCall(s, cfg, "warmup", target)
+		if !warm.Success {
+			t.Fatalf("healthy warmup: %+v", warm)
+		}
+		m := failureMetadata("warmup", target)
+		winner := failureCached(s, &m)
+		index, err := strconv.Atoi(strings.TrimPrefix(winner, "HK exit "))
+		if err != nil {
+			t.Fatalf("cached winner=%q: %v", winner, err)
+		}
+		f.badNode.Store(int64(index))
+		time.Sleep(time.Duration(cfg.RetryMS) * time.Millisecond)
+	}
+	outsideOK := false
+	if strings.HasPrefix(scenario, "prefix50_") && n > 50 {
+		f.active.Store(true)
+		m := failureMetadata("outside-oracle", target)
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		c, err := proxies[50].DialContext(ctx, &m)
+		if err == nil {
+			_ = c.SetDeadline(time.Now().Add(time.Second))
+			_, err = io.WriteString(c, "outside-oracle")
+			got := make([]byte, len("outside-oracle"))
+			if err == nil {
+				_, err = io.ReadFull(c, got)
+				outsideOK = err == nil && string(got) == "outside-oracle"
+			}
+			_ = c.Close()
+		}
+		cancel()
+		if !outsideOK {
+			t.Fatal("outside-pool healthy endpoint oracle failed")
+		}
+	}
+	rec.mu.Lock()
+	rec.dials, rec.leaders, rec.waits = 0, 0, 0
+	rec.byCaller, rec.byNode = map[string]int{}, map[string]int{}
+	rec.mu.Unlock()
+	rec.health.Store(0)
+	rec.target.Store(0)
+	rec.applications.Store(0)
+	f.active.Store(scenario != "healthy")
+	start := time.Now()
+	started := time.Now().UnixNano()
+	successes, callers := 0, 0
+	if strings.HasPrefix(scenario, "burst_") {
+		for wave := 0; wave < cfg.Waves; wave++ {
+			gate := make(chan struct{})
+			result := make(chan failureRow, cfg.Burst)
+			var wg sync.WaitGroup
+			for i := 0; i < cfg.Burst; i++ {
+				wg.Add(1)
+				go func(i int) {
+					defer wg.Done()
+					<-gate
+					key := target
+					if scenario == "burst_distinct" {
+						key = fmt.Sprintf("%s__target_%d", group, i)
+					}
+					row := failureCall(s, cfg, fmt.Sprintf("wave%d/caller%d", wave, i), key)
+					row.Wave = wave
+					row.Request = i
+					result <- row
+				}(i)
+			}
+			close(gate)
+			wg.Wait()
+			close(result)
+			time.Sleep(time.Duration(cfg.RetryMS) * time.Millisecond)
+			for row := range result {
+				key := target
+				if scenario == "burst_distinct" {
+					key = fmt.Sprintf("%s__target_%d", group, row.Request)
+				}
+				failureSnapshot(&row, s, rec, key)
+				row.Scenario, row.Nodes, row.Round = scenario, n, round
+				if row.Success {
+					successes++
+				}
+				callers++
+				_ = rows.Encode(row)
+			}
+		}
+	} else {
+		for i := 0; i < cfg.Requests; i++ {
+			if scenario == "prefix50_resetflood" {
+				// Diagnostic only: suppress neither learning nor its pending queue.
+				// This is not a product change and is never applied to the live core.
+				s.suppressCount.Store(0)
+				s.suppressStats.Store(false)
+				rec.event("diagnostic_reset_flood", map[string]any{"group": group, "request": i})
+			}
+			row := failureCall(s, cfg, fmt.Sprintf("caller%d", i), target)
+			if scenario == "cached_connect_stall_invalidate" && !row.Success {
+				m := failureMetadata(row.Caller, target)
+				key, asn := smartWinnerCacheScope(&m, "")
+				s.store.DeleteUnwrapResult(s.Name(), s.configName, key, asn, nil)
+				rec.event("diagnostic_delete_winner", map[string]any{"group": group, "request": i})
+			}
+			time.Sleep(time.Duration(cfg.RetryMS) * time.Millisecond)
+			failureSnapshot(&row, s, rec, target)
+			row.Scenario, row.Nodes, row.Round, row.Request = scenario, n, round, i
+			if row.Success {
+				successes++
+			}
+			callers++
+			_ = rows.Encode(row)
+		}
+	}
+	rec.mu.Lock()
+	dials, leaders, followers, uniqueNodes := rec.dials, rec.leaders, rec.waits, len(rec.byNode)
+	rec.mu.Unlock()
+	healthConnects, targetConnects, applicationStreams := rec.health.Load(), rec.target.Load(), rec.applications.Load()
+	floodBeforeRecovery := s.suppressStats.Load()
+	// Observe a genuine recovery transition without resetting this Smart group.
+	f.active.Store(false)
+	recovery := failureCall(s, cfg, "recovery", target)
+	time.Sleep(time.Duration(cfg.RetryMS) * time.Millisecond)
+	end := time.Now().UnixNano()
+	rec.mu.Lock()
+	result := map[string]any{"scenario": scenario, "nodes": n, "round": round, "started_unix_ns": started, "finished_unix_ns": end, "elapsed_ns": time.Since(start).Nanoseconds(), "callers": callers, "successes": successes, "dials": dials, "unique_nodes": uniqueNodes, "leaders": leaders, "followers": followers, "health_connects": healthConnects, "target_connects": targetConnects, "application_streams": applicationStreams, "flood_suppressed_before_recovery": floodBeforeRecovery, "flood_suppressed_after_recovery": s.suppressStats.Load(), "host_fail_limit": s.hostFailLimit.Load(), "outside_healthy_oracle": outsideOK, "recovery_ns": recovery.ElapsedNS, "recovery_success": recovery.Success, "recovery_error": recovery.Error}
+	_ = episodes.Encode(result)
+	rec.mu.Unlock()
+	t.Logf("finished %s N%d R%d successes=%d/%d", scenario, n, round, successes, callers)
+}
+
+func runFailureExperiment(t *testing.T, diagnostic bool) {
+	var cfg failureConfig
+	data, err := os.ReadFile(os.Getenv("SMART_FAILURE_CONFIG"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = json.Unmarshal(data, &cfg); err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	C.SetHomeDir(dir)
+	C.SetConfig(filepath.Join(dir, "failure.yaml"))
+	cache := cachefile.Cache()
+	if cache == nil || cache.DB == nil || filepath.Dir(cache.DB.Path()) != dir {
+		t.Fatal("isolated real Smart cache DB unavailable")
+	}
+	t.Cleanup(func() { _ = cache.Close() })
+	log.SetLevel(log.SILENT)
+	tunnel.OnRunning()
+	t.Logf("native os=%s arch=%s go=%s NumCPU=%d GOMAXPROCS=%d", runtime.GOOS, runtime.GOARCH, runtime.Version(), runtime.NumCPU(), runtime.GOMAXPROCS(0))
+	open := func(name string) *json.Encoder {
+		f, e := os.OpenFile(filepath.Join(os.Getenv("SMART_FAILURE_OUTPUT"), name), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+		if e != nil {
+			t.Fatal(e)
+		}
+		t.Cleanup(func() { _ = f.Close() })
+		return json.NewEncoder(f)
+	}
+	rows, episodes, events := open("requests.jsonl"), open("episodes.jsonl"), open("events.jsonl")
+	type job struct {
+		scenario string
+		n        int
+	}
+	rng := rand.New(rand.NewSource(20261203))
+	for round := 0; round < cfg.Rounds; round++ {
+		var jobs []job
+		scenarios := []string{"healthy", "target_reject", "target_stall", "cached_connect_stall", "cached_connect_stall_default", "cached_read_stall", "prefix50_reject", "burst_same", "burst_distinct"}
+		if diagnostic {
+			scenarios = []string{"prefix50_reject", "prefix50_resetflood", "cached_connect_stall", "cached_connect_stall_invalidate"}
+		}
+		for _, n := range cfg.Sizes {
+			for _, scenario := range scenarios {
+				jobs = append(jobs, job{scenario, n})
+			}
+		}
+		rng.Shuffle(len(jobs), func(i, j int) { jobs[i], jobs[j] = jobs[j], jobs[i] })
+		for _, j := range jobs {
+			jobCfg := cfg
+			if j.scenario == "cached_connect_stall_default" {
+				jobCfg.Requests = 4
+				jobCfg.DeadlineMS = 6000
+			}
+			if diagnostic && strings.HasPrefix(j.scenario, "prefix50_") {
+				jobCfg.Requests = 40
+			}
+			failureEpisode(t, jobCfg, j.scenario, j.n, round, rows, episodes, events)
+		}
+	}
+}
+
+func TestSmartFailureAmplification(t *testing.T)      { runFailureExperiment(t, false) }
+func TestSmartFailureDiagnosticControls(t *testing.T) { runFailureExperiment(t, true) }

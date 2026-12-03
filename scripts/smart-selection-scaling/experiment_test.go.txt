@@ -1,0 +1,388 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// This experiment runs inside a freshly replayed Mihomo source snapshot.
+package outboundgroup
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"math/rand"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"runtime"
+	"sort"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/metacubex/bbolt"
+	"github.com/metacubex/mihomo/adapter"
+	"github.com/metacubex/mihomo/adapter/outbound"
+	"github.com/metacubex/mihomo/component/smart"
+	"github.com/metacubex/mihomo/component/smart/tcpstats"
+	C "github.com/metacubex/mihomo/constant"
+	"github.com/metacubex/mihomo/log"
+)
+
+type scalingConfig struct {
+	Sizes       []int  `json:"sizes"`
+	Rounds      int    `json:"rounds"`
+	Samples     int    `json:"samples"`
+	WireSamples int    `json:"wire_samples"`
+	Seed        int64  `json:"seed"`
+	Priority    string `json:"priority"`
+}
+
+type scalingResult struct {
+	Scenario       string  `json:"scenario"`
+	Nodes          int     `json:"nodes"`
+	Round          int     `json:"round"`
+	StartedUnixNS  int64   `json:"started_unix_ns"`
+	FinishedUnixNS int64   `json:"finished_unix_ns"`
+	SamplesNS      []int64 `json:"samples_ns"`
+	Bytes          uint64  `json:"allocated_bytes"`
+	Mallocs        uint64  `json:"allocations"`
+	Selected       int     `json:"selected"`
+	Connects       int64   `json:"endpoint_connects_cumulative"`
+	Successes      int     `json:"successes"`
+	SelectionNames int64   `json:"selection_name_calls"`
+	SelectionDelay int64   `json:"selection_delay_calls"`
+}
+
+// Only health-test facts are synthetic. The underlying HTTP adapter, Smart
+// selection, coordinator, cache, CONNECT race and returned stream are real.
+type scalingProxy struct {
+	C.Proxy
+	delay uint16
+}
+
+func (p scalingProxy) AliveForTestUrl(string) bool                    { return true }
+func (p scalingProxy) LastDelayForTestUrl(string) uint16              { return p.delay }
+func (p scalingProxy) DelayHistoryForTestUrl(string) []C.DelayHistory { return nil }
+
+type scalingCountingProxy struct {
+	C.Proxy
+	names, delays *atomic.Int64
+}
+
+func (p scalingCountingProxy) Name() string {
+	p.names.Add(1)
+	return p.Proxy.Name()
+}
+
+func (p scalingCountingProxy) LastDelayForTestUrl(u string) uint16 {
+	p.delays.Add(1)
+	return p.Proxy.LastDelayForTestUrl(u)
+}
+
+func scalingReadConfig(tb testing.TB) scalingConfig {
+	tb.Helper()
+	data, err := os.ReadFile(os.Getenv("SMART_SCALING_CONFIG"))
+	if err != nil {
+		tb.Fatal(err)
+	}
+	var cfg scalingConfig
+	if err := json.Unmarshal(data, &cfg); err != nil {
+		tb.Fatal(err)
+	}
+	return cfg
+}
+
+func scalingInit(tb testing.TB) {
+	tb.Helper()
+	log.SetLevel(log.SILENT)
+	dir := tb.TempDir()
+	C.SetHomeDir(dir)
+	C.SetConfig(filepath.Join(dir, "config.yaml"))
+	db, err := bbolt.Open(filepath.Join(dir, "experiment.db"), 0600, nil)
+	if err != nil {
+		tb.Fatal(err)
+	}
+	smart.NewStore(db)
+	tb.Cleanup(func() { _ = db.Close() })
+}
+
+func scalingNewSmart(name, priority string, proxies []C.Proxy) *Smart {
+	s := &Smart{
+		GroupBase: NewGroupBase(GroupBaseOption{Name: name, Type: C.Smart, EmptyFallback: proxies[0]}),
+		store:     &smart.Store{}, ctx: context.Background(), lossSampler: tcpstats.NewLossSampler(),
+		configName: "scaling-experiment", priorityRecheckInterval: 24 * time.Hour,
+	}
+	s.exitWatch = smart.NewExitWatcher(smart.ExitWatcherOptions{Name: name, Store: s.store})
+	s.hostFailLimit.Store(2)
+	s.providerProxies = append([]C.Proxy(nil), proxies...)
+	if priority != "" {
+		s.applyPolicyPriority(priority)
+	}
+	return s
+}
+
+func scalingMetadata() C.Metadata {
+	return C.Metadata{NetWork: C.TCP, Type: C.HTTP, Host: "echo.scaling.test", DstPort: 80, SmartTarget: "scaling-target"}
+}
+
+func scalingProxies(tb testing.TB, count, port int) []C.Proxy {
+	tb.Helper()
+	proxies := make([]C.Proxy, count)
+	regions := []string{"HK", "JP", "SG", "TW", "US", "DE"}
+	for i := range proxies {
+		p, err := outbound.NewHttp(outbound.HttpOption{
+			Name: fmt.Sprintf("%s exit %04d", regions[i%len(regions)], i), Server: "127.0.0.1", Port: port,
+		})
+		if err != nil {
+			tb.Fatal(err)
+		}
+		// Stable varied RTT facts exercise sorting; no sleep or RTT measurement
+		// is performed on the CPU selection path.
+		proxies[i] = scalingProxy{Proxy: adapter.NewProxy(p), delay: uint16(10 + (i*7919)%490)}
+	}
+	return proxies
+}
+
+func scalingPrepare(tb testing.TB, s *Smart) smartDialSelection {
+	tb.Helper()
+	m := scalingMetadata()
+	selection, err := s.prepareDialSelection(context.Background(), &m)
+	if err != nil {
+		tb.Fatal(err)
+	}
+	return selection
+}
+
+func scalingFinish(s *Smart, selection smartDialSelection) {
+	s.finishDialSelection(context.Background(), selection, selection.proxies[0].Name(), nil)
+}
+
+func scalingCacheWinner(tb testing.TB, s *Smart, index int) {
+	tb.Helper()
+	m := scalingMetadata()
+	_, _, state := s.selectProxiesWithState(&m, s.providerProxies, smartSelectionOptions{cachedOnly: true})
+	winner := s.providerProxies[index]
+	higher := make(map[string]struct{})
+	for _, p := range s.providerProxies {
+		if s.getPriorityFactor(p.Name()) > s.getPriorityFactor(winner.Name()) {
+			higher[p.Name()] = struct{}{}
+		}
+	}
+	s.store.StoreUnwrapResult(s.Name(), s.configName, state.cacheTarget, state.cacheASN,
+		smart.UnwrapResult{Proxy: winner.Name(), SelectedAt: time.Now(), EligibleHigher: higher})
+}
+
+func scalingMeasure(tb testing.TB, scenario string, round, count, samples int, priority string, proxies []C.Proxy) scalingResult {
+	tb.Helper()
+	s := scalingNewSmart(fmt.Sprintf("%s-%d-%d", scenario, count, round), priority, proxies[:count])
+	warm := scenario == "warm_head" || scenario == "warm_tail" || scenario == "warm_priority_head" || scenario == "warm_priority_tail"
+	if warm {
+		index := 0
+		if scenario == "warm_tail" || scenario == "warm_priority_tail" {
+			index = count - 1
+		}
+		if scenario == "warm_priority_tail" {
+			// Keep both winner position and its priority tier constant across N.
+			s.providerProxies[5], s.providerProxies[index] = s.providerProxies[index], s.providerProxies[5]
+		}
+		scalingCacheWinner(tb, s, index)
+	}
+	// Warm process, health/priority facts and DB read caches. "Cold" below means
+	// a missing target winner, not a freshly launched operating-system process.
+	for i := 0; i < 5; i++ {
+		selection := scalingPrepare(tb, s)
+		if warm != (selection.flight == nil) || (warm && len(selection.proxies) != 1) || (!warm && len(selection.proxies) != maxSelected) {
+			tb.Fatalf("unexpected %s path: %d candidates, leader=%t", scenario, len(selection.proxies), selection.flight != nil)
+		}
+		scalingFinish(s, selection)
+	}
+	runtime.GC()
+	result := scalingResult{Scenario: scenario, Nodes: count, Round: round, SamplesNS: make([]int64, samples)}
+	result.StartedUnixNS = time.Now().UnixNano()
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	for i := range result.SamplesNS {
+		m := scalingMetadata()
+		start := time.Now()
+		selection, err := s.prepareDialSelection(context.Background(), &m)
+		result.SamplesNS[i] = time.Since(start).Nanoseconds()
+		if err != nil {
+			tb.Fatal(err)
+		}
+		result.Selected = len(selection.proxies)
+		// Coordinator cleanup is outside the timed interval. No winner is
+		// published in the cold cases, so each sample takes the cold path.
+		scalingFinish(s, selection)
+		result.Successes++
+	}
+	runtime.ReadMemStats(&after)
+	result.Bytes = after.TotalAlloc - before.TotalAlloc
+	result.Mallocs = after.Mallocs - before.Mallocs
+	result.FinishedUnixNS = time.Now().UnixNano()
+	// Operation counts are a separate untimed sensitivity observation. Counting
+	// wrappers never participate in the latency or allocation measurements.
+	var names, delays atomic.Int64
+	counted := make([]C.Proxy, count)
+	for i, p := range s.providerProxies {
+		counted[i] = scalingCountingProxy{Proxy: p, names: &names, delays: &delays}
+	}
+	s.providerProxies = counted
+	selection := scalingPrepare(tb, s)
+	result.SelectionNames, result.SelectionDelay = names.Load(), delays.Load()
+	scalingFinish(s, selection)
+	return result
+}
+
+func scalingServer(tb testing.TB, delay time.Duration, connects *atomic.Int64) int {
+	tb.Helper()
+	var sockets sync.Map
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodConnect {
+			http.Error(w, "CONNECT required", http.StatusMethodNotAllowed)
+			return
+		}
+		connects.Add(1)
+		conn, rw, err := w.(http.Hijacker).Hijack()
+		if err != nil {
+			return
+		}
+		sockets.Store(conn, true)
+		defer sockets.Delete(conn)
+		defer conn.Close()
+		if delay > 0 {
+			time.Sleep(delay)
+		}
+		_, _ = io.WriteString(rw, "HTTP/1.1 200 Connection established\r\n\r\n")
+		_ = rw.Flush()
+		_, _ = io.Copy(conn, rw)
+	}))
+	tb.Cleanup(func() {
+		sockets.Range(func(key, _ any) bool { _ = key.(net.Conn).Close(); return true })
+		server.Close()
+	})
+	return server.Listener.Addr().(*net.TCPAddr).Port
+}
+
+func scalingWire(tb testing.TB, round, count, samples int, priority string, proxies []C.Proxy, delay time.Duration, connects *atomic.Int64) scalingResult {
+	tb.Helper()
+	scenario := fmt.Sprintf("wire_priority_%dms", delay.Milliseconds())
+	s := scalingNewSmart(fmt.Sprintf("%s-%d-%d", scenario, count, round), priority, proxies[:count])
+	warmup := scalingPrepare(tb, s)
+	scalingFinish(s, warmup)
+	result := scalingResult{Scenario: scenario, Nodes: count, Round: round, SamplesNS: make([]int64, samples), Selected: len(warmup.proxies)}
+	result.StartedUnixNS = time.Now().UnixNano()
+	for i := range result.SamplesNS {
+		m := scalingMetadata()
+		_, _, state := s.selectProxiesWithState(&m, s.providerProxies, smartSelectionOptions{cachedOnly: true})
+		s.store.DeleteUnwrapResult(s.Name(), s.configName, state.cacheTarget, state.cacheASN, nil)
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		start := time.Now()
+		conn, err := s.DialContext(ctx, &m)
+		if err != nil {
+			cancel()
+			tb.Fatal(err)
+		}
+		deadline, _ := ctx.Deadline()
+		_ = conn.SetDeadline(deadline)
+		payload := fmt.Sprintf("independent-echo-oracle/%d/%d/%d", round, count, i)
+		_, writeErr := io.WriteString(conn, payload)
+		got := make([]byte, len(payload))
+		_, readErr := io.ReadFull(conn, got)
+		result.SamplesNS[i] = time.Since(start).Nanoseconds()
+		_ = conn.Close()
+		cancel()
+		if writeErr != nil || readErr != nil || string(got) != payload {
+			tb.Fatalf("echo oracle failed: write=%v read=%v payload=%q", writeErr, readErr, got)
+		}
+		result.Successes++
+	}
+	// This is observational only: cancelled losing contenders can finish later.
+	result.Connects = connects.Load()
+	result.FinishedUnixNS = time.Now().UnixNano()
+	return result
+}
+
+func TestSmartScalingExperiment(t *testing.T) {
+	cfg := scalingReadConfig(t)
+	scalingInit(t)
+	t.Logf("native environment: os=%s arch=%s go=%s NumCPU=%d GOMAXPROCS=%d", runtime.GOOS, runtime.GOARCH, runtime.Version(), runtime.NumCPU(), runtime.GOMAXPROCS(0))
+	file, err := os.OpenFile(os.Getenv("SMART_SCALING_RAW"), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	enc := json.NewEncoder(file)
+	rng := rand.New(rand.NewSource(cfg.Seed))
+	maxCount := 0
+	for _, n := range cfg.Sizes {
+		if n > maxCount {
+			maxCount = n
+		}
+	}
+	proxies := scalingProxies(t, maxCount, 1) // selection paths never dial
+	type job struct {
+		scenario string
+		count    int
+	}
+	for round := 0; round < cfg.Rounds; round++ {
+		var jobs []job
+		for _, n := range cfg.Sizes {
+			for _, scenario := range []string{"cold", "cold_priority", "warm_head", "warm_tail", "warm_priority_head", "warm_priority_tail"} {
+				jobs = append(jobs, job{scenario, n})
+			}
+		}
+		rng.Shuffle(len(jobs), func(i, j int) { jobs[i], jobs[j] = jobs[j], jobs[i] })
+		for _, j := range jobs {
+			priority := ""
+			if j.scenario == "cold_priority" || j.scenario == "warm_priority_head" || j.scenario == "warm_priority_tail" {
+				priority = cfg.Priority
+			}
+			result := scalingMeasure(t, j.scenario, round, j.count, cfg.Samples, priority, proxies)
+			if err := enc.Encode(result); err != nil {
+				t.Fatal(err)
+			}
+		}
+		t.Logf("selection round %d/%d finished", round+1, cfg.Rounds)
+	}
+	for _, delay := range []time.Duration{0, 20 * time.Millisecond} {
+		var connects atomic.Int64
+		port := scalingServer(t, delay, &connects)
+		wireProxies := scalingProxies(t, maxCount, port)
+		for round := 0; round < cfg.Rounds; round++ {
+			sizes := append([]int(nil), cfg.Sizes...)
+			rng.Shuffle(len(sizes), func(i, j int) { sizes[i], sizes[j] = sizes[j], sizes[i] })
+			for _, n := range sizes {
+				if err := enc.Encode(scalingWire(t, round, n, cfg.WireSamples, cfg.Priority, wireProxies, delay, &connects)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			t.Logf("wire %s round %d/%d finished", delay, round+1, cfg.Rounds)
+		}
+	}
+}
+
+func BenchmarkSmartScalingColdPriority(b *testing.B) {
+	cfg := scalingReadConfig(b)
+	scalingInit(b)
+	sizes := append([]int(nil), cfg.Sizes...)
+	sort.Ints(sizes)
+	for _, n := range sizes {
+		b.Run(fmt.Sprintf("N%d", n), func(b *testing.B) {
+			proxies := scalingProxies(b, n, 1)
+			s := scalingNewSmart(b.Name(), cfg.Priority, proxies)
+			selection := scalingPrepare(b, s)
+			scalingFinish(s, selection)
+			b.ReportAllocs()
+			b.ResetTimer()
+			for i := 0; i < b.N; i++ {
+				m := scalingMetadata()
+				selection, err := s.prepareDialSelection(context.Background(), &m)
+				if err != nil {
+					b.Fatal(err)
+				}
+				scalingFinish(s, selection)
+			}
+		})
+	}
+}
