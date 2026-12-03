@@ -17,10 +17,7 @@ import (
 func Run(ctx context.Context, test CommunicationTest, source CandidateSource, transport TransportFactory, previous HistorySnapshot, concurrency int, slots ...chan struct{}) (result RunResult, runErr error) {
 	started := time.Now()
 	definition := test.Definition()
-	if definition.Budget.Mode == "" {
-		definition.Budget.Mode = TimeBudget
-	}
-	if definition.Budget.Mode == TimeBudget && definition.Budget.Duration == 0 {
+	if definition.Budget.Duration == 0 {
 		definition.Budget.Duration = DefaultTestDuration
 	}
 	if err := validateDefinition(definition); err != nil {
@@ -36,15 +33,11 @@ func Run(ctx context.Context, test CommunicationTest, source CandidateSource, tr
 	if len(slots) > 0 {
 		sharedSlots = slots[0]
 	}
-	runCtx, cancel := context.WithCancel(ctx)
-	if definition.Budget.Mode == TimeBudget {
-		cancel()
-		runCtx, cancel = context.WithTimeout(ctx, definition.Budget.Duration)
-	}
+	runCtx, cancel := context.WithTimeout(ctx, definition.Budget.Duration)
 	defer cancel()
 	result = RunResult{ProtocolVersion: ProtocolVersion, TestID: definition.ID, TestVersion: definition.Version, Definition: definition,
-		Usage: BudgetUsage{Mode: definition.Budget.Mode}, StopReason: "candidates_exhausted",
-		History: HistorySnapshot{ProtocolVersion: ProtocolVersion, TestID: definition.ID, TestVersion: definition.Version, Records: make(map[string]HistoryRecord)}}
+		StopReason: "candidates_exhausted",
+		History:    HistorySnapshot{ProtocolVersion: ProtocolVersion, TestID: definition.ID, TestVersion: definition.Version, Records: make(map[string]HistoryRecord)}}
 	if previous.ProtocolVersion == ProtocolVersion && previous.TestID == definition.ID && previous.TestVersion == definition.Version {
 		maps.Copy(result.History.Records, previous.Records)
 	} else {
@@ -97,10 +90,6 @@ func Run(ctx context.Context, test CommunicationTest, source CandidateSource, tr
 	seen := make(map[string]bool)
 	var seenIDs []string
 	for phase := 0; phase < 2 && runCtx.Err() == nil; phase++ {
-		if definition.Budget.Mode == ExitBudget && result.Usage.Started >= definition.Budget.Exits {
-			result.StopReason = "budget_exhausted"
-			break
-		}
 		if phase == 0 && len(refs) == 0 {
 			continue
 		}
@@ -146,13 +135,6 @@ func Run(ctx context.Context, test CommunicationTest, source CandidateSource, tr
 		}
 		for offset := 0; offset < len(ordered) && runCtx.Err() == nil; {
 			count := min(proxyprobe.BatchSize, len(ordered)-offset)
-			if definition.Budget.Mode == ExitBudget {
-				count = min(count, definition.Budget.Exits-result.Usage.Started)
-				if count <= 0 {
-					result.StopReason = "budget_exhausted"
-					break
-				}
-			}
 			batch := ordered[offset : offset+count]
 			session, err := transport.Open(runCtx, batch)
 			if err != nil {
@@ -204,11 +186,8 @@ func validateDefinition(d TestDefinition) error {
 	if d.ID == "" || d.Version < 1 || d.ExitTimeout <= 0 || d.Delivery.Minimum < 1 {
 		return errors.New("communication test requires identity, version, exit timeout and delivery minimum")
 	}
-	if d.Budget.Mode != TimeBudget && d.Budget.Mode != ExitBudget {
-		return errors.New("unsupported communication test budget mode")
-	}
-	if d.Budget.Mode == TimeBudget && (d.Budget.Duration <= 0 || d.Budget.Exits != 0) || d.Budget.Mode == ExitBudget && (d.Budget.Exits <= 0 || d.Budget.Duration != 0) {
-		return errors.New("communication test budget must define either elapsed time or distinct exit count")
+	if d.Budget.Duration <= 0 {
+		return errors.New("communication test requires a positive time budget")
 	}
 	switch d.Delivery.OnInsufficient {
 	case PublishCurrent, PublishEmpty, FailDelivery:

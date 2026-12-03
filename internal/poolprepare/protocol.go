@@ -11,19 +11,10 @@ import (
 const ProtocolVersion = 1
 const DefaultTestDuration = 15 * time.Minute
 
-type BudgetMode string
-
-const (
-	TimeBudget BudgetMode = "time"
-	ExitBudget BudgetMode = "exit_count"
-)
-
-// Budget applies to one complete run, including discovery, ordering and all
-// probe steps. Exit budgets count distinct exits when communication starts.
+// Budget bounds elapsed time for one complete run, including discovery,
+// ordering and all probe steps. Exhausting the candidates ends the run early.
 type Budget struct {
-	Mode     BudgetMode    `json:"mode"`
-	Duration time.Duration `json:"duration_ns,omitempty"`
-	Exits    int           `json:"exits,omitempty"`
+	Duration time.Duration `json:"duration_ns"`
 }
 
 type InsufficientAction string
@@ -173,7 +164,6 @@ type HistorySnapshot struct {
 }
 
 type BudgetUsage struct {
-	Mode      BudgetMode    `json:"mode"`
 	Elapsed   time.Duration `json:"elapsed_ns"`
 	Started   int           `json:"started"`
 	Completed int           `json:"completed"`

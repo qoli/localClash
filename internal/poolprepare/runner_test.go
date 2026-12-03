@@ -50,6 +50,9 @@ func protocolInput(t *testing.T, count int) poolcontract.Input {
 	for index := 0; index < count; index++ {
 		definitions = append(definitions, map[string]any{"name": fmt.Sprintf("exit-%03d", index), "type": "ss", "server": fmt.Sprintf("exit-%03d.invalid", index)})
 	}
+	if count == 0 {
+		definitions = []map[string]any{poolcontract.Reject()}
+	}
 	input, err := poolcontract.NewInput(definitions)
 	if err != nil {
 		t.Fatal(err)
@@ -57,7 +60,7 @@ func protocolInput(t *testing.T, count int) poolcontract.Input {
 	return input
 }
 func protocolDefinition() TestDefinition {
-	return TestDefinition{ID: "test.communication", Version: 1, Source: SourceSpec{Kind: "input"}, Budget: Budget{Mode: ExitBudget, Exits: 3}, ExitTimeout: time.Second, Delivery: DeliveryPolicy{Minimum: 1, OnInsufficient: PublishCurrent}}
+	return TestDefinition{ID: "test.communication", Version: 1, Source: SourceSpec{Kind: "input"}, Budget: Budget{Duration: time.Second}, ExitTimeout: time.Second, Delivery: DeliveryPolicy{Minimum: 1, OnInsufficient: PublishCurrent}}
 }
 func protocolHistory(d TestDefinition, candidates []Candidate) HistorySnapshot {
 	h := HistorySnapshot{ProtocolVersion: ProtocolVersion, TestID: d.ID, TestVersion: d.Version, Records: map[string]HistoryRecord{}}
@@ -83,12 +86,8 @@ func TestHistoryCandidatesMustPassAgainWithinTheSameBudget(t *testing.T) {
 		}
 		return ProbeResult{Verdict: verdict}, nil
 	}}
-	without, err := Run(t.Context(), test, source, inertTransport{}, HistorySnapshot{}, 16)
-	if err != nil || len(without.Qualified) != 0 || without.Usage.Started != 3 {
-		t.Fatalf("full-input run: %+v, %v", without, err)
-	}
 	with, err := Run(t.Context(), test, source, inertTransport{}, history, 16)
-	if err != nil || len(with.Qualified) != 3 || with.HistoryTested != 3 || with.HistoryPassed != 3 || with.Usage.Started != 3 {
+	if err != nil || len(with.Qualified) != 3 || with.HistoryTested != 3 || with.HistoryPassed != 3 || with.ExpandedTested != 6 || with.Usage.Started != 9 {
 		t.Fatalf("history run: %+v, %v", with, err)
 	}
 	// Exactly the same old successes now fail. They must all disappear from
@@ -103,7 +102,6 @@ func TestHistoryCandidatesMustPassAgainWithinTheSameBudget(t *testing.T) {
 func TestMinimumIsNotAMembershipLimit(t *testing.T) {
 	input := protocolInput(t, 73)
 	d := protocolDefinition()
-	d.Budget = Budget{Mode: TimeBudget, Duration: time.Second}
 	d.Delivery.Minimum = 8
 	source, _ := NewCandidateSource(input, d.Source, nil)
 	test := protocolTest{definition: d, probe: func(context.Context, Candidate) (ProbeResult, error) { return ProbeResult{Verdict: Passed}, nil }}
@@ -126,7 +124,7 @@ func TestEmptyHistoryEnvelopeStillRunsFreshTests(t *testing.T) {
 
 func TestElapsedBudgetSpendsLessTimeOnKnownFailingSamples(t *testing.T) {
 	d := protocolDefinition()
-	d.Budget = Budget{Mode: TimeBudget, Duration: 100 * time.Millisecond}
+	d.Budget.Duration = 100 * time.Millisecond
 	source, _ := NewCandidateSource(protocolInput(t, 9), d.Source, nil)
 	good := source.candidates[6:]
 	test := protocolTest{definition: d, probe: func(ctx context.Context, c Candidate) (ProbeResult, error) {
@@ -146,24 +144,27 @@ func TestElapsedBudgetSpendsLessTimeOnKnownFailingSamples(t *testing.T) {
 	}
 }
 
-func TestExitBudgetDoesNotOvershootWithConcurrentWorkers(t *testing.T) {
-	d := protocolDefinition()
-	d.Budget.Exits = 5
-	source, _ := NewCandidateSource(protocolInput(t, 100), d.Source, nil)
-	var calls atomic.Int64
-	test := protocolTest{definition: d, probe: func(context.Context, Candidate) (ProbeResult, error) {
-		calls.Add(1)
-		return ProbeResult{Verdict: Failed}, nil
-	}}
-	result, err := Run(t.Context(), test, source, inertTransport{}, HistorySnapshot{}, 32)
-	if err != nil || calls.Load() != 5 || result.Usage.Started != 5 || result.StopReason != "budget_exhausted" {
-		t.Fatalf("count budget: calls=%d, %+v, %v", calls.Load(), result, err)
+func TestTimeBudgetEndsWhenCandidatesExhausted(t *testing.T) {
+	for _, count := range []int{0, 1, 5} {
+		t.Run(fmt.Sprint(count), func(t *testing.T) {
+			d := protocolDefinition()
+			source, _ := NewCandidateSource(protocolInput(t, count), d.Source, nil)
+			var calls atomic.Int64
+			test := protocolTest{definition: d, probe: func(context.Context, Candidate) (ProbeResult, error) {
+				calls.Add(1)
+				return ProbeResult{Verdict: Passed}, nil
+			}}
+			result, err := Run(t.Context(), test, source, inertTransport{}, HistorySnapshot{}, 32)
+			if err != nil || calls.Load() != int64(count) || result.Usage.Started != count || result.Usage.Completed != count || len(result.Qualified) != count || result.StopReason != "candidates_exhausted" {
+				t.Fatalf("candidates were not exhausted: calls=%d, %+v, %v", calls.Load(), result, err)
+			}
+		})
 	}
 }
 
 func TestTimeBudgetPreservesOnlyCompletedFreshPasses(t *testing.T) {
 	d := protocolDefinition()
-	d.Budget = Budget{Mode: TimeBudget, Duration: 30 * time.Millisecond}
+	d.Budget.Duration = 30 * time.Millisecond
 	source, _ := NewCandidateSource(protocolInput(t, 10), d.Source, nil)
 	previous := protocolHistory(d, source.candidates)
 	var calls atomic.Int64

@@ -18,8 +18,8 @@ func definitionFor(id string, opts Options) (CommunicationTest, error) {
 		source.Kind = "input"
 	}
 	budget := opts.Budget
-	if budget.Mode == "" {
-		budget = Budget{Mode: TimeBudget, Duration: DefaultTestDuration}
+	if budget.Duration == 0 {
+		budget.Duration = DefaultTestDuration
 	}
 	definition := TestDefinition{ID: id, Version: pool.QualificationVersion, Source: source, Budget: budget,
 		Delivery: DeliveryPolicy{Minimum: 1, OnInsufficient: PublishCurrent}}

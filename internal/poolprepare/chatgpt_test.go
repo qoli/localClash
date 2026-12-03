@@ -18,7 +18,7 @@ func TestOnlyCommunicationQualificationsAreRegistered(t *testing.T) {
 				t.Fatal(err)
 			}
 			d := test.Definition()
-			if d.ID != pool.Capability || d.Budget.Mode != TimeBudget || d.Budget.Duration != DefaultTestDuration || d.Delivery.OnInsufficient != PublishCurrent || len(d.Steps) == 0 {
+			if d.ID != pool.Capability || d.Budget.Duration != DefaultTestDuration || d.Delivery.OnInsufficient != PublishCurrent || len(d.Steps) == 0 {
 				t.Fatalf("definition %+v", d)
 			}
 			if !poolcontract.IsChatGPT(pool.Capability) && pool.Capability != poolcontract.SMTPCapability {

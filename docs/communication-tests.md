@@ -55,12 +55,12 @@ UUID 不作為跨輪永久身分。別名保留，但相同連線只測一次；
 
 ## 額度與交付
 
-預設為每項通信測試 **15 分鐘 wall clock**，包含來源讀取、預排序、等待排程、
-所有通信步驟及 fallback。單出口總逾時仍受剩餘整輪時間約束。
+每項通信測試統一使用時間上限，預設為 **15 分鐘 wall clock**，包含來源讀取、預排序、
+等待排程、所有通信步驟及 fallback。單出口總逾時仍受剩餘整輪時間約束。
 
-也可使用唯一出口數量額度：出口開始通信時計入，失敗和逾時也計入；相同出口的步驟、
-重試或別名不增加唯一出口數。計數不會因並行超額；額度用完後讓已啟動的測試在各自
-逾時內完成。時間額度用完則取消未完成測試，保留已完成的新鮮結果。
+候選全部測完就提前結束，記錄為 `candidates_exhausted`；同一出口本輪只測一次，
+不會為了消耗剩餘時間重跑。時間上限到期則記錄為 `budget_exhausted`，取消未完成測試，
+保留已完成的新鮮結果。已開始、完成及取消的出口數量只作為執行統計。
 
 最低交付數量按不同出口計算，是 readiness 門檻，不是容量或停止條件。沒有 50 條截斷。
 不足時必須明確定義：`publish_current` 交付本輪通過集合並標記不足、`publish_empty`
@@ -76,9 +76,9 @@ SMTP 維持 10 秒並驗證 STARTTLS 憑證與 TLS 後 EHLO。
 
 ## 入口與證據
 
-`localclash-pools prepare|refresh|schedule` 共用相同執行器。可使用
-`--test-time-budget 15m`，或互斥的 `--test-exit-budget N`。排程間隔 `--period` 與測試
-額度是不同設定。`prepare` 即使已有同版本 provider，也會重新測試。
+`localclash-pools prepare|refresh|schedule` 共用相同執行器，以 `--test-time-budget 15m`
+設定時間上限。排程間隔 `--period` 與測試時間上限是不同設定。`prepare` 即使已有同版本
+provider，也會重新測試。
 
 歷史和完整逐出口結果保存在 runtime 的
 `qualified-pools/communication-tests/<capability>.history.json`／`.run.json`。
