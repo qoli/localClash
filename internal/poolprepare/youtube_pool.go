@@ -213,6 +213,7 @@ func (filter bulkPrefilter) Probe(ctx context.Context, request ProbeRequest) (Pr
 				evidence := &geo.summary.Probes[evidenceIndex[attempt.index]]
 				evidence.MediaExploration = mediaExploration[attempt.index]
 				evidence.Qualified, evidence.ThroughputMbps, evidence.ThroughputTier, evidence.MediaStage = attempt.qualified(), &attempt.mbps, current.tier(), attempt.mediaStage
+				evidence.MediaSteps = attempt.mediaSteps
 				if attempt.qualified() {
 					qualified = append(qualified, attempt)
 					tiers[candidate.name] = current.tier()

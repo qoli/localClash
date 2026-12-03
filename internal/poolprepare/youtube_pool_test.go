@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"localclash/internal/capability"
 	"localclash/internal/poolcontract"
 	"localclash/internal/proxyprobe"
 )
@@ -128,6 +129,48 @@ func TestBulkColdAndWarmSampleCompleteGlobalTenPercent(t *testing.T) {
 	}
 	if _, err := os.Stat(autoHistoryPath(opts.RuntimeDir)); !errors.Is(err, os.ErrNotExist) {
 		t.Fatal("bulk history polluted automatic-pool history")
+	}
+}
+
+func TestBulkEvidencePersistsMediaStepDiagnostics(t *testing.T) {
+	input, names := bulkOfflineInput(t, 9, false)
+	opts := Options{RuntimeDir: t.TempDir(), EnhancedFilter: true}
+	definition, _ := definitionFor(poolcontract.BulkCapability, opts)
+	definition.Prefilter = bulkPrefilter{geography: testAutoGeography, probe: bulkOfflineHTTPBatch,
+		media: func(ctx context.Context, _ []map[string]any, _ []autoCandidate, heads []bulkMeasurement, needed int, _ Options) ([]bulkMeasurement, error) {
+			measured := measureBulkMediaBatch(ctx, heads, needed, func(_ context.Context, index int) (float64, string) {
+				if index == 0 {
+					return 0, "resolve"
+				}
+				return 30, ""
+			})
+			for index := range measured {
+				measured[index].mediaSteps = []capability.MediaProbeStep{{Stage: "watch", Outcome: "ok", DurationMS: int64(index + 1)}}
+				if index == 0 {
+					measured[index].mediaSteps[0].Outcome, measured[index].mediaSteps[0].Error = "error", "timeout"
+				}
+			}
+			return measured, nil
+		}}
+	if _, err := runPrefilter(t.Context(), ProbeRequest{Input: input, Names: names, Options: opts}, definition); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(bulkProbeEvidencePath(opts.RuntimeDir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var evidence autoProbeEvidence
+	if err := json.Unmarshal(data, &evidence); err != nil {
+		t.Fatal(err)
+	}
+	probes := evidence.Result.BulkQuality.Sampling.Probes
+	if len(probes) != 9 || evidence.Result.QualifiedCount != 8 || len(probes[0].MediaSteps) != 1 || probes[0].MediaSteps[0].Error != "timeout" || probes[0].Qualified {
+		t.Fatalf("failed-exit diagnostics were not preserved: %+v", probes)
+	}
+	for index, probe := range probes[1:] {
+		if !probe.Qualified || len(probe.MediaSteps) != 1 || probe.MediaSteps[0].DurationMS != int64(index+2) {
+			t.Fatalf("media diagnostics attached to the wrong exit: %+v", probe)
+		}
 	}
 }
 

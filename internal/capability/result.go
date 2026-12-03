@@ -3,9 +3,31 @@ package capability
 import (
 	"sort"
 	"strings"
+	"time"
 )
 
 const ChatGPTProbeTimingsEnv = "LOCALCLASH_CHATGPT_PROBE_TIMINGS"
+
+const YouTubeProbeTimingEvent = "youtube_probe_timing"
+
+// MediaProbeStep contains only safe diagnostics, never media URLs or response data.
+type MediaProbeStep struct {
+	Stage          string  `json:"stage"`
+	DurationMS     int64   `json:"duration_ms"`
+	Outcome        string  `json:"outcome"`
+	HTTPStatus     int     `json:"http_status,omitempty"`
+	Bytes          int64   `json:"bytes,omitempty"`
+	ThroughputMbps float64 `json:"throughput_mbps,omitempty"`
+	Error          string  `json:"error,omitempty"`
+	Reason         string  `json:"reason,omitempty"`
+}
+
+type YouTubeProbeTiming struct {
+	Event     string         `json:"event"`
+	At        time.Time      `json:"at"`
+	Candidate string         `json:"candidate"`
+	Step      MediaProbeStep `json:"step"`
+}
 
 const (
 	PhaseBootstrap     = "bootstrap"
@@ -164,18 +186,19 @@ type OriginProbeEvidence struct {
 }
 
 type PoolProbeEvidence struct {
-	Name             string   `json:"name"`
-	Position         int      `json:"position"`
-	Exploration      bool     `json:"exploration"`
-	Country          string   `json:"country,omitempty"`
-	DistanceKM       *float64 `json:"distance_km,omitempty"`
-	Qualified        bool     `json:"qualified"`
-	BasicQualified   bool     `json:"basic_qualified"`
-	WorstTTFBNS      int64    `json:"worst_ttfb_ns"`
-	ThroughputMbps   *float64 `json:"throughput_mbps,omitempty"`
-	ThroughputTier   string   `json:"throughput_tier,omitempty"`
-	MediaStage       string   `json:"media_stage,omitempty"`
-	MediaExploration bool     `json:"media_exploration,omitempty"`
+	Name             string           `json:"name"`
+	Position         int              `json:"position"`
+	Exploration      bool             `json:"exploration"`
+	Country          string           `json:"country,omitempty"`
+	DistanceKM       *float64         `json:"distance_km,omitempty"`
+	Qualified        bool             `json:"qualified"`
+	BasicQualified   bool             `json:"basic_qualified"`
+	WorstTTFBNS      int64            `json:"worst_ttfb_ns"`
+	ThroughputMbps   *float64         `json:"throughput_mbps,omitempty"`
+	ThroughputTier   string           `json:"throughput_tier,omitempty"`
+	MediaStage       string           `json:"media_stage,omitempty"`
+	MediaExploration bool             `json:"media_exploration,omitempty"`
+	MediaSteps       []MediaProbeStep `json:"media_steps,omitempty"`
 }
 
 // AutoTTFBQuality compares admission rankings over the same qualified probes.

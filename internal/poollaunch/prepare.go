@@ -74,20 +74,21 @@ func PrepareProfiles(ctx context.Context, opts Options, profiles []string, doc m
 	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
 	cmd.WaitDelay = 20 * time.Second
 	cmd.Stdin = bytes.NewReader(data)
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
+	diagnostics := workerDiagnostics{timings: os.Stderr}
+	cmd.Stderr = &diagnostics
 	output, err := cmd.Output()
+	diagnostics.flush()
 	if err != nil {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		if message := strings.TrimSpace(stderr.String()); message != "" {
+		if message := strings.TrimSpace(diagnostics.stderr.String()); message != "" {
 			return nil, fmt.Errorf("prepare qualified pools: %w: %s", err, message)
 		}
 		return nil, fmt.Errorf("start pool worker from %s (install matching localClash base assets): %w", binary, err)
 	}
 	if os.Getenv(capability.ChatGPTProbeTimingsEnv) == "1" {
-		_, _ = stderr.WriteTo(os.Stderr)
+		_, _ = diagnostics.stderr.WriteTo(os.Stderr)
 	}
 	var results []capability.Result
 	if err := json.Unmarshal(output, &results); err != nil {

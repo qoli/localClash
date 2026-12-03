@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"io"
 	"mime"
 	"net/http"
@@ -13,6 +12,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"localclash/internal/capability"
 )
 
 const (
@@ -33,26 +34,46 @@ func googleVideoURL(u *url.URL) bool {
 // Resolve anonymously for each candidate. Media URLs are short-lived and may
 // be bound to the exit IP. Never persist URLs, visitor data or response bodies.
 func resolveBulkVideo(ctx context.Context, client *http.Client) (*url.URL, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, youtubeOrigin+"/watch?v="+bulkVideoID, nil)
+	visitor, err := bulkWatchPage(ctx, client)
 	if err != nil {
 		return nil, err
+	}
+	return bulkPlayer(ctx, client, visitor)
+}
+
+func bulkWatchPage(ctx context.Context, client *http.Client) (_ string, err error) {
+	started := time.Now()
+	step := capability.MediaProbeStep{Stage: "watch"}
+	defer func() { recordBulkMediaStep(ctx, started, step, err) }()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, youtubeOrigin+"/watch?v="+bulkVideoID, nil)
+	if err != nil {
+		return "", err
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, err
+		return "", err
 	}
 	defer resp.Body.Close()
+	step.HTTPStatus = resp.StatusCode
 	if resp.StatusCode != http.StatusOK {
-		return nil, errors.New("watch page unavailable")
+		return "", bulkMediaFailure("http_status")
 	}
 	page, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	step.Bytes = int64(len(page))
 	if err != nil {
-		return nil, err
+		return "", err
 	}
 	visitor := visitorPattern.FindSubmatch(page)
 	if visitor == nil {
-		return nil, errors.New("anonymous player session unavailable")
+		return "", bulkMediaFailure("visitor_missing")
 	}
+	return string(visitor[1]), nil
+}
+
+func bulkPlayer(ctx context.Context, client *http.Client, visitor string) (_ *url.URL, err error) {
+	started := time.Now()
+	step := capability.MediaProbeStep{Stage: "player"}
+	defer func() { recordBulkMediaStep(ctx, started, step, err) }()
 	device := map[string]any{
 		"clientName": "ANDROID_VR", "clientVersion": playerVersion, "userAgent": playerAgent,
 		"deviceMake": "Oculus", "deviceModel": "Quest 3", "androidSdkVersion": 32,
@@ -66,7 +87,7 @@ func resolveBulkVideo(ctx context.Context, client *http.Client) (*url.URL, error
 	if err != nil {
 		return nil, err
 	}
-	req, err = http.NewRequestWithContext(ctx, http.MethodPost, youtubeOrigin+"/youtubei/v1/player?prettyPrint=false", bytes.NewReader(payload))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, youtubeOrigin+"/youtubei/v1/player?prettyPrint=false", bytes.NewReader(payload))
 	if err != nil {
 		return nil, err
 	}
@@ -75,12 +96,16 @@ func resolveBulkVideo(ctx context.Context, client *http.Client) (*url.URL, error
 	req.Header.Set("User-Agent", playerAgent)
 	req.Header.Set("X-Youtube-Client-Name", "28")
 	req.Header.Set("X-Youtube-Client-Version", playerVersion)
-	req.Header.Set("X-Goog-Visitor-Id", string(visitor[1]))
+	req.Header.Set("X-Goog-Visitor-Id", visitor)
 	player, err := client.Do(req)
 	if err != nil {
 		return nil, err
 	}
 	defer player.Body.Close()
+	step.HTTPStatus = player.StatusCode
+	if player.StatusCode != http.StatusOK {
+		return nil, bulkMediaFailure("http_status")
+	}
 	var data struct {
 		PlayabilityStatus struct{ Status string }
 		StreamingData     struct {
@@ -90,8 +115,11 @@ func resolveBulkVideo(ctx context.Context, client *http.Client) (*url.URL, error
 			}
 		}
 	}
-	if player.StatusCode != http.StatusOK || json.NewDecoder(io.LimitReader(player.Body, 4<<20)).Decode(&data) != nil || data.PlayabilityStatus.Status != "OK" {
-		return nil, errors.New("public video unavailable")
+	if err := json.NewDecoder(io.LimitReader(player.Body, 4<<20)).Decode(&data); err != nil {
+		return nil, err
+	}
+	if data.PlayabilityStatus.Status != "OK" {
+		return nil, bulkMediaFailure("video_unavailable")
 	}
 	for _, format := range data.StreamingData.AdaptiveFormats {
 		u, err := url.Parse(format.URL)
@@ -99,10 +127,16 @@ func resolveBulkVideo(ctx context.Context, client *http.Client) (*url.URL, error
 			return u, nil
 		}
 	}
-	return nil, errors.New("video format unavailable")
+	return nil, bulkMediaFailure("format_unavailable")
 }
 
-func bulkRange(ctx context.Context, client *http.Client, target *url.URL, offset int) (*url.URL, float64, error) {
+func bulkRange(ctx context.Context, client *http.Client, target *url.URL, offset int) (_ *url.URL, rate float64, err error) {
+	start := time.Now()
+	step := capability.MediaProbeStep{Stage: "range_" + strconv.Itoa(offset/bulkBlockBytes+1)}
+	defer func() {
+		step.ThroughputMbps = rate
+		recordBulkMediaStep(ctx, start, step, err)
+	}()
 	end := offset + bulkBlockBytes - 1
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target.String(), nil)
 	if err != nil {
@@ -110,24 +144,31 @@ func bulkRange(ctx context.Context, client *http.Client, target *url.URL, offset
 	}
 	req.Header.Set("Range", "bytes="+strconv.Itoa(offset)+"-"+strconv.Itoa(end))
 	req.Header.Set("Accept-Encoding", "identity")
-	start := time.Now()
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, 0, err
 	}
 	defer resp.Body.Close()
+	step.HTTPStatus = resp.StatusCode
+	if resp.StatusCode != http.StatusPartialContent {
+		return nil, 0, bulkMediaFailure("http_status")
+	}
 	media, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type"))
 	match := mediaRange.FindStringSubmatch(resp.Header.Get("Content-Range"))
-	if resp.StatusCode != http.StatusPartialContent || !strings.HasPrefix(media, "video/") || match == nil || match[1] != strconv.Itoa(offset) || match[2] != strconv.Itoa(end) {
-		return nil, 0, errors.New("invalid video range")
+	if !strings.HasPrefix(media, "video/") || match == nil || match[1] != strconv.Itoa(offset) || match[2] != strconv.Itoa(end) {
+		return nil, 0, bulkMediaFailure("invalid_range")
 	}
 	total, err := strconv.ParseInt(match[3], 10, 64)
 	if err != nil || total < 3*bulkBlockBytes {
-		return nil, 0, errors.New("incomplete media object")
+		return nil, 0, bulkMediaFailure("incomplete_media")
 	}
 	n, err := io.Copy(io.Discard, io.LimitReader(resp.Body, bulkBlockBytes+1))
-	if err != nil || n != bulkBlockBytes {
-		return nil, 0, errors.New("incomplete video range")
+	step.Bytes = n
+	if err != nil {
+		return nil, 0, err
+	}
+	if n != bulkBlockBytes {
+		return nil, 0, bulkMediaFailure("incomplete_body")
 	}
 	return resp.Request.URL, float64(n) * 8 / time.Since(start).Seconds() / 1e6, nil
 }
@@ -153,6 +194,14 @@ func measureBulkVideo(ctx context.Context, client *http.Client) (float64, string
 		}
 		if part == 1 || (part == 2 && rate < steady) {
 			steady = rate
+		}
+		if part == 1 && steady < bulkHDMbps {
+			// The final score cannot exceed this measured range. Warm-up is
+			// deliberately excluded, just as it is from the complete score.
+			recordBulkMediaStep(ctx, time.Time{}, capability.MediaProbeStep{
+				Stage: "range_3", Outcome: "skipped", Reason: "below_target",
+			}, nil)
+			return steady, ""
 		}
 	}
 	return steady, ""

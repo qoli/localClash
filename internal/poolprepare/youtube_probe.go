@@ -3,8 +3,10 @@ package poolprepare
 import (
 	"context"
 	"net/http"
+	"os"
 	"time"
 
+	"localclash/internal/capability"
 	"localclash/internal/poolcontract"
 	"localclash/internal/proxyprobe"
 )
@@ -15,6 +17,7 @@ type bulkMeasurement struct {
 	mbps        float64
 	mediaProbed bool
 	mediaStage  string
+	mediaSteps  []capability.MediaProbeStep
 	finishedAt  time.Time
 }
 
@@ -132,9 +135,15 @@ func probeBulkMediaBatch(ctx context.Context, proxies []map[string]any, candidat
 		clients[index] = client
 		defer client.CloseIdleConnections()
 	}
+	traces := make([]bulkMediaTrace, len(candidates))
 	measured := measureBulkMediaBatch(ctx, heads, needed, func(ctx context.Context, index int) (float64, string) {
-		return measureBulkVideo(ctx, clients[index])
+		trace := &traces[index]
+		trace.candidate, trace.output = candidates[index].name, os.Stderr
+		return measureBulkVideo(context.WithValue(ctx, bulkMediaTraceKey{}, trace), clients[index])
 	})
+	for index := range measured {
+		measured[index].mediaSteps = traces[index].steps
+	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
