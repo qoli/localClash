@@ -545,8 +545,8 @@ enabled_packs: []
 	config := readTestYAML(t, result.OutputPath)
 	dns := config["dns"].(map[string]any)
 	policy := dns["nameserver-policy"].(map[string]any)
-	if _, exists := policy["geosite:cn"]; exists {
-		t.Fatalf("builtin router unexpectedly injected broad mainland DNS authority: %#v", policy)
+	if want := []any{"https://223.5.5.5/dns-query", "https://doh.pub/dns-query"}; !reflect.DeepEqual(policy["geosite:cn"], want) {
+		t.Fatalf("CN DNS policy = %#v, want mainland DoH resolvers %#v", policy["geosite:cn"], want)
 	}
 	for _, key := range []string{"*", "geosite:private"} {
 		if got := policy[key].([]any); len(got) != 1 || got[0] != "192.168.6.1#DIRECT" {
@@ -731,6 +731,40 @@ dns: {}
 	dns := config["dns"].(map[string]any)
 	if len(dns) != 0 {
 		t.Fatalf("empty user dns should remain empty without template backfill: %+v", dns)
+	}
+}
+
+func TestRenderUserProfilePreservesDNSPolicyPriority(t *testing.T) {
+	for _, specificFirst := range []bool{true, false} {
+		t.Run(fmt.Sprintf("specific_first_%t", specificFirst), func(t *testing.T) {
+			paths := writeRenderFixture(t)
+			profilePath := filepath.Join(paths.dir, runtimeprofile.DefaultPath)
+			policies := `"www.example.cn": ["192.168.6.1#DIRECT"], "geosite:cn": ["https://223.5.5.5/dns-query"]`
+			if !specificFirst {
+				policies = `"geosite:cn": ["https://223.5.5.5/dns-query"], "www.example.cn": ["192.168.6.1#DIRECT"]`
+			}
+			// Keep the authored JSON order; writeFile normalizes maps for fixtures.
+			if err := os.WriteFile(filepath.Join(paths.dir, runtimeprofile.UserPath), []byte(`{"dns":{"nameserver-policy":{`+policies+`}}}`), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			result, err := Render(Options{
+				SourcePath: paths.subscription, OutputPath: filepath.Join(paths.dir, "user-dns-order.yaml"),
+				RuntimeProfilePath: profilePath,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			data, err := os.ReadFile(result.OutputPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			text := string(data)
+			specific := strings.Index(text, "www.example.cn:")
+			country := strings.Index(text, "geosite:cn:")
+			if specific < 0 || country < 0 || (specific < country) != specificFirst {
+				t.Fatalf("rendered DNS policy changed the authored first-match priority:\n%s", text)
+			}
+		})
 	}
 }
 

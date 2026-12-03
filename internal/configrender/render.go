@@ -21,8 +21,6 @@ import (
 	rulespkg "localclash/internal/rules"
 	"localclash/internal/runtimeprofile"
 	"localclash/internal/smartpolicy"
-
-	"gopkg.in/yaml.v3"
 )
 
 type StageEvent struct {
@@ -247,7 +245,7 @@ func Render(opts Options) (Result, error) {
 		finish(err, nil)
 		return Result{}, err
 	}
-	data, err := yaml.Marshal(rendered)
+	data, err := runtimeprofile.MarshalConfig(profile, rendered)
 	if err != nil {
 		finish(err, nil)
 		return Result{}, err

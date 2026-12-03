@@ -86,8 +86,9 @@ enabled_packs: []
 			appleTV := strings.Index(text, "geosite:apple-tvplus:")
 			nonChina := strings.Index(text, "geosite:geolocation-!cn:")
 			gfw := strings.Index(text, "geosite:gfw:")
-			if appleTV >= nonChina || nonChina >= gfw {
-				t.Fatal("serialized DNS policy order must be Apple TV, non-China, then GFW")
+			china := strings.Index(text, "geosite:cn:")
+			if appleTV >= nonChina || nonChina >= gfw || gfw >= china {
+				t.Fatal("serialized DNS policy order must be Apple TV, non-China, GFW, then China")
 			}
 		})
 	}

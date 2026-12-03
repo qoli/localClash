@@ -58,9 +58,10 @@ type File struct {
 }
 
 type Profile struct {
-	Path        string         `yaml:"path,omitempty" json:"path,omitempty"`
-	Description string         `yaml:"description,omitempty" json:"description,omitempty"`
-	Mihomo      map[string]any `yaml:"mihomo" json:"mihomo"`
+	Path           string         `yaml:"path,omitempty" json:"path,omitempty"`
+	Description    string         `yaml:"description,omitempty" json:"description,omitempty"`
+	Mihomo         map[string]any `yaml:"mihomo" json:"mihomo"`
+	dnsPolicyOrder []string
 }
 
 type diskFile struct {
@@ -409,12 +410,18 @@ func defaultProfileBytes(mode string) []byte {
 }
 
 func readEmbeddedDefaultProfile(mode string) (Profile, error) {
+	data := defaultProfileBytes(mode)
 	var profile Profile
-	if err := decodeJSON(defaultProfileBytes(mode), &profile); err != nil {
+	if err := decodeJSON(data, &profile); err != nil {
 		return Profile{}, err
 	}
 	if len(profile.Mihomo) == 0 {
 		return Profile{}, fmt.Errorf("embedded runtime profile %q has no mihomo config", mode)
+	}
+	var err error
+	profile.dnsPolicyOrder, err = readDNSPolicyOrder(data, "mihomo")
+	if err != nil {
+		return Profile{}, err
 	}
 	return profile, nil
 }
@@ -434,10 +441,15 @@ func readUserProfileFile(path string) (Profile, error) {
 	if err := validateUserProfile(path, mihomo); err != nil {
 		return Profile{}, err
 	}
+	policyOrder, err := readDNSPolicyOrder(data)
+	if err != nil {
+		return Profile{}, err
+	}
 	return Profile{
-		Path:        UserPath,
-		Description: "User-authored Mihomo runtime fragment",
-		Mihomo:      mihomo,
+		Path:           UserPath,
+		Description:    "User-authored Mihomo runtime fragment",
+		Mihomo:         mihomo,
+		dnsPolicyOrder: policyOrder,
 	}, nil
 }
 
