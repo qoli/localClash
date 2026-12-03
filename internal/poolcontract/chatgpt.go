@@ -17,7 +17,8 @@ func IsChatGPT(capability string) bool {
 	return capability == ChatGPTCapability || capability == ChatGPTUSCapability || capability == ChatGPTTWCapability
 }
 
-// CountryOrder is a probe ordering hint, never a qualification verdict.
+// CountryOrder arranges probe hints and measured-country admission, never a
+// qualification verdict.
 func ChatGPTCountryOrder(capability string) []string {
 	switch capability {
 	case ChatGPTUSCapability:

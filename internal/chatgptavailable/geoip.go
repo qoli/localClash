@@ -9,26 +9,17 @@ import (
 	"localclash/internal/geoip"
 )
 
-// Sort the complete distinct universe before probing. Unknown addresses and
-// countries remain eligible, after the configured country tiers; equal ranks
-// retain subscription order. The same slice later determines final admission.
+// Sort the complete distinct universe before probing. Subscription country
+// labels describe intended exits, including hostnames and relayed servers;
+// server GeoIP is an ordering hint for unlabeled exits. Unknown countries stay
+// eligible after the configured tiers. Equal ranks retain subscription order.
 func orderCandidatesByGeoIP(candidates []Candidate, path string, order []string) (*capability.GeoIPOrder, error) {
 	countries, err := geoipCountries(path, candidates)
 	if err != nil {
 		return nil, err
 	}
-	ranks := make(map[string]int, len(order))
-	for index, code := range order {
-		ranks[code] = index
-	}
-	report := &capability.GeoIPOrder{Countries: slices.Clone(order), PredictedCounts: make(map[string]int)}
-	rank := func(candidate Candidate) int {
-		_, addr := candidateAddress(candidate)
-		if value, ok := ranks[countries[addr]]; ok {
-			return value
-		}
-		return len(order)
-	}
+	report := &capability.GeoIPOrder{Countries: slices.Clone(order), PredictedCounts: make(map[string]int), NameHintCounts: make(map[string]int)}
+	ranks := make(map[string]int, len(candidates))
 	for _, candidate := range candidates {
 		_, addr := candidateAddress(candidate)
 		code := countries[addr]
@@ -36,8 +27,13 @@ func orderCandidatesByGeoIP(candidates []Candidate, path string, order []string)
 			code = "unknown"
 		}
 		report.PredictedCounts[code]++
+		if hint := countryNameHint(candidate.Name); hint != "" {
+			report.NameHintCounts[hint]++
+			code = hint
+		}
+		ranks[candidate.Fingerprint] = countryRank(order, code)
 	}
-	slices.SortStableFunc(candidates, func(a, b Candidate) int { return rank(a) - rank(b) })
+	slices.SortStableFunc(candidates, func(a, b Candidate) int { return ranks[a.Fingerprint] - ranks[b.Fingerprint] })
 	return report, nil
 }
 

@@ -35,7 +35,7 @@
           }
         ],
         "optional": true,
-        "reason": "按地区优先序使用 GeoIP DAT 粗排，独立收敛前 50 个通过测试的出口；Smart 按 Statsig 实测地区加权。启用篩選增強时，仅接受测得 ChatGPT 支持地区且通过串流检查的线路。",
+        "reason": "按节点名称地区提示及 GeoIP DAT 粗排，独立收敛前 50 个通过测试的出口，并按 Statsig 实测地区排序；Smart 按实测地区加权。启用篩選增強时，仅接受测得 ChatGPT 支持地区且通过串流检查的线路。",
         "boundary": "chatgpt_service_qualified_subscription_nodes"
       },
       "ChatGPT 台灣優先": {
@@ -69,7 +69,7 @@
           }
         ],
         "optional": true,
-        "reason": "按地区优先序使用 GeoIP DAT 粗排，独立收敛前 50 个通过测试的出口；Smart 按 Statsig 实测地区加权。启用篩選增強时，仅接受测得 ChatGPT 支持地区且通过串流检查的线路。",
+        "reason": "按节点名称地区提示及 GeoIP DAT 粗排，独立收敛前 50 个通过测试的出口，并按 Statsig 实测地区排序；Smart 按实测地区加权。启用篩選增強时，仅接受测得 ChatGPT 支持地区且通过串流检查的线路。",
         "boundary": "chatgpt_service_qualified_subscription_nodes"
       }
     },

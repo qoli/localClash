@@ -86,6 +86,7 @@ type SelectionDecision struct {
 type GeoIPOrder struct {
 	Countries       []string       `json:"countries"`
 	PredictedCounts map[string]int `json:"predicted_counts"`
+	NameHintCounts  map[string]int `json:"name_hint_counts,omitempty"`
 }
 
 type Result struct {

@@ -35,6 +35,33 @@ func TestPreparedAutoProviderRejectsSnapshotsWithoutTTFBRanking(t *testing.T) {
 	}
 }
 
+func TestPreparedChatGPTRegionProvidersRejectIPOnlyOrdering(t *testing.T) {
+	for _, id := range []string{ChatGPTUSCapability, ChatGPTTWCapability} {
+		pool, _ := Lookup(id)
+		path := filepath.Join(t.TempDir(), pool.Provider+".yaml")
+		if err := WriteFile(path, []byte(`{"x-localclash-qualification-version":1,"proxies":[{"name":"old region exit","type":"ss"}]}`)); err != nil {
+			t.Fatal(err)
+		}
+		if ready, err := PreparedProvider(pool, path); err != nil || ready {
+			t.Fatalf("IP-only ChatGPT provider was reused: ready=%v, error=%v", ready, err)
+		}
+		input, err := NewInput([]map[string]any{{"name": "exit", "type": "ss"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, _, err := ProviderData(pool, input, []string{"exit"}, map[string]string{"exit": "TW"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := WriteFile(path, data); err != nil {
+			t.Fatal(err)
+		}
+		if ready, err := PreparedProvider(pool, path); err != nil || !ready {
+			t.Fatalf("requalified ChatGPT provider not ready: ready=%v, error=%v", ready, err)
+		}
+	}
+}
+
 func TestPreparedSMTPProviderRejectsSnapshotsWithoutAllExitFallback(t *testing.T) {
 	pool, _ := Lookup(SMTPCapability)
 	path := filepath.Join(t.TempDir(), pool.Provider+".yaml")

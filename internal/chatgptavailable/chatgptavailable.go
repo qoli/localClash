@@ -173,6 +173,7 @@ func Rebuild(ctx context.Context, proxies []map[string]any, prober Prober, opts 
 	if err := ctx.Err(); err != nil {
 		return Result{}, err
 	}
+	orderCandidatesByObservedCountry(candidates, observed, opts.CountryOrder)
 
 	now := opts.Now().UTC()
 	snapshot := Snapshot{
