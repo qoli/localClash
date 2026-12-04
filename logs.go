@@ -2,19 +2,111 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
+	"fmt"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"syscall"
+	"time"
 
 	"localclash/internal/logarchive"
+	"localclash/internal/smartobserve"
 )
+
+func runLogs(args []string) error {
+	if len(args) == 0 {
+		return errors.New("logs requires collect, observe, observations or import-report")
+	}
+	if args[0] == "collect" {
+		return runLogCollector(args[1:])
+	}
+	fs := flag.NewFlagSet("logs "+args[0], flag.ContinueOnError)
+	dir := fs.String("output-dir", ".runtime/observations/smart", "persistent Smart observation directory")
+	_ = fs.Bool("json", true, "print JSON")
+	switch args[0] {
+	case "observe":
+		archive := fs.String("archive-dir", ".runtime/logs/mihomo-history", "read-only Mihomo log archive")
+		interval := fs.Duration("interval", logarchive.SweepInterval, "archive polling interval")
+		once := fs.Bool("once", false, "consume the currently available archive once")
+		if err := fs.Parse(args[1:]); err != nil {
+			return err
+		}
+		if fs.NArg() != 0 {
+			return errors.New("logs observe does not accept positional arguments")
+		}
+		if *once {
+			n, err := smartobserve.Collect(*dir, *archive, time.Now())
+			if err != nil {
+				return err
+			}
+			return json.NewEncoder(os.Stdout).Encode(map[string]any{"added": n, "output_dir": *dir})
+		}
+		ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer cancel()
+		return smartobserve.Run(ctx, *dir, *archive, *interval)
+	case "import-report":
+		input := fs.String("input", "", "complete masked diagnostic report")
+		if err := fs.Parse(args[1:]); err != nil {
+			return err
+		}
+		if fs.NArg() != 0 || *input == "" {
+			return errors.New("logs import-report requires --input PATH")
+		}
+		n, err := smartobserve.ImportReport(*dir, *input)
+		if err != nil {
+			return err
+		}
+		return json.NewEncoder(os.Stdout).Encode(map[string]any{"added": n, "output_dir": *dir})
+	case "observations":
+		since := fs.String("since", "", "inclusive RFC3339 occurrence time")
+		until := fs.String("until", "", "exclusive RFC3339 occurrence time")
+		group := fs.String("group", "", "exact group")
+		node := fs.String("node", "", "exact node name")
+		target := fs.String("target", "", "exact target or destination")
+		network := fs.String("network", "", "network, for example udp")
+		version := fs.String("core-version", "", "exact Mihomo core version")
+		events := fs.Bool("events", false, "include individual observations")
+		if err := fs.Parse(args[1:]); err != nil {
+			return err
+		}
+		if fs.NArg() != 0 {
+			return errors.New("logs observations does not accept positional arguments")
+		}
+		filter := smartobserve.Filter{Group: *group, Node: *node, Target: *target, Network: *network, CoreVersion: *version, IncludeEvents: *events}
+		for _, value := range []struct {
+			input string
+			dst   *time.Time
+		}{{*since, &filter.Since}, {*until, &filter.Until}} {
+			if value.input != "" {
+				at, err := time.Parse(time.RFC3339Nano, value.input)
+				if err != nil {
+					return err
+				}
+				*value.dst = at
+			}
+		}
+		if !filter.Since.IsZero() && !filter.Until.IsZero() && !filter.Until.After(filter.Since) {
+			return errors.New("until must be after since")
+		}
+		result, err := smartobserve.Query(*dir, filter, time.Now())
+		if err != nil {
+			return err
+		}
+		return json.NewEncoder(os.Stdout).Encode(result)
+	default:
+		return fmt.Errorf("unknown logs command %q", args[0])
+	}
+}
 
 func runLogCollector(args []string) error {
 	fs := flag.NewFlagSet("logs collect", flag.ContinueOnError)
 	config := fs.String("config", ".runtime/mihomo/config.yaml", "read-only Mihomo config for controller address and secret")
 	dir := fs.String("output-dir", ".runtime/logs/mihomo-history", "48-hour archive directory (32 MiB budget)")
+	observations := fs.String("observations-dir", "", "persistent Smart observations (default next to the config runtime directory)")
+	interval := fs.Duration("observe-interval", logarchive.SweepInterval, "Smart observation polling interval")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -23,5 +115,23 @@ func runLogCollector(args []string) error {
 	}
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
-	return logarchive.Run(ctx, *config, *dir)
+	if *observations == "" {
+		*observations = filepath.Join(filepath.Dir(filepath.Dir(*config)), "observations", "smart")
+	}
+	if *interval <= 0 {
+		return errors.New("observation interval must be positive")
+	}
+	if err := os.MkdirAll(*dir, 0700); err != nil {
+		return err
+	}
+	ctx, stop := context.WithCancel(ctx)
+	defer stop()
+	results := make(chan error, 2)
+	go func() { results <- logarchive.Run(ctx, *config, *dir) }()
+	go func() { results <- smartobserve.Run(ctx, *observations, *dir, *interval) }()
+	first := <-results
+	stop()
+	second := <-results
+	_, flushErr := smartobserve.Collect(*observations, *dir, time.Now())
+	return errors.Join(first, second, flushErr)
 }

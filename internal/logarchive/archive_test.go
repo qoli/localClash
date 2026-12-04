@@ -236,6 +236,21 @@ func TestRedaction(t *testing.T) {
 	}
 }
 
+func TestStructuredObservationRedactionPreservesJSON(t *testing.T) {
+	input := `[SmartObservation] {"schema_version":1,"node":"https://user:sensitive-value@example.test/path?key=sensitive-value","password":"sensitive-value","source_ip":"192.168.101.100"}`
+	got := redact(input)
+	if strings.Contains(got, "sensitive-value") {
+		t.Fatalf("secret survived: %s", got)
+	}
+	var value map[string]any
+	if err := json.Unmarshal([]byte(strings.TrimPrefix(got, "[SmartObservation] ")), &value); err != nil {
+		t.Fatalf("redaction broke observation JSON: %s: %v", got, err)
+	}
+	if value["source_ip"] != "192.168.101.100" {
+		t.Fatal("observation attribution changed")
+	}
+}
+
 func TestArchiveReopenAndSegmentRotation(t *testing.T) {
 	dir := t.TempDir()
 	now := time.Now().UTC()

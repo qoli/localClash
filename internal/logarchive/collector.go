@@ -25,6 +25,41 @@ var authSecret = regexp.MustCompile(`(?i)(authorization[=: ]+)(?:(?:bearer|basic
 var urlCredentials = regexp.MustCompile(`(?i)(https?://)[^\s/@]+@`)
 
 func redact(s string) string {
+	const prefix = "[SmartObservation] "
+	if i := strings.Index(s, prefix); i >= 0 {
+		var value any
+		if json.Unmarshal([]byte(s[i+len(prefix):]), &value) == nil {
+			data, err := json.Marshal(redactJSON(value))
+			if err == nil {
+				return s[:i] + prefix + string(data)
+			}
+		}
+	}
+	return redactText(s)
+}
+
+func redactJSON(value any) any {
+	switch v := value.(type) {
+	case string:
+		return redactText(v)
+	case []any:
+		for i, item := range v {
+			v[i] = redactJSON(item)
+		}
+	case map[string]any:
+		for key, item := range v {
+			switch strings.ToLower(key) {
+			case "authorization", "password", "passwd", "token", "secret":
+				v[key] = "<redacted>"
+			default:
+				v[key] = redactJSON(item)
+			}
+		}
+	}
+	return value
+}
+
+func redactText(s string) string {
 	s = authSecret.ReplaceAllString(s, "${1}<redacted>")
 	s = urlCredentials.ReplaceAllString(s, "${1}<redacted>@")
 	s = querySecret.ReplaceAllString(s, "${1}?<redacted>")

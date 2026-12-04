@@ -1,0 +1,185 @@
+package smartobserve
+
+import (
+	"sort"
+	"strings"
+	"time"
+)
+
+type Filter struct {
+	Since         time.Time `json:"since,omitempty"`
+	Until         time.Time `json:"until,omitempty"`
+	Group         string    `json:"group,omitempty"`
+	Node          string    `json:"node,omitempty"`
+	Target        string    `json:"target,omitempty"`
+	Network       string    `json:"network,omitempty"`
+	CoreVersion   string    `json:"core_version,omitempty"`
+	IncludeEvents bool      `json:"-"`
+}
+
+type Summary struct {
+	Group                  string    `json:"group"`
+	Node                   string    `json:"node"`
+	NodeFingerprint        string    `json:"node_fingerprint,omitempty"`
+	CoreVersion            string    `json:"core_version"`
+	Target                 string    `json:"target"`
+	Destination            string    `json:"destination"`
+	Network                string    `json:"network"`
+	AddressFamily          string    `json:"address_family,omitempty"`
+	FirstAt                time.Time `json:"first_at"`
+	LastAt                 time.Time `json:"last_at"`
+	EvidenceAge            string    `json:"evidence_age"`
+	ObservedAssociations   *uint64   `json:"observed_associations"`
+	ObservedSentFlows      *uint64   `json:"observed_sent_flows"`
+	ObservedRepliedFlows   *uint64   `json:"observed_replied_flows"`
+	ObservedNoReplyFlows   *uint64   `json:"observed_no_reply_flows"`
+	ObservedClosedFlows    *uint64   `json:"observed_closed_flows"`
+	ObservedLateReplyFlows *uint64   `json:"observed_late_reply_flows"`
+	CooldownEvents         uint64    `json:"cooldown_events"`
+	AttemptTotal           *uint64   `json:"attempt_total"`
+	Missing                []string  `json:"missing"`
+}
+
+type Result struct {
+	SchemaVersion    int       `json:"schema_version"`
+	GeneratedAt      time.Time `json:"generated_at"`
+	LastPoll         *Poll     `json:"last_poll"`
+	Filter           Filter    `json:"filter"`
+	Rows             []Summary `json:"rows"`
+	Coverage         []Event   `json:"coverage"`
+	Gaps             []Event   `json:"gaps"`
+	Events           []Event   `json:"events,omitempty"`
+	CoverageComplete bool      `json:"coverage_complete"`
+	Limitations      []string  `json:"limitations"`
+}
+
+func Query(dir string, filter Filter, now time.Time) (Result, error) {
+	result := Result{SchemaVersion: SchemaVersion, GeneratedAt: now, Filter: filter, Rows: []Summary{}, Coverage: []Event{}, Gaps: []Event{},
+		Limitations: []string{"controller log stream has no sequence numbers; total attempts and complete coverage are unknown", "no new log is not evidence of recovery", "observed no-reply threshold does not establish final connection failure"}}
+	err := withStore(dir, false, func(s *store) error {
+		result.LastPoll = s.lastPoll
+		rows := map[string]*Summary{}
+		flows := map[string]map[string]map[string]time.Time{}
+		visitErr := s.visit(filter.Since, filter.Until, func(e Event) error {
+			if !filter.Since.IsZero() && e.At.Before(filter.Since) || !filter.Until.IsZero() && !e.At.Before(filter.Until) {
+				return nil
+			}
+			if e.Event == "gap" {
+				return nil
+			}
+			if e.Event == "coverage" || e.Event == "stream_state" {
+				return nil
+			}
+			if filter.Group != "" && e.Group != filter.Group || filter.Node != "" && e.Node != filter.Node || filter.Target != "" && e.Target != filter.Target && e.Destination != filter.Target || filter.Network != "" && e.Network != filter.Network || filter.CoreVersion != "" && e.CoreVersion != filter.CoreVersion {
+				return nil
+			}
+			if filter.IncludeEvents {
+				result.Events = append(result.Events, e)
+			}
+			key := digest([]string{e.Group, e.Node, e.NodeFingerprint, e.CoreVersion, e.Target, e.Destination, e.Network, e.AddressFamily})
+			r := rows[key]
+			if r == nil {
+				r = &Summary{Group: e.Group, Node: e.Node, NodeFingerprint: e.NodeFingerprint, CoreVersion: e.CoreVersion, Target: e.Target, Destination: e.Destination, Network: e.Network, AddressFamily: e.AddressFamily, FirstAt: e.At, LastAt: e.At, Missing: []string{"attempt_total", "complete_coverage"}}
+				rows[key] = r
+			}
+			if e.At.Before(r.FirstAt) {
+				r.FirstAt = e.At
+			}
+			if e.At.After(r.LastAt) {
+				r.LastAt = e.At
+			}
+			if e.Event == "cooldown" {
+				r.CooldownEvents++
+			}
+			if e.FlowID != "" {
+				if flows[key] == nil {
+					flows[key] = map[string]map[string]time.Time{}
+				}
+				if flows[key][e.FlowID] == nil {
+					flows[key][e.FlowID] = map[string]time.Time{}
+				}
+				flows[key][e.FlowID][e.Event] = e.At
+			}
+			return nil
+		})
+		if visitErr != nil {
+			return visitErr
+		}
+		if err := s.visitStatus(func(e Event) error {
+			end := e.At
+			if e.RangeEnd != nil {
+				end = *e.RangeEnd
+			}
+			if !filter.Since.IsZero() && end.Before(filter.Since) || !filter.Until.IsZero() && !e.At.Before(filter.Until) {
+				return nil
+			}
+			if e.Event == "gap" {
+				result.Gaps = append(result.Gaps, e)
+			} else {
+				result.Coverage = append(result.Coverage, e)
+			}
+			return nil
+		}); err != nil {
+			return err
+		}
+
+		for key, r := range rows {
+			r.EvidenceAge = now.Sub(r.LastAt).String()
+			if r.CoreVersion == "" {
+				r.Missing = append(r.Missing, "core_version")
+			}
+			if r.NodeFingerprint == "" {
+				r.Missing = append(r.Missing, "node_fingerprint")
+			}
+			if len(flows[key]) > 0 {
+				var opened, sent, replied, noReply, closed, late uint64
+				for _, f := range flows[key] {
+					if !f["association_opened"].IsZero() {
+						opened++
+					}
+					if !f["first_write"].IsZero() {
+						sent++
+					}
+					if !f["first_reply"].IsZero() {
+						replied++
+					}
+					if !f["no_reply"].IsZero() {
+						noReply++
+					}
+					if !f["association_closed"].IsZero() {
+						closed++
+					}
+					if !f["no_reply"].IsZero() && f["first_reply"].After(f["no_reply"]) {
+						late++
+					}
+				}
+				r.ObservedAssociations = &opened
+				r.ObservedSentFlows = &sent
+				r.ObservedRepliedFlows = &replied
+				r.ObservedNoReplyFlows = &noReply
+				r.ObservedClosedFlows = &closed
+				r.ObservedLateReplyFlows = &late
+			} else {
+				r.Missing = append(r.Missing, "flow_lifecycle", "sent_and_reply_samples")
+			}
+			result.Rows = append(result.Rows, *r)
+		}
+		return nil
+	})
+	rowKey := func(r Summary) string {
+		return strings.Join([]string{r.Group, r.Node, r.CoreVersion, r.Target, r.Destination, r.Network, r.AddressFamily, r.NodeFingerprint}, "\x00")
+	}
+	sort.Slice(result.Rows, func(i, j int) bool { return rowKey(result.Rows[i]) < rowKey(result.Rows[j]) })
+	less := func(events []Event) {
+		sort.Slice(events, func(i, j int) bool {
+			if events[i].At.Equal(events[j].At) {
+				return events[i].ID < events[j].ID
+			}
+			return events[i].At.Before(events[j].At)
+		})
+	}
+	less(result.Events)
+	less(result.Gaps)
+	less(result.Coverage)
+	return result, err
+}
