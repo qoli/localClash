@@ -7,8 +7,10 @@ import argparse
 import html
 import re
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
+
+from release_broadcast import ScriptError, load_smart_release, validate_smart_block
 
 
 CARD_WIDTH = 1600
@@ -16,10 +18,6 @@ CARD_HEIGHT = 2000
 DEFAULT_CDP_URL = "http://localhost:9222"
 DEFAULT_HTML_NAME = "localclash-x-release-card.html"
 DEFAULT_PNG_NAME = "localclash-x-release-card.png"
-
-
-class ScriptError(RuntimeError):
-    pass
 
 
 @dataclass
@@ -41,6 +39,8 @@ class CardData:
     summary: str
     core_items: list[ChangeItem]
     luci_items: list[ChangeItem]
+    smart_release: dict | None = None
+    smart_items: list[ChangeItem] = field(default_factory=list)
 
 
 def read_text(path: Path) -> str:
@@ -119,7 +119,7 @@ def strip_markdown(text: str) -> str:
     return re.sub(r"\s+", " ", text).strip()
 
 
-def parse_latest_versions(markdown: str) -> tuple[str, str]:
+def parse_latest_versions(markdown: str, required: bool = True) -> tuple[str, str]:
     core = ""
     luci = ""
     for line in markdown.splitlines():
@@ -127,7 +127,7 @@ def parse_latest_versions(markdown: str) -> tuple[str, str]:
             core = extract_version_from_table_line(line)
         elif line.startswith("| localclash-luci |"):
             luci = extract_version_from_table_line(line)
-    if not core or not luci:
+    if required and (not core or not luci):
         raise ScriptError("Release notes must contain latest Core and LuCI version rows.")
     return core, luci
 
@@ -161,75 +161,8 @@ def stat_value_and_hint(range_text: str, latest: str, channel: str) -> tuple[str
     return latest, "latest"
 
 
-def skip_change(text: str) -> bool:
-    stripped = strip_markdown(text)
-    skip_markers = [
-        "自 2026-",
-        "本次整合",
-        "可公開使用的小白流程",
-        "不需要先理解 mihomo YAML",
-    ]
-    return any(marker in stripped for marker in skip_markers)
-
-
 def items_from_change(channel: str, change: str) -> list[ChangeItem]:
     text = strip_markdown(change)
-    if skip_change(text):
-        return []
-
-    if channel == "core" and "非 URI 說明行" in text:
-        return [ChangeItem(channel, "容忍訂閱說明行", "機場輸出的 REMARKS 與 STATUS 不再阻斷有效 proxy URI。", "cyan")]
-    if channel == "luci" and "mirror fallback log" in text:
-        return [ChangeItem(channel, "鏡像下載日誌", "直接下載失敗、鏡像候選與後續嘗試更容易追蹤。", "blue")]
-
-    if channel == "core" and "proxy URI" in text and "display_name" in text:
-        return [
-            ChangeItem(channel, "Proxy URI 訂閱", "新增 proxy URI 訂閱來源支援，多來源訂閱輸入更完整。", "cyan"),
-            ChangeItem(channel, "來源命名更清楚", "節點名前綴優先使用 display_name，多個訂閱來源更容易辨識。", "blue"),
-        ]
-    if channel == "core" and "server-owned" in text and "amd64-v1" in text:
-        return [
-            ChangeItem(
-                channel,
-                "MCP 路徑收緊",
-                "MCP 工具不再接收 caller 傳入的 server-owned config / runtime / core 路徑。",
-                "orange",
-            ),
-            ChangeItem(channel, "amd64 資產保守化", "Mihomo core 改用更保守的 amd64-v1 資產，降低老設備兼容風險。", "yellow"),
-        ]
-    if channel == "luci" and any(
-        marker in text
-        for marker in [
-            "新版 helper 同 PID 接棒",
-            "Core 替換後強制 service restart",
-            "服務生命週期失敗顯式化",
-            "舊版首次升級需兩步",
-        ]
-    ):
-        return [fallback_item(channel, text)]
-    if channel == "luci" and "概覽頁重做為摘要表格" in text:
-        return [
-            ChangeItem(channel, "概覽頁更新檢查", "概覽頁重做為摘要表格，背景檢查 LuCI / Core 更新；進階頁保留組件級維護。", "blue")
-        ]
-    if channel == "luci" and "一鍵更新" in text:
-        return [
-            ChangeItem(
-                channel,
-                "一鍵更新鏈路",
-                "串起 LuCI、Core、Mihomo、Dashboard、訂閱刷新、配置重建、MCP 檢查與接管恢復。",
-                "cyan",
-            )
-        ]
-    if channel == "luci" and "merged subscription cache" in text:
-        return [
-            ChangeItem(channel, "訂閱失敗處理", "刷新失敗時可明確沿用既有 merged subscription cache。", "orange"),
-            ChangeItem(channel, "切換前驗證", "即使沿用 cache，仍必須通過 config render 與 mihomo config-test 才會切換 runtime。", "yellow"),
-        ]
-
-    return [fallback_item(channel, text)]
-
-
-def fallback_item(channel: str, text: str) -> ChangeItem:
     color = "cyan" if channel == "core" else "blue"
     if "：" in text:
         title, body = text.split("：", 1)
@@ -237,25 +170,27 @@ def fallback_item(channel: str, text: str) -> ChangeItem:
         title, body = text.split("，", 1)
     else:
         title, body = "更新項目", text
-    return ChangeItem(channel, title.strip(" ，。；："), body.strip(" ，。；："), color)
+    return [ChangeItem(channel, title.strip(" ，。；："), body.strip(" ，。；："), color)]
 
 
 def build_summary(items: list[ChangeItem]) -> str:
-    titles = {item.title for item in items}
-    if {"Proxy URI 訂閱", "來源命名更清楚", "MCP 路徑收緊", "一鍵更新鏈路"}.issubset(titles):
-        return "本次更新補齊 proxy URI 訂閱與來源命名，收緊 MCP 路徑，並完善 LuCI 一鍵更新、cache 沿用與切換前驗證。"
     visible = [item.title for item in items[:4]]
     if not visible:
         raise ScriptError("No changelog items available for the X.com release card.")
     return "本次更新聚焦" + "、".join(visible) + "。"
 
 
-def build_card_data(changelog: str, channel_filter: str | None = None) -> CardData:
-    core_latest, luci_latest = parse_latest_versions(changelog)
+def build_card_data(changelog: str, channel_filter: str | None = None, smart_release: dict | None = None) -> CardData:
     _, section = latest_dated_section(changelog)
     blocks = split_release_blocks(section)
     if not blocks:
         raise ScriptError("No release blocks found in latest changelog section.")
+
+    selected = [(title, block) for title, block in blocks
+                if channel_filter is None or channel_from_title(title) == channel_filter]
+    core_latest, luci_latest = parse_latest_versions(
+        changelog, required=any(channel_from_title(title) in {"core", "luci"} for title, _ in selected)
+    )
 
     core_range = core_latest
     luci_range = luci_latest
@@ -263,12 +198,19 @@ def build_card_data(changelog: str, channel_filter: str | None = None) -> CardDa
     luci_range_seen = False
     core_items: list[ChangeItem] = []
     luci_items: list[ChangeItem] = []
+    smart_items: list[ChangeItem] = []
 
     for title, block in blocks:
         channel = channel_from_title(title)
         if channel is None:
             continue
         if channel_filter is not None and channel != channel_filter:
+            continue
+        if channel == "smart":
+            release_link = re.search(r"Release:\s*\n\s*\[[^\]]+\]\(([^)]+)\)", block)
+            validate_smart_block(title, release_link.group(1) if release_link else None, smart_release)
+            for change in extract_changes(block):
+                smart_items.extend(items_from_change("smart", change))
             continue
         range_text = release_range_from_title(title, channel)
         if channel == "core" and not core_range_seen:
@@ -286,12 +228,12 @@ def build_card_data(changelog: str, channel_filter: str | None = None) -> CardDa
             else:
                 luci_items.extend(parsed)
 
-    if not core_items and not luci_items:
+    if not core_items and not luci_items and not smart_items:
         raise ScriptError("No user-facing changelog items parsed for the X.com release card.")
 
     core_value, core_hint = stat_value_and_hint(core_range, core_latest, "core")
     luci_value, luci_hint = stat_value_and_hint(luci_range, luci_latest, "luci")
-    all_items = (core_items + luci_items)[:8]
+    all_items = core_items[:4] + luci_items[:4] + smart_items
     summary = build_summary(all_items)
     return CardData(
         core_latest=core_latest,
@@ -303,11 +245,15 @@ def build_card_data(changelog: str, channel_filter: str | None = None) -> CardDa
         summary=summary,
         core_items=core_items[:4],
         luci_items=luci_items[:4],
+        smart_release=smart_release if smart_items else None,
+        smart_items=smart_items,
     )
 
 
 def channel_from_title(title: str) -> str | None:
     lowered = title.lower()
+    if lowered.startswith("mihomo smart "):
+        return "smart"
     if "localclash core" in lowered:
         return "core"
     if "localclash-luci" in lowered:
@@ -336,6 +282,7 @@ def render_change(item: ChangeItem, number: int) -> str:
 def render_html(data: CardData) -> str:
     core_html = "\n".join(render_change(item, idx + 1) for idx, item in enumerate(data.core_items))
     luci_html = "\n".join(render_change(item, idx + 1 + len(data.core_items)) for idx, item in enumerate(data.luci_items))
+    smart_html = "\n".join(render_change(item, idx + 1 + len(data.core_items) + len(data.luci_items)) for idx, item in enumerate(data.smart_items))
     core_section = ""
     if core_html:
         core_section = f"""
@@ -352,10 +299,39 @@ def render_html(data: CardData) -> str:
         <div class=\"changes\">{luci_html}
         </div>
       </section>"""
+    smart_section = ""
+    if smart_html:
+        smart_section = f"""
+      <section class=\"section\">
+        <div class=\"section-label\">Mihomo Smart · {html.escape(data.smart_release['tag'])}</div>
+        <div class=\"changes\">{smart_html}
+        </div>
+      </section>"""
+    if data.smart_release:
+        stats = []
+        if data.core_latest:
+            stats.append(("Core", data.core_latest, "latest", ""))
+        if data.luci_latest:
+            stats.append(("LuCI", data.luci_latest, "latest", ""))
+        stats.extend((
+            ("Smart commit", data.smart_release["maintenance_commit"][:12], "maintenance", " commit"),
+            ("Smart upstream", data.smart_release["upstream_commit"][:12], "vernesong / Alpha", " commit"),
+        ))
+    else:
+        stats = [("Core", data.core_latest, "latest", ""),
+                 ("Core Range", data.core_range, data.core_range_hint, ""),
+                 ("LuCI", data.luci_latest, "latest", ""),
+                 ("LuCI Range", data.luci_range, data.luci_range_hint, "")]
+    stats_html = "\n".join(f"""
+        <div class=\"stat\">
+          <div class=\"label\">{html.escape(label)}</div>
+          <div class=\"value{value_class}\">{html.escape(value)}</div>
+          <div class=\"hint\">{html.escape(hint)}</div>
+        </div>""" for label, value, hint, value_class in stats)
     released_channels = " + ".join(
-        label for label, items in (("Core", data.core_items), ("LuCI", data.luci_items)) if items
+        label for label, items in (("Core", data.core_items), ("LuCI", data.luci_items), ("Smart", data.smart_items)) if items
     )
-    card_class = "card compact" if len(data.core_items) + len(data.luci_items) >= 5 else "card"
+    card_class = "card compact" if len(data.core_items) + len(data.luci_items) + len(data.smart_items) >= 5 else "card"
     return f"""<!DOCTYPE html>
 <html lang=\"zh-Hant\">
 <head>
@@ -562,6 +538,7 @@ def render_html(data: CardData) -> str:
   .card.compact .icon {{ width: 78px; height: 78px; }}
   .card.compact .change h2 {{ font-size: 31px; }}
   .card.compact .change p {{ margin-top: 8px; font-size: 25px; line-height: 1.28; }}
+  .stat .value.commit {{ font-size: 30px; }}
 </style>
 </head>
 <body>
@@ -576,31 +553,13 @@ def render_html(data: CardData) -> str:
         <p class=\"summary\">{emph(data.summary)}</p>
       </header>
 
-      <section class=\"stats\">
-        <div class=\"stat\">
-          <div class=\"label\">Core</div>
-          <div class=\"value\">{html.escape(data.core_latest)}</div>
-          <div class=\"hint\">latest</div>
-        </div>
-        <div class=\"stat\">
-          <div class=\"label\">Core Range</div>
-          <div class=\"value\">{html.escape(data.core_range)}</div>
-          <div class=\"hint\">{html.escape(data.core_range_hint)}</div>
-        </div>
-        <div class=\"stat\">
-          <div class=\"label\">LuCI</div>
-          <div class=\"value\">{html.escape(data.luci_latest)}</div>
-          <div class=\"hint\">latest</div>
-        </div>
-        <div class=\"stat\">
-          <div class=\"label\">LuCI Range</div>
-          <div class=\"value\">{html.escape(data.luci_range)}</div>
-          <div class=\"hint\">{html.escape(data.luci_range_hint)}</div>
-        </div>
+      <section class=\"stats\" style=\"grid-template-columns: repeat({len(stats)}, 1fr)\">
+{stats_html}
       </section>
 
 {core_section}
 {luci_section}
+{smart_section}
     </article>
   </main>
 </body>
@@ -671,9 +630,10 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--html", type=Path, default=repo_root / "telegram/out" / DEFAULT_HTML_NAME)
     parser.add_argument("--png", type=Path, default=repo_root / "telegram/out" / DEFAULT_PNG_NAME)
     parser.add_argument("--cdp-url", default=DEFAULT_CDP_URL)
+    parser.add_argument("--smart-release", type=Path, help="Verified published Smart release.json; required for Smart blocks.")
     parser.add_argument(
         "--channel",
-        choices=("all", "core", "luci"),
+        choices=("all", "core", "luci", "smart"),
         default="all",
         help="Render all latest-date release blocks, or only the selected release channel.",
     )
@@ -685,7 +645,8 @@ def main() -> int:
     args = parse_args()
     changelog = read_text(args.changelog)
     channel_filter = None if args.channel == "all" else args.channel
-    data = build_card_data(changelog, channel_filter=channel_filter)
+    smart_release = load_smart_release(args.smart_release) if args.smart_release else None
+    data = build_card_data(changelog, channel_filter=channel_filter, smart_release=smart_release)
     args.html.parent.mkdir(parents=True, exist_ok=True)
     args.png.parent.mkdir(parents=True, exist_ok=True)
     args.html.write_text(render_html(data), encoding="utf-8")

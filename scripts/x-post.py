@@ -16,6 +16,8 @@ from pathlib import Path
 from typing import Any, Protocol
 from urllib.parse import urlsplit, urlunsplit
 
+from release_broadcast import SMART_REPOSITORY, ScriptError, load_smart_release, smart_release_url, validate_smart_release
+
 
 DEFAULT_CDP_URL = "http://localhost:9222"
 DEFAULT_COMPOSE_URL = "https://x.com/compose/post"
@@ -25,15 +27,12 @@ STATUS_URL_PATTERN = re.compile(r"^https://x\.com/([A-Za-z0-9_]{1,15})/status/(\
 SHA256_PATTERN = re.compile(r"^[0-9a-f]{64}$")
 
 
-class ScriptError(RuntimeError):
-    pass
-
-
 @dataclass(frozen=True)
 class PublishRequest:
     account: str
     text: str
     image: Path
+    smart_release: dict | None = None
 
 
 @dataclass(frozen=True)
@@ -145,6 +144,12 @@ def prepare_post(request: PublishRequest) -> PreparedPost:
         raise ScriptError("X post text must not be empty.")
     if "\x00" in request.text:
         raise ScriptError("X post text must not contain NUL bytes.")
+    if request.smart_release is None and f"https://github.com/{SMART_REPOSITORY}/releases/tag/" in request.text:
+        raise ScriptError("Mihomo Smart announcements require --smart-release with the published release.json.")
+    if request.smart_release is not None:
+        validate_smart_release(request.smart_release)
+        if smart_release_url(request.smart_release) not in re.findall(r"https?://\S+", request.text):
+            raise ScriptError("Smart X post text must include the exact release.json release URL.")
     if not request.image.is_file():
         raise ScriptError(f"X post image file not found: {request.image}")
     image_bytes = request.image.read_bytes()
@@ -191,11 +196,17 @@ def load_state(path: Path) -> dict[str, Any]:
                 raise ScriptError(f"Malformed X broadcast state: posts[{index}].{field} is invalid")
         if item.get("verified") is not True:
             raise ScriptError(f"Malformed X broadcast state: posts[{index}].verified must be true")
+        if item.get("smart_release") is not None:
+            validate_smart_release(item["smart_release"])
     return state
 
 
 def assert_not_published(post: PreparedPost, state: dict[str, Any]) -> None:
     for item in state["posts"]:
+        smart = item.get("smart_release")
+        if (smart and post.request.smart_release and item["account"].lower() == post.request.account.lower()
+                and smart["maintenance_commit"] == post.request.smart_release["maintenance_commit"]):
+            raise ScriptError(f"Smart maintenance commit was already published: {item['status_url']}")
         if item["fingerprint"] == post.fingerprint:
             raise ScriptError(
                 "X post content was already published: "
@@ -219,10 +230,13 @@ def write_state(path: Path, state: dict[str, Any]) -> None:
         raise
 
 
-def record_receipt(path: Path, state: dict[str, Any], receipt: PublishReceipt) -> None:
+def record_receipt(path: Path, state: dict[str, Any], receipt: PublishReceipt, smart_release: dict | None = None) -> None:
     if not receipt.verified:
         raise ScriptError("Refusing to record an unverified X post receipt.")
-    updated = {"schema_version": 1, "posts": [*state["posts"], asdict(receipt)]}
+    item = asdict(receipt)
+    if smart_release is not None:
+        item["smart_release"] = dict(smart_release)
+    updated = {"schema_version": 1, "posts": [*state["posts"], item]}
     try:
         write_state(path, updated)
     except Exception as exc:
@@ -246,7 +260,7 @@ def publish_once(
         assert_not_published(post, state)
         receipt = publisher.publish(post)
         validate_receipt(post, receipt)
-        record_receipt(state_path, state, receipt)
+        record_receipt(state_path, state, receipt, post.request.smart_release)
         return receipt
 
 
@@ -283,7 +297,7 @@ def verify_existing_once(
         assert_not_published(post, state)
         receipt = verifier.verify_existing(post, status_url)
         validate_receipt(post, receipt)
-        record_receipt(state_path, state, receipt)
+        record_receipt(state_path, state, receipt, post.request.smart_release)
         return receipt
 
 
@@ -575,6 +589,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--text-file", type=Path, required=True, help="UTF-8 file containing the exact post text.")
     parser.add_argument("--image", type=Path, required=True, help="Single image to attach to the post.")
     parser.add_argument("--state", type=Path, default=repo_root / DEFAULT_STATE_RELATIVE_PATH)
+    parser.add_argument("--smart-release", type=Path, help="Verified published Smart release.json to record after posting.")
     parser.add_argument("--cdp-url", default=DEFAULT_CDP_URL)
     action = parser.add_mutually_exclusive_group()
     action.add_argument(
@@ -592,7 +607,8 @@ def parse_args() -> argparse.Namespace:
 
 def main() -> int:
     args = parse_args()
-    request = PublishRequest(account=args.account, text=read_post_text(args.text_file), image=args.image)
+    smart_release = load_smart_release(args.smart_release) if args.smart_release else None
+    request = PublishRequest(account=args.account, text=read_post_text(args.text_file), image=args.image, smart_release=smart_release)
     post = prepare_post(request)
     state = load_state(args.state)
     assert_not_published(post, state)
@@ -615,6 +631,7 @@ def main() -> int:
                     "fingerprint": post.fingerprint,
                     "publish": False,
                     "validated": True,
+                    "smart_release": smart_release,
                 },
                 ensure_ascii=False,
                 indent=2,

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+import hashlib
 import importlib.util
 import inspect
 import json
@@ -10,10 +11,13 @@ import sys
 import textwrap
 import tempfile
 import unittest
+from html.parser import HTMLParser
 from pathlib import Path
+from unittest.mock import patch
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(REPO_ROOT / "scripts"))
 
 
 def load_script(name: str, filename: str):
@@ -74,6 +78,46 @@ Changes:
         self.assertIn("Core change", core.summary)
         self.assertNotIn("LuCI change", core.summary)
 
+    def test_card_preserves_withdrawals_and_partial_delivery(self) -> None:
+        module = load_script("x_release_card_withdrawal_test", "x-release-card.py")
+
+        class VisibleText(HTMLParser):
+            def __init__(self):
+                super().__init__()
+                self.parts = []
+
+            def handle_data(self, data):
+                self.parts.append(data)
+
+        cases = (
+            ("localclash-luci v0.3", "移除一鍵更新：維持手動更新入口。",
+             ("移除一鍵更新", "維持手動更新入口"), ("一鍵更新鏈路", "串起 LuCI")),
+            ("localClash Core v0.2", "移除 proxy URI 與 display_name 實驗，保留既有訂閱流程。",
+             ("移除 proxy URI 與 display_name 實驗", "保留既有訂閱流程"), ("新增 proxy URI", "來源命名更清楚")),
+            ("localclash-luci v0.3", "一鍵更新：僅保留版本檢查，取消自動套用。",
+             ("僅保留版本檢查", "取消自動套用"), ("一鍵更新鏈路", "接管恢復")),
+            ("localClash Core v0.2", "本次整合撤回測試中的預選機制，維持既有選路。",
+             ("撤回測試中的預選機制", "維持既有選路"), ()),
+        )
+        for heading, change, expected, absent in cases:
+            with self.subTest(change=change):
+                notes = f"""| localClash Core | v0.2 |
+| localclash-luci | v0.3 |
+
+## 2026-12-05
+
+### {heading}
+Changes:
+- {change}
+"""
+                parser = VisibleText()
+                parser.feed(module.render_html(module.build_card_data(notes)))
+                rendered = "".join(parser.parts)
+                for text in expected:
+                    self.assertTrue(text in rendered, f"Card lost reviewed wording: {text}")
+                for text in absent:
+                    self.assertFalse(text in rendered, f"Card invented a withdrawn capability: {text}")
+
     def test_arc_renderer_reuses_existing_context(self) -> None:
         module = load_script("x_release_card_test", "x-release-card.py")
         source = textwrap.dedent(inspect.getsource(module.render_png))
@@ -133,6 +177,138 @@ class ReleaseVersionMigrationTests(unittest.TestCase):
         self.assertTrue(self.module.should_announce(["v0.89"], "v0.88"))
 
 
+class SmartReleaseBroadcastTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.telegram = load_script(f"telegram_smart_test_{id(self)}", "telegram-channel-update.py")
+        self.card = load_script(f"card_smart_test_{id(self)}", "x-release-card.py")
+        self.shared = load_script(f"shared_smart_test_{id(self)}", "release_broadcast.py")
+        self.smart = {
+            "tag": "smart-test-delivery", "maintenance_commit": "a" * 40,
+            "upstream_commit": "b" * 40, "manifest_sha256": "c" * 64,
+            "release_sha256": "d" * 64,
+        }
+        self.url = self.shared.smart_release_url(self.smart)
+        self.notes = f"""## 2026-12-05
+
+### Mihomo Smart {self.smart['tag']}
+
+Changes:
+- UDP 觀測：保留既有選路語意。
+
+Release:
+[Smart]({self.url})
+"""
+        self.state = {"schema_version": 1, "telegram": {"last_announced": {"core": "v0.2", "luci": "v0.3"}}}
+
+    def test_published_manifest_keeps_full_commits_and_exact_file_hash(self) -> None:
+        release = {key: value for key, value in self.smart.items() if key != "release_sha256"}
+        release.update(schema_version=1, repository="qoli/mihomo-smart-maintenance",
+                       identity={key: self.smart[key] for key in ("upstream_commit", "manifest_sha256")})
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "release.json"
+            path.write_text(json.dumps(release), encoding="utf-8")
+            loaded = self.shared.load_smart_release(path)
+            self.assertEqual(loaded["maintenance_commit"], self.smart["maintenance_commit"])
+            self.assertEqual(loaded["release_sha256"], hashlib.sha256(path.read_bytes()).hexdigest())
+            for field, bad in (("maintenance_commit", "a" * 12), ("repository", "qoli/mihomo-Alpha")):
+                with self.subTest(field=field):
+                    path.write_text(json.dumps(release | {field: bad}), encoding="utf-8")
+                    with self.assertRaises(self.shared.ScriptError):
+                        self.shared.load_smart_release(path)
+            release["identity"]["upstream_commit"] = "e" * 40
+            path.write_text(json.dumps(release), encoding="utf-8")
+            with self.assertRaisesRegex(self.shared.ScriptError, "disagrees"):
+                self.shared.load_smart_release(path)
+
+    def test_smart_only_card_and_telegram_preserve_source_identity(self) -> None:
+        _, body, updated = self.telegram.build_telegram_changelog(self.notes, self.state, self.smart)
+        self.assertIn(self.smart["maintenance_commit"], body)
+        self.assertIn(self.smart["upstream_commit"], body)
+        self.assertEqual(updated["telegram"]["last_announced"]["smart"], self.smart)
+        self.assertNotIn("smart", self.state["telegram"]["last_announced"])
+        data = self.card.build_card_data(self.notes, channel_filter="smart", smart_release=self.smart)
+        rendered = self.card.render_html(data)
+        self.assertEqual(len(data.smart_items), 1)
+        self.assertEqual(data.core_items + data.luci_items, [])
+        self.assertIn(self.smart["tag"], rendered)
+        self.assertIn(self.smart["maintenance_commit"][:12], rendered)
+        self.assertIn(self.smart["upstream_commit"][:12], rendered)
+
+    def test_same_upstream_new_maintenance_commit_is_eligible(self) -> None:
+        self.state["telegram"]["last_announced"]["smart"] = self.smart | {"maintenance_commit": "f" * 40}
+        _, _, updated = self.telegram.build_telegram_changelog(self.notes, self.state, self.smart)
+        self.assertEqual(updated["telegram"]["last_announced"]["smart"], self.smart)
+        with self.assertRaisesRegex(self.telegram.ScriptError, "No unannounced"):
+            self.telegram.build_telegram_changelog(self.notes, updated, self.smart)
+
+    def test_smart_update_is_independent_of_unchanged_core_and_luci(self) -> None:
+        combined = "| localClash Core | v0.2 |\n| localclash-luci | v0.3 |\n\n" + self.notes + """
+### localClash Core v0.2
+Changes:
+- Core 變更，Core 內容。
+
+### localclash-luci v0.3
+Changes:
+- LuCI 變更，LuCI 內容。
+"""
+        _, body, updated = self.telegram.build_telegram_changelog(combined, self.state, self.smart)
+        self.assertNotIn("Core 變更", body)
+        self.assertNotIn("LuCI 變更", body)
+        self.assertEqual(updated["telegram"]["last_announced"]["core"], "v0.2")
+        data = self.card.build_card_data(combined, smart_release=self.smart)
+        self.assertEqual((len(data.core_items), len(data.luci_items), len(data.smart_items)), (1, 1, 1))
+        core_only = self.card.build_card_data(combined, channel_filter="core")
+        self.assertEqual(len(core_only.core_items), 1)
+        self.assertEqual(core_only.smart_items, [])
+
+    def test_historical_smart_blocks_do_not_reannounce(self) -> None:
+        older = self.notes.replace("2026-12-05", "2026-12-04").replace(self.smart["tag"], "older-delivery")
+        _, body, updated = self.telegram.build_telegram_changelog(self.notes + "\n" + older, self.state, self.smart)
+        self.assertNotIn("older-delivery", body)
+        with self.assertRaisesRegex(self.telegram.ScriptError, "No unannounced"):
+            self.telegram.build_telegram_changelog(self.notes + "\n" + older, updated, self.smart)
+
+    def test_smart_blocks_require_matching_published_metadata(self) -> None:
+        for module, build in ((self.telegram, self.telegram.build_telegram_changelog), (self.card, self.card.build_card_data)):
+            for smart, notes in ((None, self.notes), (self.smart, self.notes.replace(self.url, "https://example.test/wrong"))):
+                with self.subTest(module=module.__name__, smart=smart), self.assertRaises(module.ScriptError):
+                    if module is self.telegram:
+                        build(notes, self.state, smart)
+                    else:
+                        build(notes, smart_release=smart)
+
+    def test_telegram_advances_commit_only_after_successful_send(self) -> None:
+        module = self.telegram
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            state = root / "state.json"
+            state.write_text(json.dumps(self.state), encoding="utf-8")
+            notes, top, image = root / "notes.md", root / "top.md", root / "card.png"
+            notes.write_text(self.notes, encoding="utf-8")
+            top.write_text("更新公告", encoding="utf-8")
+            image.write_bytes(b"image")
+            original = state.read_bytes()
+            args = module.argparse.Namespace(state=state, changelog=notes, smart_release=None,
+                                            top=top, output=root / "preview.md", no_write=True,
+                                            image=image, no_image=False, dry_run=True, token="test-token",
+                                            parse_mode="Markdown", chat_id="test-chat", no_state_update=False)
+            with patch.object(module, "parse_args", return_value=args), patch.object(module, "load_smart_release", return_value=self.smart):
+                args.smart_release = root / "release.json"
+                with patch("builtins.print"), patch.object(module, "post_to_telegram") as sender:
+                    self.assertEqual(module.main(), 0)
+                    sender.assert_not_called()
+                self.assertEqual(state.read_bytes(), original)
+                args.dry_run = False
+                with patch.object(module, "post_to_telegram", side_effect=module.ScriptError("unknown delivery")):
+                    with self.assertRaisesRegex(module.ScriptError, "unknown delivery"):
+                        module.main()
+                self.assertEqual(state.read_bytes(), original)
+                with patch("builtins.print"), patch.object(module, "post_to_telegram") as sender:
+                    self.assertEqual(module.main(), 0)
+                    sender.assert_called_once()
+                self.assertEqual(module.load_broadcast_state(state)["telegram"]["last_announced"]["smart"], self.smart)
+
+
 class XPostPublisherTests(unittest.TestCase):
     def setUp(self) -> None:
         self.module = load_script(f"x_post_test_{id(self)}", "x-post.py")
@@ -146,8 +322,43 @@ class XPostPublisherTests(unittest.TestCase):
     def tearDown(self) -> None:
         self.temporary.cleanup()
 
-    def request(self, text: str = "release text"):
-        return self.module.PublishRequest(account="@llqoli", text=text, image=self.image)
+    def request(self, text: str = "release text", smart_release: dict | None = None):
+        return self.module.PublishRequest(account="@llqoli", text=text, image=self.image, smart_release=smart_release)
+
+    def test_smart_receipt_records_commit_and_blocks_same_source_with_new_text(self) -> None:
+        module = self.module
+        smart = {"tag": "smart-test", "maintenance_commit": "a" * 40, "upstream_commit": "b" * 40,
+                 "manifest_sha256": "c" * 64, "release_sha256": "d" * 64}
+        url = module.smart_release_url(smart)
+
+        class FakePublisher:
+            def publish(self, post):
+                return module.PublishReceipt(post.request.account, "https://x.com/llqoli/status/123",
+                                             post.text_sha256, post.image_sha256, post.fingerprint, True)
+
+            def verify_existing(self, post, status_url):
+                return self.publish(post)
+
+        with self.assertRaisesRegex(module.ScriptError, "--smart-release"):
+            module.prepare_post(self.request(url))
+        with self.assertRaisesRegex(module.ScriptError, "exact.*URL"):
+            module.prepare_post(self.request("unrelated announcement", smart))
+        original = self.state.read_bytes()
+        request = self.request(url, smart)
+        with patch.object(FakePublisher, "publish", side_effect=module.ScriptError("unknown delivery")):
+            with self.assertRaisesRegex(module.ScriptError, "unknown delivery"):
+                module.publish_once(request, self.state, FakePublisher())
+        self.assertEqual(self.state.read_bytes(), original)
+        for existing in (False, True):
+            with self.subTest(existing=existing):
+                self.state.write_bytes(original)
+                if existing:
+                    module.verify_existing_once(request, self.state, FakePublisher(), "https://x.com/llqoli/status/123")
+                else:
+                    module.publish_once(request, self.state, FakePublisher())
+                self.assertEqual(module.load_state(self.state)["posts"][-1]["smart_release"], smart)
+                with self.assertRaisesRegex(module.ScriptError, "already published"):
+                    module.publish_once(self.request("different wording\n" + url, smart), self.state, FakePublisher())
 
     def test_tco_links_are_verified_by_their_resolved_targets(self) -> None:
         core_url = "https://github.com/qoli/localClash/releases/tag/v0.1.60"

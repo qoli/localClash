@@ -2,8 +2,15 @@
   "schema_version": 1,
   "telegram": {
     "last_announced": {
-      "core": "v0.127",
-      "luci": "v0.100"
+      "core": "v0.144",
+      "luci": "v0.106",
+      "smart": {
+        "tag": "smart-8ba2e500e29e",
+        "maintenance_commit": "8ba2e500e29e1dec9b656a861be512879c77c70b",
+        "upstream_commit": "d7c67333617e162f698a1339bb0b7fc9aa7547d6",
+        "manifest_sha256": "5ea97d35a6aa0657ef348a7721814efe4f6b7b1b2f8047d0a56f287ad141802c",
+        "release_sha256": "f6b80a615e11d5a7ebd93dd6e0c2b2e8fc16df360fd6041c748f4966d501cec1"
+      }
     }
   }
 }

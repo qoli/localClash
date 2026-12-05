@@ -21,16 +21,14 @@ import urllib.request
 import uuid
 from pathlib import Path
 
+from release_broadcast import ScriptError, load_smart_release, validate_smart_block, validate_smart_release
+
 CAPTION_LIMIT = 1024
 MESSAGE_LIMIT = 4096
 DEFAULT_CHAT_ID = "@RonnieAppsChannel"
 DEFAULT_SYNCNEXT_TOKEN_FILE = Path("/Volumes/Data/Github/SyncnextProjects/Syncnext/telegram/.token")
 DEFAULT_IMAGE_RELATIVE_PATH = Path("telegram/out/localclash-x-release-card.png")
 DEFAULT_STATE_RELATIVE_PATH = Path("telegram/broadcast-state.json")
-
-
-class ScriptError(RuntimeError):
-    pass
 
 
 def read_text(path: Path) -> str:
@@ -100,6 +98,8 @@ def extract_release_url(block: str) -> str | None:
 
 def channel_from_title(title: str) -> str | None:
     lowered = title.lower()
+    if lowered.startswith("mihomo smart "):
+        return "smart"
     if "localclash core" in lowered:
         return "core"
     if "localclash-luci" in lowered:
@@ -144,6 +144,8 @@ def load_broadcast_state(path: Path) -> dict:
         tag = last.get(channel)
         if tag is not None and not isinstance(tag, str):
             raise ScriptError(f"Invalid Telegram broadcast state: {channel} tag must be a string")
+    if last.get("smart") is not None:
+        validate_smart_release(last["smart"])
     return data
 
 
@@ -217,13 +219,14 @@ def merge_text(top: str, changelog: str, date: str) -> str:
     return f"{top_clean}{change_clean}"
 
 
-def build_telegram_changelog(changelog: str, state: dict) -> tuple[str, str, dict]:
+def build_telegram_changelog(changelog: str, state: dict, smart_release: dict | None = None) -> tuple[str, str, dict]:
     last_announced = state["telegram"]["last_announced"]
 
     lines: list[str] = []
     extracted_blocks = 0
     latest_announced = dict(last_announced)
     source_date = ""
+    smart_seen = False
     for date, section in dated_sections(changelog):
         blocks = split_release_blocks(section)
         if not blocks:
@@ -232,25 +235,42 @@ def build_telegram_changelog(changelog: str, state: dict) -> tuple[str, str, dic
             channel = channel_from_title(title)
             if channel is None:
                 continue
-            tags = tags_from_title(title, channel)
-            if not should_announce(tags, last_announced.get(channel)):
-                continue
             changes = extract_changes(block)
             release_url = extract_release_url(block)
+            if channel == "smart":
+                # Commit hashes have no numeric ordering. Only the newest Smart
+                # block is eligible; older dated blocks are historical input.
+                if smart_seen:
+                    continue
+                smart_seen = True
+                validate_smart_block(title, release_url, smart_release)
+                previous = last_announced.get("smart")
+                if previous and previous["maintenance_commit"] == smart_release["maintenance_commit"]:
+                    continue
+            else:
+                tags = tags_from_title(title, channel)
+                if not should_announce(tags, last_announced.get(channel)):
+                    continue
             if not changes:
                 continue
 
             if not source_date:
                 source_date = date
             extracted_blocks += 1
-            candidate = latest_tag(tags)
-            current = latest_announced.get(channel)
-            if not current or version_key(candidate) > version_key(current):
-                latest_announced[channel] = candidate
+            if channel == "smart":
+                latest_announced["smart"] = dict(smart_release)
+            else:
+                candidate = latest_tag(tags)
+                current = latest_announced.get(channel)
+                if not current or version_key(candidate) > version_key(current):
+                    latest_announced[channel] = candidate
             lines.append("")
             lines.append(f"*{telegram_escape_legacy(title)}*")
             for change in changes:
                 lines.append(normalize_bullet(change))
+            if channel == "smart":
+                lines.append(f"Maintenance: `{smart_release['maintenance_commit']}`")
+                lines.append(f"Upstream: `{smart_release['upstream_commit']}`")
             if release_url:
                 lines.append(f"Release: {release_url}")
 
@@ -381,6 +401,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--top", type=Path, default=repo_root / "telegram/top.md")
     parser.add_argument("--output", type=Path, default=repo_root / "telegram/changelog.md")
     parser.add_argument("--state", type=Path, default=repo_root / DEFAULT_STATE_RELATIVE_PATH)
+    parser.add_argument("--smart-release", type=Path, help="Verified published Smart release.json; required for Smart blocks.")
     parser.add_argument("--chat-id", default=DEFAULT_CHAT_ID)
     parser.add_argument("--token", default=None, help="Telegram bot token. Prefer env or token files.")
     parser.add_argument("--token-file", type=Path, default=repo_root / "telegram/.token")
@@ -407,7 +428,8 @@ def parse_args() -> argparse.Namespace:
 def main() -> int:
     args = parse_args()
     state = load_broadcast_state(args.state)
-    date, changelog_body, updated_state = build_telegram_changelog(read_text(args.changelog), state)
+    smart_release = load_smart_release(args.smart_release) if args.smart_release else None
+    date, changelog_body, updated_state = build_telegram_changelog(read_text(args.changelog), state, smart_release)
 
     if not args.no_write:
         args.output.parent.mkdir(parents=True, exist_ok=True)

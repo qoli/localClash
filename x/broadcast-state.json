@@ -104,6 +104,21 @@
       "image_sha256": "ab77f06238e969c6542c9590c7c1c177c4bdcb0ee0e9bdfd5acec9ecd20cf320",
       "fingerprint": "c415969bc22af0a5e4efd3795fd738f5ee537529436050ba5bc40c2fd908a872",
       "verified": true
+    },
+    {
+      "account": "@llqoli",
+      "status_url": "https://x.com/llqoli/status/2129038954913759674",
+      "text_sha256": "7990ea4469e4e7cc5176725cb1f8f498ea20662f0d49eef3c97dd55b21ed8891",
+      "image_sha256": "c15a379c27aa59130d0947ea9b8cf8b045c603555da92212325a3c182328df4e",
+      "fingerprint": "c048f0af9b47c04e42828c1ff11c02100b49b16c14a055e5533b3935a8c7592d",
+      "verified": true,
+      "smart_release": {
+        "tag": "smart-8ba2e500e29e",
+        "maintenance_commit": "8ba2e500e29e1dec9b656a861be512879c77c70b",
+        "upstream_commit": "d7c67333617e162f698a1339bb0b7fc9aa7547d6",
+        "manifest_sha256": "5ea97d35a6aa0657ef348a7721814efe4f6b7b1b2f8047d0a56f287ad141802c",
+        "release_sha256": "f6b80a615e11d5a7ebd93dd6e0c2b2e8fc16df360fd6041c748f4966d501cec1"
+      }
     }
   ]
 }

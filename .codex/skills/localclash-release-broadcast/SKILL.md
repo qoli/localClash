@@ -1,6 +1,6 @@
 ---
 name: localclash-release-broadcast
-description: Verify localClash Core and LuCI releases, prepare X.com cards and Telegram updates from published release facts, or maintain the release and broadcast workflow.
+description: Verify localClash Core, LuCI and Mihomo Smart releases, track announced Smart commits, and prepare X.com cards and Telegram updates from final delivered changes.
 ---
 
 # localClash Release and Broadcast
@@ -9,10 +9,12 @@ Work from the Core root. Inspect both repositories' `git status --short --branch
 preserve unrelated edits and use the current checkout. Core and LuCI have
 separate release channels. Updating Core or its source lock alone does not
 require publishing LuCI.
+Mihomo Smart has an independent release channel in `qoli/mihomo-smart-maintenance`;
+its announcements track full commits rather than the Core/LuCI version counters.
 
 ## Version Contract
 
-Public versions use `x.y`, two integer components. Keep `x` and increment `y`
+Core and LuCI public versions use `x.y`, two integer components. Keep `x` and increment `y`
 for each new delivery; `0.99 -> 0.100` is valid. Change size does not introduce
 a third component or automatically increment the major number. Repeating,
 recovering, or announcing the same delivery keeps its chosen version.
@@ -40,8 +42,8 @@ runner as an incidental release step.
 
 Review all source changes since the latest official Core release and complete
 affected acceptance or evidence reuse before publication. Prepare release notes
-with concrete behavior, tested scope, and remaining failures. Commit the reviewed
-source in the current checkout, then use:
+from the [delivered changes](#announcement-content-review), tested scope, and
+remaining failures. Commit the reviewed source in the current checkout, then use:
 
 ```bash
 scripts/trigger-github-release.sh v0.105 --create-tag --watch
@@ -130,7 +132,91 @@ to downloads. Official policy/rule files update atomically per file; extra
 user files remain. Installation does not configure subscriptions, routing
 intent, runtime, or takeover. `dist/` and `.build/` stay untracked.
 
+## Announcement Content Review
+
+Announce the user-visible difference between the last announced delivery and
+the selected final delivery. Commit messages, task descriptions, intermediate
+test reports, existing Release prose and earlier drafts are leads for review;
+they do not establish that a feature survived into the shipped product.
+
+Resolve the owning repository's baseline and target to exact commits. Use the
+platform's last announced Core/LuCI tag or Smart maintenance commit as the
+announcement baseline. During release preparation, review the final candidate;
+reconcile the draft with the actual published commit before announcing it.
+A missing baseline remains an explicit gap in the working notes, not permission
+to describe all historical additions as new.
+
+Read the endpoint diff (`git diff <base> <target> -- <owning paths>`) and the
+relevant source/configuration at the target (`git show <target>:<path>`).
+Use intervening history to explain later revisions, including deletion or
+replacement without a `revert` commit. For Smart, inspect the active series,
+registry and distribution inputs: a tracked `Candidates/` snapshot, retired
+patch or experimental test can remain in the repository without being shipped.
+
+- Added then deleted, reverted or withdrawn before shipping, absent at both
+  compared endpoints: omit it. An experiment that never shipped is not a new feature or a user-facing
+  removal announcement.
+- Present in the baseline and removed in the final delivery: describe the
+  actual removal or migration when it affects users; never list it as an addition.
+- Partially retained, replaced or narrowed: describe only the final behavior
+  and its actual availability conditions. Do not combine incompatible stages
+  into a larger capability that no delivered version provides.
+- A patch retired because upstream now provides equivalent behavior: distinguish
+  the implementation change from removal of the user-facing feature.
+
+Each proposed bullet must be supported by the final product path/configuration
+and the applicable evidence for that delivery. An older candidate's passing
+test does not establish final-version acceptance. For withdrawn or disputed
+items, retain the final source anchors and exclusion reason in ignored working
+notes under `telegram/out/`; keep implementation facts and test scope distinct.
+
+Write `release-notes.md` and X text only from this reviewed set of claims. Review
+the final card, summary and Telegram boilerplate against the same facts. The
+renderer formats approved wording; it must not infer capabilities from keywords
+or restore canned descriptions from earlier announcements.
+
 ## Announcement Input and X Card
+
+### Mihomo Smart source tracking
+
+For Smart announcements, inspect the published releases of
+`qoli/mihomo-smart-maintenance`, including Alpha prereleases. Use the selected
+release's `release.json`, not the maintenance checkout's current HEAD or current
+`Upstream.lock.json`. Verify its SHA-256 against the published asset digest and
+`checksums.txt`, and resolve the release tag to its full maintenance commit.
+The tag must match `release.json.maintenance_commit`; `upstream_commit` identifies
+the direct `vernesong/mihomo` source, while `manifest_sha256` identifies the patch
+inputs. The upstream SHA alone misses changes to the maintained patches.
+
+Compare the selected full `maintenance_commit` with the last successful Smart
+announcement for each platform: Telegram stores `last_announced.smart` in
+`telegram/broadcast-state.json`; X stores `smart_release` in its verified post
+receipts in `x/broadcast-state.json`. The identity includes tag, full maintenance
+and upstream commits, patch manifest SHA-256, and the downloaded `release.json`
+SHA-256. Missing/null Smart state means no recorded baseline; do not invent one
+from Core/LuCI versions or mark the current release announced during migration.
+
+Review the final maintenance tree difference from that platform's recorded
+commit to the selected published commit under the content rules above. Also
+compare upstream commits when they differ. Hashes have no numeric order; a new
+maintenance commit can contain an announcement-worthy patch change with the same upstream SHA. Keep
+published release facts, source changes and product acceptance distinct.
+
+Add a `### Mihomo Smart <release-tag>` block with `Changes:` and the canonical
+GitHub `Release:` link. Supply the same verified file via `--smart-release
+telegram/out/<delivery>/release.json` to the card, X publisher and Telegram
+generator. All three retain existing Core/LuCI-only inputs. Smart may be announced
+on its own; `--channel smart` renders its card without requiring Core/LuCI rows.
+For a cumulative input, Telegram considers only its newest Smart block; older
+Smart blocks remain history, not additional pending deliveries.
+
+The card shows short maintenance/upstream SHAs; Telegram includes the full SHAs.
+X text must include the exact Smart Release URL. Previewing never advances the
+tracked commits. A successful Telegram send or verified X post records the
+identity; an uncertain/failed send does not. Existing X status recovery uses the
+same `--smart-release` file and verifies that post before recording it.
+
+### Core/LuCI input and shared rendering
 
 Prepare `telegram/out/release-notes.md` for the current announcement in Traditional
 Chinese, using verified GitHub releases and test evidence. The X card needs
@@ -144,6 +230,8 @@ next line by the Markdown release link. Keep this input out of Git.
 python3 -m unittest scripts/test_release_broadcast.py
 scripts/x-release-card.py --changelog telegram/out/release-notes.md --channel core
 # Or --channel luci; omit only when all latest-date blocks are intended.
+scripts/x-release-card.py --changelog telegram/out/release-notes.md --channel smart \
+  --smart-release telegram/out/<delivery>/release.json
 ```
 
 Inspect `telegram/out/localclash-x-release-card.png` before drafting a post.
@@ -165,6 +253,7 @@ scripts/x-post.py \
   --account @llqoli \
   --text-file telegram/out/x-post.txt \
   --image telegram/out/localclash-x-release-card.png
+# For a Smart announcement, also pass --smart-release telegram/out/<delivery>/release.json.
 ```
 
 With explicit X publication authorization, run those inputs once with `--publish`.
@@ -182,11 +271,13 @@ the existing post without resubmitting. Failed verification leaves state unchang
 
 ```bash
 scripts/telegram-channel-update.py --changelog telegram/out/release-notes.md --dry-run --no-write
+# For a Smart announcement, also pass --smart-release telegram/out/<delivery>/release.json.
 ```
 
 The generator reads the supplied `--changelog` input, `telegram/top.md`, and tracked
 `telegram/broadcast-state.json`. It selects only blocks newer than the
-Core/LuCI cursors; no unannounced blocks must fail rather than repost.
+Core/LuCI version cursors and Smart maintenance commit; no unannounced blocks must
+fail rather than repost.
 `--dry-run` alone writes the ignored Markdown preview.
 
 With explicit Telegram authorization, run the same command without
