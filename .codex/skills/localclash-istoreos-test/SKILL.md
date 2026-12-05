@@ -58,22 +58,31 @@ LuCI、rpcd、Mihomo、dnsmasq、procd、fw4、nft、iproute 或產品 helper。
 
 ## QEMU 環境
 
-功能交互一律使用本輪授權的可拋棄 iStoreOS QEMU，透過正式 LuCI／rpcd／Core 入口操作。
-[VM 腳本](../../../scripts/istoreos-test-env.sh)只管理 VM。涉及路由、DNS 或接管時，使用已打通的
-非透明代理 WAN，並建立獨立 router、LAN client 與受控 WAN endpoint；從 client 發出真實
-TCP、UDP、DNS 或應用請求，按功能契約在 endpoint 或回應端核對結果。
+只保留 `.runtime/istoreos-qemu` 這一台持久 iStoreOS 路由器 VM，透過正式 LuCI／rpcd／Core
+入口操作。[VM 腳本](../../../scripts/istoreos-test-env.sh)固定管理這份環境；不建立每輪 clone、
+第二台 router、LAN client 或 WAN endpoint VM，也不另存整份 VM 磁碟作快照或驗收證據。
+共用 VM 的測試依序執行，避免另一項測試的重置、安裝或停止破壞目前現場。
+
+管理 LAN 固定為 `192.168.101.1/24`，host 的 LuCI／SSH 入口為 `127.0.0.1:18089`／`12223`。
+重置後若回到韌體預設的 `192.168.100.1`，由 VM serial console 將 `network.lan.ipaddr`
+設為 `192.168.101.1`，提交 UCI 並 reload network，再執行 VM 腳本的 `wait`。
+
+涉及路由、DNS 或接管時，使用已打通的非透明代理 WAN；外部 client 與受控 endpoint 使用
+host 上的原生程序或既有實體設備，確認真實 TCP、UDP、DNS 或應用請求確實經過受測 VM，
+並在 endpoint 或回應端核對結果。若現有單 VM 拓撲不能提供所需的獨立資料面 oracle，
+該項記為 `NOT_RUN`，不以 guest 內自測取代，也不自行增加 VM。
 
 ### 真實產品現場
 
-可拋棄的是每次測試的 VM clone，不是正向驗收所需的產品狀態或輸入。首次安裝、舊版升級、
-一鍵更新、訂閱刷新、runtime、接管及 DNS 驗收必須在 VM 內建立與正式路由器相同的現場：
+共用 VM 的產品狀態與輸入是驗收現場。首次安裝、舊版升級、一鍵更新、訂閱刷新、runtime、
+接管及 DNS 驗收必須在這台 VM 內建立與正式路由器相同的現場：
 
 1. 真實訂閱以正式路由器的 `/root/localclash/localclash-subscriptions.json` 為唯一來源；使用
    [real-scene 腳本](../../../scripts/istoreos-real-scene.sh)在 router 端經正式 `subscription get` 讀取，
    僅轉成既有 `uris` 輸入合約後串流到 VM SSH。host 不落盤、不輸出內容，再由 VM 內正式
    `subscription set` 及 `subscription refresh` 入口建立狀態。若 router 中任何 source 無法無損
    匯出為 URI，整次同步明確失敗，禁止只取可匯出部分。
-2. 每次建立或重置 VM clone 後重新執行 `subscription-sync`。來源不存在、VM 無法刷新或結果
+2. 首次準備或重置共用 VM 後重新執行 `subscription-sync`。來源不存在、VM 無法刷新或結果
    沒有有效節點時明確失敗；腳本會記錄不含秘密的配置 SHA 證明，之後配置若被替換即失效。
    正向驗收不得改用 fixture、cache、手寫 URI 或候選程式生成的輸入。
 3. 一鍵更新前執行 `assert-update-ready`，要求真實訂閱已刷新、Mihomo 正在運行、takeover
@@ -92,9 +101,11 @@ scripts/istoreos-real-scene.sh assert-update-ready
 # 從 LuCI 頁面執行一鍵更新，並在全部狀態轉移持續執行外部 oracle
 ```
 
-`scripts/istoreos-test-env.sh reset` 會替換整個 writable overlay；它不是現場保存方式。需要多次
-attempt 時，從相同 immutable firmware 建立各自 clone，並由上述 router source 重建真實訂閱。
-測後只清理該 attempt 的 VM／暫存證據，不修改正式路由器訂閱，也不把秘密寫入版控證據。
+`scripts/istoreos-test-env.sh reset` 會替換共用 VM 的整個 writable overlay；需要乾淨系統時才
+使用，並由上述 router source 重建真實訂閱。升級及其他需要先前狀態的轉移應保留同一份
+workspace。重置前先保存必要的原始證據、版本與 hash 到該輪驗收目錄；保留報告及日誌，
+不為每次 attempt 留存可開機磁碟。測後停止共用 VM、清理該輪暫存資料並記錄留下的產品
+狀態，保留 VM 供下輪使用；不修改正式路由器訂閱，也不把秘密寫入版控證據。
 guest SSH 使用 `.runtime/istoreos-qemu/known_hosts` 的 VM 專用信任記錄；reset 只移除這份記錄，
 不得修改使用者的全域 `known_hosts`。正式路由器 SSH 仍使用使用者既有的嚴格信任設定。
 
@@ -102,7 +113,7 @@ guest SSH 使用 `.runtime/istoreos-qemu/known_hosts` 的 VM 專用信任記錄�
 log、counter、packet capture 只用於解釋外部成功或失敗。若外部 oracle 沒有執行，該資料面
 結果就是 NOT_RUN；若 oracle 失敗，即使內部狀態全部顯示正常仍是 FAIL。
 
-驗收前先在同一可拋棄環境破壞一項必要路徑，確認 oracle 確實會失敗，再恢復候選進行正式
+驗收前先在同一共用 VM 破壞一項必要路徑，確認 oracle 確實會失敗，再恢復候選進行正式
 操作。這是測試敏感度檢查，不得把破壞後的預期失敗冒充產品負向能力 PASS。
 
 ## 執行

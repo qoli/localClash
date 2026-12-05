@@ -2,7 +2,11 @@
 set -euo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-runtime_dir="${LOCALCLASH_ISTOREOS_RUNTIME_DIR:-${repo_root}/.runtime/istoreos-qemu}"
+runtime_dir="${repo_root}/.runtime/istoreos-qemu"
+if [ -n "${LOCALCLASH_ISTOREOS_RUNTIME_DIR:-}" ] && [ "$LOCALCLASH_ISTOREOS_RUNTIME_DIR" != "$runtime_dir" ]; then
+	printf 'only the shared iStoreOS router VM is supported: %s; unset LOCALCLASH_ISTOREOS_RUNTIME_DIR\n' "$runtime_dir" >&2
+	exit 1
+fi
 
 # Keep the default image immutable and reproducible. Override all three values
 # together when deliberately testing another official iStoreOS build.
@@ -30,8 +34,8 @@ usage() {
 usage: scripts/istoreos-test-env.sh <command>
 
 commands:
-  prepare   Download and verify the pinned firmware, then create a qcow2 overlay
-  start     Start the isolated iStoreOS VM
+  prepare   Prepare the pinned firmware and the shared router's writable disk
+  start     Start or reuse the single persistent iStoreOS router VM
   wait      Wait until the LuCI HTTP endpoint answers
   status    Show the VM process and local endpoints
   console   Attach to the iStoreOS serial console (exit with Ctrl-C)
@@ -45,7 +49,7 @@ Local endpoints:
   Controller: http://127.0.0.1:${controller_port}/
   VNC:        vnc://127.0.0.1:$((5900 + vnc_display))
 
-Runtime files stay under:
+The single router environment stays under (per-run clones are not supported):
   ${runtime_dir}
 EOF
 }
@@ -187,6 +191,7 @@ status() {
 	else
 		printf 'state: stopped\n'
 	fi
+	printf 'runtime: %s\n' "$runtime_dir"
 	printf 'firmware: %s\n' "$firmware_name"
 	printf 'LuCI: http://127.0.0.1:%s/\n' "$luci_port"
 	printf 'SSH: ssh -p %s root@127.0.0.1 (after configuring root auth)\n' "$ssh_port"

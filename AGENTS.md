@@ -93,6 +93,13 @@ For iStoreOS test planning or release acceptance, start with
 Select tests by change impact. Keep results with the evidence for the versions
 actually tested.
 
+QEMU acceptance uses one persistent iStoreOS router at `.runtime/istoreos-qemu`,
+managed by `scripts/istoreos-test-env.sh`. Reuse it and run tests sequentially;
+do not create per-run VM clones, disk snapshots, LAN client VMs or WAN endpoint
+VMs. Keep reports and logs in the per-run acceptance directories. Use native
+host processes or existing physical devices for external oracles; mark a
+contract `NOT_RUN` when the single-router topology cannot exercise it.
+
 ## Durable Policy Constraints
 
 Keep subscriptions as proxy inputs, patches as routing intent, and generated
