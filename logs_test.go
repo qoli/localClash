@@ -17,4 +17,9 @@ func TestLogObservationFlagsDoNotBootstrapRuntime(t *testing.T) {
 	if err := run([]string{"logs", "collect", "--observe-interval", "0"}); err == nil || !strings.Contains(err.Error(), "interval") {
 		t.Fatalf("invalid interval=%v", err)
 	}
+	for _, value := range []string{"0", "-1h"} {
+		if err := run([]string{"logs", "observations", "--reward-half-life", value}); err == nil || !strings.Contains(err.Error(), "reward half-life must be positive") {
+			t.Fatalf("invalid half-life %s=%v", value, err)
+		}
+	}
 }

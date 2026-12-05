@@ -161,6 +161,7 @@ func queryServiceTraffic(s *store, dir string, f Filter, now time.Time, result *
 		return err
 	}
 	rows := map[string]*ServiceBandwidth{}
+	rewards := newBandwidthRewards(now, result.RewardPolicy)
 	previousBatch := map[string]uint64{}
 	err = s.visitTraffic(f.Since, f.Until, func(parts []Event) error {
 		if len(parts) == 0 {
@@ -202,6 +203,7 @@ func queryServiceTraffic(s *store, dir string, f Filter, now time.Time, result *
 			return nil
 		}
 		windows := map[string]map[uint64]*ServiceWindow{}
+		rewardWindows := map[rewardWindowKey]*BandwidthRewardEvidence{}
 		for _, e := range parts {
 			service, basis := resolver.resolve(e.Destination)
 			if !matchesTraffic(e, f, service) {
@@ -231,6 +233,7 @@ func queryServiceTraffic(s *store, dir string, f Filter, now time.Time, result *
 				if !f.Since.IsZero() && w.At.Before(f.Since) || !f.Until.IsZero() && !w.At.Before(f.Until) {
 					continue
 				}
+				rewards.add(rewardWindows, e, w, service, basis, resolver.hash)
 				v := windows[key][w.Sequence]
 				if v == nil {
 					v = &ServiceWindow{Sequence: w.Sequence, Start: w.Start, At: w.At, Duration: w.Duration}
@@ -244,6 +247,7 @@ func queryServiceTraffic(s *store, dir string, f Filter, now time.Time, result *
 				}
 			}
 		}
+		rewards.observeBatch(rewardWindows)
 		for key, bySequence := range windows {
 			sequences := make([]uint64, 0, len(bySequence))
 			for seq := range bySequence {
@@ -294,6 +298,7 @@ func queryServiceTraffic(s *store, dir string, f Filter, now time.Time, result *
 	if err != nil {
 		return err
 	}
+	result.BandwidthRewards = rewards.rows()
 	for _, r := range rows {
 		if r.SampleWindows == 0 {
 			continue

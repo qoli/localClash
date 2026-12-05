@@ -7,16 +7,17 @@ import (
 )
 
 type Filter struct {
-	Since         time.Time `json:"since,omitempty"`
-	Until         time.Time `json:"until,omitempty"`
-	Group         string    `json:"group,omitempty"`
-	Node          string    `json:"node,omitempty"`
-	Target        string    `json:"target,omitempty"`
-	Network       string    `json:"network,omitempty"`
-	CoreVersion   string    `json:"core_version,omitempty"`
-	SourceIP      string    `json:"source_ip,omitempty"`
-	Service       string    `json:"service,omitempty"`
-	IncludeEvents bool      `json:"-"`
+	Since          time.Time     `json:"since,omitempty"`
+	Until          time.Time     `json:"until,omitempty"`
+	Group          string        `json:"group,omitempty"`
+	Node           string        `json:"node,omitempty"`
+	Target         string        `json:"target,omitempty"`
+	Network        string        `json:"network,omitempty"`
+	CoreVersion    string        `json:"core_version,omitempty"`
+	SourceIP       string        `json:"source_ip,omitempty"`
+	Service        string        `json:"service,omitempty"`
+	RewardHalfLife time.Duration `json:"-"`
+	IncludeEvents  bool          `json:"-"`
 }
 
 type Summary struct {
@@ -57,13 +58,24 @@ type Result struct {
 	ServiceBandwidth         []ServiceBandwidth `json:"service_bandwidth"`
 	TrafficGaps              []TrafficGap       `json:"traffic_gaps"`
 	UnattributedTrafficParts uint64             `json:"unattributed_traffic_parts"`
+	RewardPolicy             RewardPolicy       `json:"reward_policy"`
+	BandwidthRewards         []BandwidthReward  `json:"bandwidth_rewards"`
 }
 
 func Query(dir string, filter Filter, now time.Time) (Result, error) {
+	policy, err := rewardPolicy(filter.RewardHalfLife)
+	if err != nil {
+		return Result{}, err
+	}
 	result := Result{SchemaVersion: SchemaVersion, GeneratedAt: now, Filter: filter, Rows: []Summary{}, Coverage: []Event{}, Gaps: []Event{},
 		ServiceBandwidth: []ServiceBandwidth{}, TrafficGaps: []TrafficGap{},
+		RewardPolicy: policy, BandwidthRewards: []BandwidthReward{},
 		Limitations: []string{"legacy controller log stream has no sequence numbers; total attempts and complete coverage are unknown", "no new log is not evidence of recovery", "observed no-reply threshold does not establish final connection failure", "throughput measures delivered payload, not link capacity or application demand; legacy phases can describe the same signal", "service traffic uses aligned approximately one-second windows; peaks are measured window means, not sub-second maxima", "no-download duration means sampled windows with tracked connections and no received payload; it does not prove an application stall", "source IP identifies the source visible to the router, not a permanent physical device; domain grouping does not prove application identity"}}
-	err := withStore(dir, false, func(s *store) error {
+	result.Limitations = append(result.Limitations,
+		"bandwidth rewards are advisory query results, not Smart weights; the default one-hour half-life is an adjustable initial model choice",
+		"a reported full chain is scoped to its runtime and is not a configuration fingerprint; do not transfer rewards between changed node configurations",
+		"positive source duration sums source-window durations, not wall time or proven saturation; future sample times and incomplete batches receive no bonus")
+	err = withStore(dir, false, func(s *store) error {
 		result.LastPoll = s.lastPoll
 		rows := map[string]*Summary{}
 		flows := map[string]map[string]map[string]time.Time{}

@@ -69,8 +69,8 @@ controller stream 沒有序號且可能丟事件，斷線、queue overflow、容
 只累計已關閉連線的結構化摘要，不重複加總可能重疊的低速窗口。`--events` 可查看每筆
 量測及來源時間；同一 flow 的不同時刻低速訊號分開保存，重讀同一訊號則去重。
 
-本階段只保存與查詢資料。時間衰減、地區倍率合成、UDP／TCP 作用範圍與權重套用需另行
-決定，不由這份表自動啟用。
+本階段只保存與查詢資料。下述帶寬建議分在查詢時計算新鮮度；地區倍率合成、Smart 權重
+套用與選路處置仍需另行決定，不由這份表自動啟用。
 
 ## 同來源、同服務的短時間合計
 
@@ -97,3 +97,51 @@ localclash logs observations --source-ip 192.0.2.10 --service figma.com --events
 part 不齊、時鐘欄位不一致的 batch 列入 `traffic_gaps`，不輸出該 batch 的合計速率或零速率停頓；漏掉整個 batch 時保留 batch 序號缺口，後續窗口不跨過缺口延續停頓。缺第一／最後整段、程序退出或未啟動 collector 的範圍仍不能證明完整。`--node`、`--group`、`--network` 篩選時只合計選中的代理鏈／協定子集。舊 UDP／30 秒每流事件保留原語意，不拿來填補逐秒合計。
 
 無下行只表示採樣窗口中有被追蹤的連線、沒有新增下載 bytes；使用者暫停、等待伺服器、keep-alive 與真正卡住都可能如此。應用是否成功載入或可操作仍需應用端／使用者的同時段結果，不能由路由器吞吐量直接判定。原始 archive 的 48 小時／32 MiB 政策不變；持久表新增短窗口會增加磁碟用量，需依實際流量管理空間，不能以 archive 保留期宣稱完整覆蓋。
+
+## 高帶寬實績的建議加分
+
+`logs observations` 同時輸出 `bandwidth_rewards` 外部建議表及 `reward_policy`。模型
+`positive_bandwidth_v1` 只讀既有持久樣本，在查詢時計算；不寫回資料庫、不產生 Smart
+權重，也不改 winner、選路、冷卻或連線。舊表不需遷移；原有 UDP 與帶寬彙總保持原語意。
+
+建議表按服務、TCP／UDP、**完整且有序的代理鏈**、Mihomo 版本與 runtime 分開。先合計
+同一來源、同一採樣窗口內，符合該服務／協定／完整鏈的 host 差量，再除以核心實測
+duration。不同裝置的峰值不相加，TCP 不繼承 UDP 的實績，`新加坡 via 美國` 的證據也
+不分別歸功於每一跳。DIRECT 可以保留實績；INNER 已由核心採樣器排除。同一服務總速率
+可能混合協定與出口，因此不直接拿 `service_bandwidth` 的峰值作為個別代理鏈的證據。
+
+每個完整窗口的原始建議分為實測下載 **MB/s**（十進位，1 MB = 1,000,000 bytes），
+1 MB/s 對應 1 分。以該窗口實際結束時間計算證據年齡，再取新鮮度折算後最強的一筆：
+
+```text
+窗口分 = (download_bytes_per_second / 1,000,000) × 2 ^ (-證據年齡 / 半衰期)
+建議加分 = max(該服務／協定／完整鏈各來源窗口的窗口分)
+```
+
+半衰期預設 **1 小時**，是供後續觀察調整的初始模型選擇，不是已證實的最佳參數。
+`--reward-half-life` 可指定正數 duration，每次結果明列生效值。例如 20 MB/s 的證據在
+一小時後提供 10 分；同時若有新取得的 12 MB/s 證據，建議改取該筆 12 分，歷史峰值仍
+保留為 20 MB/s。沒有速度門檻、筆數門檻或負分；低速、空閒不會扣分，也不會刷新舊高峰
+的證據時間。多筆樣本只增加可檢視的支持資料，不按日誌行數疊加分數。
+
+```sh
+localclash logs observations --service figma.com --network tcp --reward-half-life 1h --json
+```
+
+每列包含 `recommended_bonus_points`、本次採用證據的 `undecayed_bonus_points`、
+`freshness.evidence_age` 與 `freshness.factor`。`supporting_evidence` 保存被採用窗口的
+原始小數秒時間、duration、來源 IP、實收 bytes、速率、連線數、host、batch／window
+sequence 和原始 `event_ids`；可用 `--events` 查回來源 part。`historical_peak` 單獨
+保存未衰減的最高實績，不能把它的時間換成 `last_observed_at`。
+
+`observed_sources`、`observed_source_windows`、`positive_source_windows` 和
+`positive_source_duration` 讓使用者檢視支持資料規模；時長是各來源窗口時長的總和，
+不是牆鐘經過時間，也不證明整段鏈路飽和。part 不齊或時鐘欄位不一致的 batch 不參與
+加分；未來時間的窗口列入 `future_source_windows`，在查詢時間到達前不給分。缺代理鏈
+或沒有可用正向證據時維持中立，`supporting_evidence`、`freshness` 為 null。
+
+鏈名稱仍缺配置指紋，`chain_identity_basis: reported_chain_within_runtime` 與
+`missing: [chain_configuration_fingerprint]` 明示這項限制：runtime 隔離不等於證明
+同名節點配置永遠不變，也不能把分數轉移到改名／換訂閱後的出口。服務 mapping SHA
+同樣保留以便對照分類變更。實績表示這條鏈在當時至少傳送了這些資料，不能由此保證
+應用成功、可用容量上限或目前需求；此階段不把建議分套用到 Smart。

@@ -70,6 +70,7 @@ func runLogs(args []string) error {
 		version := fs.String("core-version", "", "exact Mihomo core version")
 		sourceIP := fs.String("source-ip", "", "source IP visible to the router")
 		service := fs.String("service", "", "exact observed service domain or configured name")
+		rewardHalfLife := fs.Duration("reward-half-life", smartobserve.DefaultRewardHalfLife, "advisory bandwidth reward freshness half-life (does not apply Smart weights)")
 		events := fs.Bool("events", false, "include individual observations")
 		if err := fs.Parse(args[1:]); err != nil {
 			return err
@@ -77,7 +78,10 @@ func runLogs(args []string) error {
 		if fs.NArg() != 0 {
 			return errors.New("logs observations does not accept positional arguments")
 		}
-		filter := smartobserve.Filter{Group: *group, Node: *node, Target: *target, Network: *network, CoreVersion: *version, SourceIP: *sourceIP, Service: *service, IncludeEvents: *events}
+		if *rewardHalfLife <= 0 {
+			return errors.New("reward half-life must be positive")
+		}
+		filter := smartobserve.Filter{Group: *group, Node: *node, Target: *target, Network: *network, CoreVersion: *version, SourceIP: *sourceIP, Service: *service, RewardHalfLife: *rewardHalfLife, IncludeEvents: *events}
 		for _, value := range []struct {
 			input string
 			dst   *time.Time
