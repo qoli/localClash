@@ -74,10 +74,11 @@ func (f *smartFixture) serve(t *testing.T) {
 		f.requests = append(f.requests, r.URL.Path)
 		switch {
 		case r.URL.Path == "/repos/"+smartRepository+"/releases":
-			if r.URL.Query().Get("per_page") != "1" {
-				t.Error("Smart latest must request only the newest release")
-			}
-			json.NewEncoder(w).Encode([]release{{TagName: "draft", Draft: true}, f.release, {TagName: "older-stable"}})
+			json.NewEncoder(w).Encode([]map[string]any{
+				{"tag_name": "older-stable", "published_at": "2026-12-03T12:00:00Z"},
+				{"tag_name": "draft", "draft": true},
+				{"tag_name": f.release.TagName, "prerelease": f.release.Prerelease, "published_at": "2026-12-04T23:51:35Z"},
+			})
 		case r.URL.Path == "/repos/"+smartRepository+"/releases/tags/"+f.release.TagName:
 			json.NewEncoder(w).Encode(f.release)
 		case strings.HasPrefix(r.URL.Path, "/assets/"):
@@ -124,7 +125,7 @@ func TestSmartDownloadUsesMaintenanceCatalog(t *testing.T) {
 				got.Provenance.Repository != smartRepository || !got.Provenance.Prerelease || got.Provenance.BinarySHA != smartSHA(f.binary) {
 				t.Fatalf("Smart selection = %+v, provenance=%+v", got, got.Provenance)
 			}
-			if want := []string{"/repos/" + smartRepository + "/releases", "/assets/catalog.json"}; !reflect.DeepEqual(f.requests, want) {
+			if want := []string{"/repos/" + smartRepository + "/releases", "/repos/" + smartRepository + "/releases/tags/smart-test", "/assets/catalog.json"}; !reflect.DeepEqual(f.requests, want) {
 				t.Fatalf("dry-run requests = %v, want %v", f.requests, want)
 			}
 		})
@@ -215,7 +216,7 @@ func TestSmartDownloadIntegrityFailuresPreserveCurrentCore(t *testing.T) {
 				t.Fatalf("failure replaced existing executable: %q", got)
 			}
 			for _, request := range f.requests {
-				if strings.Contains(request, "/tags/") || strings.Contains(request, "mihomo-Alpha") {
+				if strings.Contains(request, "/tags/") && request != "/repos/"+smartRepository+"/releases/tags/smart-test" || strings.Contains(request, "mihomo-Alpha") {
 					t.Fatalf("failed new release selected another source: %v", f.requests)
 				}
 			}

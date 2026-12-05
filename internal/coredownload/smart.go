@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"localclash/internal/updatehttp"
 )
@@ -191,34 +192,18 @@ func downloadSmart(ctx context.Context, opts Options) (Result, error) {
 }
 
 func fetchSmartRelease(ctx context.Context, version string) (release, error) {
-	endpoint := "https://api.github.com/repos/" + smartRepository + "/releases"
-	if version != "latest" {
-		endpoint += "/tags/" + url.PathEscape(version)
-	} else {
-		// Public, unauthenticated releases omit drafts. Request only the newest
-		// entry rather than all 134 assets for each historical release on a router.
-		endpoint += "?per_page=1"
+	if version == "latest" {
+		var err error
+		version, err = latestSmartReleaseTag(ctx)
+		if err != nil {
+			return release{}, err
+		}
 	}
+	endpoint := "https://api.github.com/repos/" + smartRepository + "/releases/tags/" + url.PathEscape(version)
 	var selected release
 	err := readSmartResponse(ctx, endpoint, func(body io.Reader) error {
-		if version != "latest" {
-			var rel release
-			if err := json.NewDecoder(body).Decode(&rel); err != nil {
-				return fmt.Errorf("Smart release %s: %w", version, err)
-			}
-			selected = rel
-			return nil
-		}
-		// A malformed newest release must not cause selection of an older build.
-		var releases []release
-		if err := json.NewDecoder(body).Decode(&releases); err != nil {
-			return fmt.Errorf("Smart release list: %w", err)
-		}
-		for _, rel := range releases {
-			if !rel.Draft {
-				selected = rel
-				break
-			}
+		if err := json.NewDecoder(body).Decode(&selected); err != nil {
+			return fmt.Errorf("Smart release %s: %w", version, err)
 		}
 		return nil
 	})
@@ -228,10 +213,107 @@ func fetchSmartRelease(ctx context.Context, version string) (release, error) {
 	if selected.TagName == "" || selected.Draft {
 		return release{}, fmt.Errorf("no published Smart release for %q in %s", version, smartRepository)
 	}
-	if version != "latest" && selected.TagName != version {
+	if selected.TagName != version {
 		return release{}, fmt.Errorf("Smart release tag mismatch: requested %s, received %s", version, selected.TagName)
 	}
 	return selected, nil
+}
+
+type smartReleaseCandidate struct {
+	tagName     string
+	id          int64
+	publishedAt time.Time
+}
+
+func (r smartReleaseCandidate) newerThan(other smartReleaseCandidate) bool {
+	return r.publishedAt.After(other.publishedAt) ||
+		(r.publishedAt.Equal(other.publishedAt) && r.id > other.id)
+}
+
+func latestSmartReleaseTag(ctx context.Context) (string, error) {
+	var latest smartReleaseCandidate
+	for page := 1; ; page++ {
+		// GitHub's list order need not match publication time. Follow every
+		// linked page, including Alpha releases, before choosing a tag.
+		endpoint := fmt.Sprintf("https://api.github.com/repos/%s/releases?per_page=100&page=%d", smartRepository, page)
+		var candidate smartReleaseCandidate
+		var hasNext bool
+		err := readSmartResponseWithHeaders(ctx, endpoint, func(body io.Reader, header http.Header) error {
+			var err error
+			candidate, err = decodeSmartReleasePage(body)
+			hasNext = smartReleaseHasNextPage(header)
+			return err
+		})
+		if err != nil {
+			return "", fmt.Errorf("Smart release list page %d: %w", page, err)
+		}
+		if candidate.tagName != "" && (latest.tagName == "" || candidate.newerThan(latest)) {
+			latest = candidate
+		}
+		if !hasNext {
+			break
+		}
+	}
+	if latest.tagName == "" {
+		return "", fmt.Errorf("no published Smart release for %q in %s", "latest", smartRepository)
+	}
+	return latest.tagName, nil
+}
+
+func decodeSmartReleasePage(body io.Reader) (smartReleaseCandidate, error) {
+	decoder := json.NewDecoder(body)
+	start, err := decoder.Token()
+	if err != nil {
+		return smartReleaseCandidate{}, err
+	}
+	if start != json.Delim('[') {
+		return smartReleaseCandidate{}, fmt.Errorf("expected a release array")
+	}
+	var latest smartReleaseCandidate
+	for decoder.More() {
+		// Stream only selection metadata: each release has a large asset list
+		// that the router only needs for the winning tag.
+		var row struct {
+			ID          int64  `json:"id"`
+			TagName     string `json:"tag_name"`
+			Draft       bool   `json:"draft"`
+			PublishedAt string `json:"published_at"`
+		}
+		if err := decoder.Decode(&row); err != nil {
+			return smartReleaseCandidate{}, err
+		}
+		if row.Draft {
+			continue
+		}
+		if row.TagName == "" {
+			return smartReleaseCandidate{}, fmt.Errorf("published Smart release lacks tag_name")
+		}
+		publishedAt, err := time.Parse(time.RFC3339, row.PublishedAt)
+		if err != nil || publishedAt.IsZero() {
+			return smartReleaseCandidate{}, fmt.Errorf("Smart release %s has invalid published_at %q", row.TagName, row.PublishedAt)
+		}
+		candidate := smartReleaseCandidate{tagName: row.TagName, id: row.ID, publishedAt: publishedAt}
+		if latest.tagName == "" || candidate.newerThan(latest) {
+			latest = candidate
+		}
+	}
+	if _, err := decoder.Token(); err != nil {
+		return smartReleaseCandidate{}, err
+	}
+	return latest, nil
+}
+
+func smartReleaseHasNextPage(header http.Header) bool {
+	for _, value := range header.Values("Link") {
+		for _, link := range strings.Split(value, ",") {
+			for _, param := range strings.Split(link, ";")[1:] {
+				if strings.TrimSpace(param) == `rel="next"` {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }
 
 func namedSmartAsset(rel release, name string) (asset, error) {
@@ -275,6 +357,12 @@ func validHex(value string, length int) bool {
 // Retry a broken proxy transfer on the ordinary routes. Decoder, checksum and
 // local storage errors are terminal. Each consumer starts over on a new body.
 func readSmartResponse(ctx context.Context, endpoint string, consume func(io.Reader) error) error {
+	return readSmartResponseWithHeaders(ctx, endpoint, func(body io.Reader, _ http.Header) error {
+		return consume(body)
+	})
+}
+
+func readSmartResponseWithHeaders(ctx context.Context, endpoint string, consume func(io.Reader, http.Header) error) error {
 	var lastErr error
 	for ctx, candidate := range updatehttp.Candidates(ctx, endpoint, downloadCandidates(endpoint)) {
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, candidate, nil)
@@ -285,7 +373,7 @@ func readSmartResponse(ctx context.Context, endpoint string, consume func(io.Rea
 		fmt.Fprintf(os.Stderr, "download: requesting Smart %s\n", candidate)
 		resp, err := updatehttp.Do(httpClient(), req)
 		if err == nil && resp.StatusCode >= 200 && resp.StatusCode < 300 {
-			err = consume(resp.Body)
+			err = consume(resp.Body, resp.Header)
 			resp.Body.Close()
 			if ctx.Err() != nil {
 				return ctx.Err()
