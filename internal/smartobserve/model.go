@@ -17,6 +17,10 @@ import (
 const SchemaVersion = 1
 const Prefix = "[SmartObservation] "
 
+// A distinct marker lets older UDP-only consumers ignore bandwidth events
+// rather than stop collection on an unknown structured event.
+const ThroughputPrefix = "[SmartThroughput] "
+
 // Event keeps occurrence and receipt separate. Empty identity/version and nil
 // counters mean unknown, never a successful attempt or a zero measurement.
 type Event struct {
@@ -50,6 +54,8 @@ type Event struct {
 	RangeStart      *time.Time `json:"range_start,omitempty"`
 	RangeEnd        *time.Time `json:"range_end,omitempty"`
 	Reason          string     `json:"reason,omitempty"`
+	Observation     *uint64    `json:"observation,omitempty"`
+	Bandwidth       *Bandwidth `json:"bandwidth,omitempty"`
 	Missing         []string   `json:"missing,omitempty"`
 	Source          string     `json:"source"`
 }
@@ -70,8 +76,14 @@ func finish(e Event, received time.Time, source string) (Event, error) {
 	if e.OriginalAt == "" {
 		e.OriginalAt = e.At.Format("2006-01-02T15:04:05.000000000Z07:00")
 	}
-	if e.FlowID != "" {
+	if (e.Event == "throughput_signal" || e.Event == "throughput_window") && e.FlowID != "" {
+		// Signals may recur during one connection; lifecycle events remain once
+		// per flow so existing databases keep their original deduplication keys.
+		e.ID = digest([]string{e.CoreVersion, e.Group, e.FlowID, e.Event, e.OriginalAt, e.Reason})
+	} else if e.FlowID != "" {
 		e.ID = digest([]string{e.CoreVersion, e.Group, e.FlowID, e.Event})
+	} else if e.Bandwidth != nil {
+		e.ID = digest([]any{e.Event, e.OriginalAt, e.Group, e.Node, e.Destination, e.Network, e.Duration, e.UploadedBytes, e.DownloadedBytes, e.Reason, e.Observation, e.Bandwidth})
 	} else {
 		e.ID = digest([]any{e.Event, e.At.Format(time.RFC3339Nano), e.Group, e.Node, e.Destination, e.Duration, e.UploadedBytes, e.Until, e.Reason})
 	}
@@ -95,7 +107,7 @@ var logMessage = regexp.MustCompile(`(?:^|\s)msg=("(?:[^"\\]|\\.)*")`)
 // Parse accepts controller payloads and logrus text. The controller's legacy
 // payload has no occurrence timestamp; receipt is explicitly labeled instead.
 func Parse(message string, received time.Time, source, version string) (*Event, error) {
-	if !strings.Contains(message, Prefix) && !strings.Contains(message, "[SmartMonitor] Denied unanswered UDP exit:") {
+	if !strings.Contains(message, Prefix) && !strings.Contains(message, ThroughputPrefix) && !strings.Contains(message, "[SmartMonitor]") {
 		return nil, nil
 	}
 	at, basis := received, "received"
@@ -117,21 +129,32 @@ func Parse(message string, received time.Time, source, version string) (*Event, 
 		}
 		message = decoded
 	}
-	if i := strings.Index(message, Prefix); i >= 0 {
+	wirePrefix := Prefix
+	if strings.Contains(message, ThroughputPrefix) {
+		wirePrefix = ThroughputPrefix
+	}
+	if i := strings.Index(message, wirePrefix); i >= 0 {
 		var e Event
-		if err := json.Unmarshal([]byte(message[i+len(Prefix):]), &e); err != nil {
+		if err := json.Unmarshal([]byte(message[i+len(wirePrefix):]), &e); err != nil {
 			return nil, fmt.Errorf("decode Smart observation: %w", err)
 		}
 		var original struct {
 			At string `json:"at"`
 		}
-		_ = json.Unmarshal([]byte(message[i+len(Prefix):]), &original)
+		_ = json.Unmarshal([]byte(message[i+len(wirePrefix):]), &original)
 		e.OriginalAt = original.At
-		if e.FlowID == "" || e.Group == "" || e.Node == "" || e.Network != "udp" || e.CoreVersion == "" {
-			return nil, errors.New("structured Smart observation lacks flow, group, node, UDP network or core version")
+		if e.FlowID == "" || e.Group == "" || e.Node == "" || e.CoreVersion == "" {
+			return nil, errors.New("structured Smart observation lacks flow, group, node or core version")
 		}
 		switch e.Event {
 		case "association_opened", "first_write", "first_reply", "no_reply", "association_closed":
+			if e.Network != "udp" {
+				return nil, errors.New("UDP lifecycle observation requires UDP network")
+			}
+		case "throughput_signal", "throughput_window", "throughput_summary":
+			if err := validateBandwidth(e); err != nil {
+				return nil, err
+			}
 		default:
 			return nil, fmt.Errorf("unknown Smart observation event %q", e.Event)
 		}
@@ -140,7 +163,7 @@ func Parse(message string, received time.Time, source, version string) (*Event, 
 	}
 	m := legacyUDP.FindStringSubmatch(message)
 	if m == nil {
-		return nil, nil
+		return parseLegacyThroughput(message, at, originalAt, basis, received, source, version)
 	}
 	upload, err := strconv.ParseInt(m[6], 10, 64)
 	if err != nil {

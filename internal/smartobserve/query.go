@@ -18,26 +18,27 @@ type Filter struct {
 }
 
 type Summary struct {
-	Group                  string    `json:"group"`
-	Node                   string    `json:"node"`
-	NodeFingerprint        string    `json:"node_fingerprint,omitempty"`
-	CoreVersion            string    `json:"core_version"`
-	Target                 string    `json:"target"`
-	Destination            string    `json:"destination"`
-	Network                string    `json:"network"`
-	AddressFamily          string    `json:"address_family,omitempty"`
-	FirstAt                time.Time `json:"first_at"`
-	LastAt                 time.Time `json:"last_at"`
-	EvidenceAge            string    `json:"evidence_age"`
-	ObservedAssociations   *uint64   `json:"observed_associations"`
-	ObservedSentFlows      *uint64   `json:"observed_sent_flows"`
-	ObservedRepliedFlows   *uint64   `json:"observed_replied_flows"`
-	ObservedNoReplyFlows   *uint64   `json:"observed_no_reply_flows"`
-	ObservedClosedFlows    *uint64   `json:"observed_closed_flows"`
-	ObservedLateReplyFlows *uint64   `json:"observed_late_reply_flows"`
-	CooldownEvents         uint64    `json:"cooldown_events"`
-	AttemptTotal           *uint64   `json:"attempt_total"`
-	Missing                []string  `json:"missing"`
+	Group                  string            `json:"group"`
+	Node                   string            `json:"node"`
+	NodeFingerprint        string            `json:"node_fingerprint,omitempty"`
+	CoreVersion            string            `json:"core_version"`
+	Target                 string            `json:"target"`
+	Destination            string            `json:"destination"`
+	Network                string            `json:"network"`
+	AddressFamily          string            `json:"address_family,omitempty"`
+	FirstAt                time.Time         `json:"first_at"`
+	LastAt                 time.Time         `json:"last_at"`
+	EvidenceAge            string            `json:"evidence_age"`
+	ObservedAssociations   *uint64           `json:"observed_associations"`
+	ObservedSentFlows      *uint64           `json:"observed_sent_flows"`
+	ObservedRepliedFlows   *uint64           `json:"observed_replied_flows"`
+	ObservedNoReplyFlows   *uint64           `json:"observed_no_reply_flows"`
+	ObservedClosedFlows    *uint64           `json:"observed_closed_flows"`
+	ObservedLateReplyFlows *uint64           `json:"observed_late_reply_flows"`
+	CooldownEvents         uint64            `json:"cooldown_events"`
+	Bandwidth              *BandwidthSummary `json:"bandwidth,omitempty"`
+	AttemptTotal           *uint64           `json:"attempt_total"`
+	Missing                []string          `json:"missing"`
 }
 
 type Result struct {
@@ -55,7 +56,7 @@ type Result struct {
 
 func Query(dir string, filter Filter, now time.Time) (Result, error) {
 	result := Result{SchemaVersion: SchemaVersion, GeneratedAt: now, Filter: filter, Rows: []Summary{}, Coverage: []Event{}, Gaps: []Event{},
-		Limitations: []string{"controller log stream has no sequence numbers; total attempts and complete coverage are unknown", "no new log is not evidence of recovery", "observed no-reply threshold does not establish final connection failure"}}
+		Limitations: []string{"controller log stream has no sequence numbers; total attempts and complete coverage are unknown", "no new log is not evidence of recovery", "observed no-reply threshold does not establish final connection failure", "throughput measures delivered payload, not link capacity or application demand; legacy phases can describe the same signal"}}
 	err := withStore(dir, false, func(s *store) error {
 		result.LastPoll = s.lastPoll
 		rows := map[string]*Summary{}
@@ -91,7 +92,13 @@ func Query(dir string, filter Filter, now time.Time) (Result, error) {
 			if e.Event == "cooldown" {
 				r.CooldownEvents++
 			}
-			if e.FlowID != "" {
+			if e.Bandwidth != nil {
+				if r.Bandwidth == nil {
+					r.Bandwidth = &BandwidthSummary{}
+				}
+				r.Bandwidth.observe(e)
+			}
+			if e.FlowID != "" && e.Bandwidth == nil {
 				if flows[key] == nil {
 					flows[key] = map[string]map[string]time.Time{}
 				}

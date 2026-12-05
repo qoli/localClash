@@ -42,5 +42,32 @@ controller stream 沒有序號且可能丟事件，斷線、queue overflow、容
 沒有新告警不表示恢復；舊事件不自動轉成當前故障。未取得的出口連線指紋留空並列於
 `missing`，節點名稱不作為跨訂閱變更的永久身分。
 
+帶寬觀測也使用同一表與輪詢，不依賴 YouTube 名單。新增的 `[SmartThroughput]` JSON 事件為
+`throughput_window`、`throughput_signal` 與 `throughput_summary`，涵蓋經 Smart 的非內部 TCP／UDP 連線及
+其他端口。每 30 秒對有傳輸活動的窗口記錄 byte 差量與均速，持續平坦但偏慢的長連線也有
+速度基線；此週期選擇對齊 collector 的預設輪詢，不另加 timer。signal 記錄持續下載低速
+或相對速率下降的實測窗口；summary 在連線關閉時記錄總上傳／
+下載 bytes、完整生命週期均速及 tracker 峰值（單位均為 bytes/s），並保留採樣中有下行及
+無下行時長。`bandwidth.window_start`、`duration` 及 `at` 描述速率分母；摘要的
+`rate_basis: connection_lifetime` 包含停頓，不能與短窗口均速混用。收不到 tracker 就不補
+零。峰值的 `peak_rate_basis: tracker_lifetime` 表示 tracker 的整段連線峰值，並非該窗口的
+峰值。完全沒有傳輸活動的窗口略過；本階段仍沒有全部下載的速度分布或完整分母。
+有下行時長是採樣窗口內 byte counter 有增加的時間，不能當作 socket 真正忙碌時間。
+`duration` 依核心單調時鐘量測；校時時仍保留原始牆鐘時間，不以兩個時間戳差改寫速率。
+獨立標記讓舊版 UDP-only 收集器忽略帶寬事件，仍可正常收集原有 UDP 事件。
+
+低速窗口沿用核心既有的 16 KiB/s、2.5 秒及最少 16 KiB 下行量；相對下降沿用連續兩個
+完整窗口低於該連線參考速率 75% 的算法。只有持續有下行、下載主導的流量建立證據；
+無下行窗口重置判定。這些是記錄條件，不是應用所需碼率或可用鏈路容量，也無法由無下行
+判定是播放器暫停、伺服器停頓或網路故障。新增觀測不更改既有主動處置資格及選路。
+
+舊 `Observed low throughput`、`Throughput evidence`、`Suspect active connection`、
+`Confirmed active degradation` 各保存為獨立 legacy phase。缺 flow_id／協定／版本時
+保留未知，不能把幾個 phase 相加當作低速連線數，也不能把舊 evidence 中未填入的零速率
+當成實測零。可從原有 bytes/duration 計算窗口均速；原始僅有速率的欄位標記為
+`legacy_rounded`。查詢的 `bandwidth` 計數與 UDP 生命週期計數分開；彙總的下載 bytes
+只累計已關閉連線的結構化摘要，不重複加總可能重疊的低速窗口。`--events` 可查看每筆
+量測及來源時間；同一 flow 的不同時刻低速訊號分開保存，重讀同一訊號則去重。
+
 本階段只保存與查詢資料。時間衰減、地區倍率合成、UDP／TCP 作用範圍與權重套用需另行
 決定，不由這份表自動啟用。
