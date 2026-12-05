@@ -176,6 +176,20 @@ func TestStreamPersistsExistingDebugWithoutMutatingConfig(t *testing.T) {
 	}
 }
 
+func TestStructuredTrafficAndThroughputRedactionKeepsJSON(t *testing.T) {
+	for _, prefix := range []string{"[TrafficSample] ", "[SmartThroughput] "} {
+		input := prefix + `{"chains":["edge password=private"],"secret":"private","windows":[{"download":20000000}]}`
+		got := redact(input)
+		var decoded map[string]any
+		if err := json.Unmarshal([]byte(strings.TrimPrefix(got, prefix)), &decoded); err != nil {
+			t.Fatalf("invalid redacted JSON: %s", got)
+		}
+		if strings.Contains(got, "private") || decoded["windows"] == nil {
+			t.Fatalf("redaction lost evidence or leaked data: %s", got)
+		}
+	}
+}
+
 func TestCollectorNoControllerAndCancellation(t *testing.T) {
 	dir := t.TempDir()
 	ctx, cancel := context.WithCancel(context.Background())

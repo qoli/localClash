@@ -25,13 +25,14 @@ var authSecret = regexp.MustCompile(`(?i)(authorization[=: ]+)(?:(?:bearer|basic
 var urlCredentials = regexp.MustCompile(`(?i)(https?://)[^\s/@]+@`)
 
 func redact(s string) string {
-	const prefix = "[SmartObservation] "
-	if i := strings.Index(s, prefix); i >= 0 {
-		var value any
-		if json.Unmarshal([]byte(s[i+len(prefix):]), &value) == nil {
-			data, err := json.Marshal(redactJSON(value))
-			if err == nil {
-				return s[:i] + prefix + string(data)
+	for _, prefix := range []string{"[SmartObservation] ", "[SmartThroughput] ", "[TrafficSample] "} {
+		if i := strings.Index(s, prefix); i >= 0 {
+			var value any
+			if json.Unmarshal([]byte(s[i+len(prefix):]), &value) == nil {
+				data, err := json.Marshal(redactJSON(value))
+				if err == nil {
+					return s[:i] + prefix + string(data)
+				}
 			}
 		}
 	}

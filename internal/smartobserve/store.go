@@ -85,6 +85,13 @@ func withStore(dir string, write bool, fn func(*store) error) error {
 		}
 	}
 	run := func(tx *bolt.Tx) error {
+		if write {
+			for _, name := range [][]byte{trafficBatchBucket, trafficTimeBucket} {
+				if _, err := tx.CreateBucketIfNotExists(name); err != nil {
+					return err
+				}
+			}
+		}
 		for _, name := range [][]byte{eventBucket, timeBucket, cursorBucket, metaBucket, statusBucket} {
 			if tx.Bucket(name) == nil {
 				return fmt.Errorf("observation database lacks bucket %s", name)
@@ -137,6 +144,9 @@ func (s *store) append(events []Event, position *cursor) (int, error) {
 			if err := json.Unmarshal(existing, &old); err != nil {
 				return added, err
 			}
+			if e.Traffic != nil && digest([]any{old.SourceIP, old.Destination, old.Network, old.Traffic}) != digest([]any{e.SourceIP, e.Destination, e.Network, e.Traffic}) {
+				return added, fmt.Errorf("conflicting traffic sample part %s", e.ID)
+			}
 			if old.CoreVersion != "" && e.CoreVersion != "" && old.CoreVersion != e.CoreVersion {
 				return added, fmt.Errorf("conflicting core versions for observation %s", e.ID)
 			}
@@ -165,6 +175,11 @@ func (s *store) append(events []Event, position *cursor) (int, error) {
 		}
 		if err := s.tx.Bucket(timeBucket).Put([]byte(indexTime(e.At)+"/"+e.ID), key); err != nil {
 			return added, err
+		}
+		if e.Traffic != nil {
+			if err := s.indexTraffic(e); err != nil {
+				return added, err
+			}
 		}
 		if e.Event == "coverage" || e.Event == "gap" || e.Event == "stream_state" {
 			if err := s.tx.Bucket(statusBucket).Put(key, []byte{1}); err != nil {

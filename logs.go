@@ -68,6 +68,8 @@ func runLogs(args []string) error {
 		target := fs.String("target", "", "exact target or destination")
 		network := fs.String("network", "", "network, for example udp")
 		version := fs.String("core-version", "", "exact Mihomo core version")
+		sourceIP := fs.String("source-ip", "", "source IP visible to the router")
+		service := fs.String("service", "", "exact observed service domain or configured name")
 		events := fs.Bool("events", false, "include individual observations")
 		if err := fs.Parse(args[1:]); err != nil {
 			return err
@@ -75,7 +77,7 @@ func runLogs(args []string) error {
 		if fs.NArg() != 0 {
 			return errors.New("logs observations does not accept positional arguments")
 		}
-		filter := smartobserve.Filter{Group: *group, Node: *node, Target: *target, Network: *network, CoreVersion: *version, IncludeEvents: *events}
+		filter := smartobserve.Filter{Group: *group, Node: *node, Target: *target, Network: *network, CoreVersion: *version, SourceIP: *sourceIP, Service: *service, IncludeEvents: *events}
 		for _, value := range []struct {
 			input string
 			dst   *time.Time

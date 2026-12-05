@@ -71,3 +71,29 @@ controller stream 沒有序號且可能丟事件，斷線、queue overflow、容
 
 本階段只保存與查詢資料。時間衰減、地區倍率合成、UDP／TCP 作用範圍與權重套用需另行
 決定，不由這份表自動啟用。
+
+## 同來源、同服務的短時間合計
+
+`[TrafficSample]` schema 1 由 Mihomo statistic manager 既有約一秒 tick 讀取外部 TCP／UDP tracker，包含 DIRECT；不依賴是否選中 Smart，不計 INNER 或不向 manager 記帳的內部 tracker。核心保留來源 IP、實際 host、協定及完整代理鏈；服務分類只由 LocalClash 執行。各連線的 bytes 差量共用 window sequence、起訖時間與單調時鐘 duration，先合計同一窗口的 bytes 再除以 duration；不相加各流 lifetime peak。新事件不觸發選路、權重、冷卻或關閉。
+
+約一秒的原始窗口每 30 秒封裝成多個 part。`runtime_id`、`batch_sequence`、`part_index`、`part_count` 用於去重及檢查漏資料；tracker 在 tick 前關閉時也保存最後差量。仍有連線但沒有收到下行的窗口保留零，無連線時不補停頓。程序退出前尚未封裝的資料可能遺失；解析度與排程抖動由實際 duration 呈現，無法重建一秒以下的真正瞬時峰值。這些新輸出同樣需要 `logs collect` 的 debug controller 訂閱，無須改 stdout log-level。
+
+`logs observations` 的 `service_bandwidth` 依路由器所見的來源 IP、服務、Mihomo 版本及 runtime 分組。`--events` 提供逐窗口速率、同時連線數與各 host／協定／代理鏈差量；另有已觀測下載／上傳總量、峰值及其時間、最後速率、已觀測時長、無下行時長、最長連續無下行時長。查詢時間按窗口結束時間（since 包含、until 不包含），不按延後封裝／收取時間。單條連線在窗口內曾存在即計入該窗口連線數，不等於窗口結束瞬間的連線數。
+
+```sh
+localclash logs observations --source-ip 192.0.2.10 --service figma.com --events --json
+```
+
+預設服務以 Public Suffix List 的可註冊主網域分組，例如 `www.figma.com` 與 `static.figma.com` 同屬 `figma.com`；共享託管平台的不同租戶保持分開，僅有目的 IP 時使用 IP。來源缺失或目的地不明的 part 保留原文並列於 `unattributed_traffic_parts`，不把所有未知裝置混成一台。來源 IP 不是永久裝置 ID；NAT、IPv4／IPv6 或 DHCP 改址仍需外部裝置對照。
+
+跨主網域服務可在觀測目錄的 `services.json` 明確指定（只影響觀測查詢）：
+
+```json
+[{"name":"Figma","domains":["figma.com","figma.site","figma.app"]}]
+```
+
+查詢使用最長網域後綴匹配，重複後綴視為歸屬衝突；結果保留 `service_basis` 和 mapping SHA。不以同一出口 IP、寬泛 GeoSite 規則或同時出現就判定兩個服務相同。變更 mapping 可以重新分類既有原始樣本，不改歷史 byte 差量。
+
+part 不齊、時鐘欄位不一致的 batch 列入 `traffic_gaps`，不輸出該 batch 的合計速率或零速率停頓；漏掉整個 batch 時保留 batch 序號缺口，後續窗口不跨過缺口延續停頓。缺第一／最後整段、程序退出或未啟動 collector 的範圍仍不能證明完整。`--node`、`--group`、`--network` 篩選時只合計選中的代理鏈／協定子集。舊 UDP／30 秒每流事件保留原語意，不拿來填補逐秒合計。
+
+無下行只表示採樣窗口中有被追蹤的連線、沒有新增下載 bytes；使用者暫停、等待伺服器、keep-alive 與真正卡住都可能如此。應用是否成功載入或可操作仍需應用端／使用者的同時段結果，不能由路由器吞吐量直接判定。原始 archive 的 48 小時／32 MiB 政策不變；持久表新增短窗口會增加磁碟用量，需依實際流量管理空間，不能以 archive 保留期宣稱完整覆蓋。

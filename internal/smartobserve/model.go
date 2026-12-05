@@ -24,40 +24,41 @@ const ThroughputPrefix = "[SmartThroughput] "
 // Event keeps occurrence and receipt separate. Empty identity/version and nil
 // counters mean unknown, never a successful attempt or a zero measurement.
 type Event struct {
-	SchemaVersion   int        `json:"schema_version"`
-	ID              string     `json:"id"`
-	Event           string     `json:"event"`
-	At              time.Time  `json:"at"`
-	OriginalAt      string     `json:"original_at"`
-	ReceivedAt      time.Time  `json:"received_at"`
-	TimeBasis       string     `json:"time_basis"`
-	CoreVersion     string     `json:"core_version,omitempty"`
-	ConfigSHA256    string     `json:"config_sha256,omitempty"`
-	FlowID          string     `json:"flow_id,omitempty"`
-	Group           string     `json:"group,omitempty"`
-	Node            string     `json:"node,omitempty"`
-	NodeFingerprint string     `json:"node_fingerprint,omitempty"`
-	Target          string     `json:"target,omitempty"`
-	Destination     string     `json:"destination,omitempty"`
-	Network         string     `json:"network,omitempty"`
-	AddressFamily   string     `json:"address_family,omitempty"`
-	SourceIP        string     `json:"source_ip,omitempty"`
-	SourcePort      uint16     `json:"source_port,omitempty"`
-	DestinationIP   string     `json:"destination_ip,omitempty"`
-	DestinationPort uint16     `json:"destination_port,omitempty"`
-	Inbound         string     `json:"inbound,omitempty"`
-	UploadedBytes   *int64     `json:"uploaded_bytes,omitempty"`
-	DownloadedBytes *int64     `json:"downloaded_bytes,omitempty"`
-	Duration        string     `json:"duration,omitempty"`
-	ReplyLatency    string     `json:"reply_latency,omitempty"`
-	Until           *time.Time `json:"until,omitempty"`
-	RangeStart      *time.Time `json:"range_start,omitempty"`
-	RangeEnd        *time.Time `json:"range_end,omitempty"`
-	Reason          string     `json:"reason,omitempty"`
-	Observation     *uint64    `json:"observation,omitempty"`
-	Bandwidth       *Bandwidth `json:"bandwidth,omitempty"`
-	Missing         []string   `json:"missing,omitempty"`
-	Source          string     `json:"source"`
+	SchemaVersion   int            `json:"schema_version"`
+	ID              string         `json:"id"`
+	Event           string         `json:"event"`
+	At              time.Time      `json:"at"`
+	OriginalAt      string         `json:"original_at"`
+	ReceivedAt      time.Time      `json:"received_at"`
+	TimeBasis       string         `json:"time_basis"`
+	CoreVersion     string         `json:"core_version,omitempty"`
+	ConfigSHA256    string         `json:"config_sha256,omitempty"`
+	FlowID          string         `json:"flow_id,omitempty"`
+	Group           string         `json:"group,omitempty"`
+	Node            string         `json:"node,omitempty"`
+	NodeFingerprint string         `json:"node_fingerprint,omitempty"`
+	Target          string         `json:"target,omitempty"`
+	Destination     string         `json:"destination,omitempty"`
+	Network         string         `json:"network,omitempty"`
+	AddressFamily   string         `json:"address_family,omitempty"`
+	SourceIP        string         `json:"source_ip,omitempty"`
+	SourcePort      uint16         `json:"source_port,omitempty"`
+	DestinationIP   string         `json:"destination_ip,omitempty"`
+	DestinationPort uint16         `json:"destination_port,omitempty"`
+	Inbound         string         `json:"inbound,omitempty"`
+	UploadedBytes   *int64         `json:"uploaded_bytes,omitempty"`
+	DownloadedBytes *int64         `json:"downloaded_bytes,omitempty"`
+	Duration        string         `json:"duration,omitempty"`
+	ReplyLatency    string         `json:"reply_latency,omitempty"`
+	Until           *time.Time     `json:"until,omitempty"`
+	RangeStart      *time.Time     `json:"range_start,omitempty"`
+	RangeEnd        *time.Time     `json:"range_end,omitempty"`
+	Reason          string         `json:"reason,omitempty"`
+	Observation     *uint64        `json:"observation,omitempty"`
+	Bandwidth       *Bandwidth     `json:"bandwidth,omitempty"`
+	Traffic         *TrafficSample `json:"traffic,omitempty"`
+	Missing         []string       `json:"missing,omitempty"`
+	Source          string         `json:"source"`
 }
 
 func digest(v any) string {
@@ -107,7 +108,7 @@ var logMessage = regexp.MustCompile(`(?:^|\s)msg=("(?:[^"\\]|\\.)*")`)
 // Parse accepts controller payloads and logrus text. The controller's legacy
 // payload has no occurrence timestamp; receipt is explicitly labeled instead.
 func Parse(message string, received time.Time, source, version string) (*Event, error) {
-	if !strings.Contains(message, Prefix) && !strings.Contains(message, ThroughputPrefix) && !strings.Contains(message, "[SmartMonitor]") {
+	if !strings.Contains(message, Prefix) && !strings.Contains(message, ThroughputPrefix) && !strings.Contains(message, TrafficPrefix) && !strings.Contains(message, "[SmartMonitor]") {
 		return nil, nil
 	}
 	at, basis := received, "received"
@@ -128,6 +129,9 @@ func Parse(message string, received time.Time, source, version string) (*Event, 
 			return nil, err
 		}
 		message = decoded
+	}
+	if i := strings.Index(message, TrafficPrefix); i >= 0 {
+		return parseTraffic(message[i+len(TrafficPrefix):], received, source)
 	}
 	wirePrefix := Prefix
 	if strings.Contains(message, ThroughputPrefix) {

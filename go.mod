@@ -7,6 +7,7 @@ require (
 	github.com/coder/websocket v1.8.15
 	github.com/pion/stun/v3 v3.1.6
 	go.etcd.io/bbolt v1.4.3
+	golang.org/x/net v0.49.0
 	google.golang.org/protobuf v1.36.8
 	gopkg.in/yaml.v3 v3.0.1
 )

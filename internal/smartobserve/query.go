@@ -14,6 +14,8 @@ type Filter struct {
 	Target        string    `json:"target,omitempty"`
 	Network       string    `json:"network,omitempty"`
 	CoreVersion   string    `json:"core_version,omitempty"`
+	SourceIP      string    `json:"source_ip,omitempty"`
+	Service       string    `json:"service,omitempty"`
 	IncludeEvents bool      `json:"-"`
 }
 
@@ -42,26 +44,33 @@ type Summary struct {
 }
 
 type Result struct {
-	SchemaVersion    int       `json:"schema_version"`
-	GeneratedAt      time.Time `json:"generated_at"`
-	LastPoll         *Poll     `json:"last_poll"`
-	Filter           Filter    `json:"filter"`
-	Rows             []Summary `json:"rows"`
-	Coverage         []Event   `json:"coverage"`
-	Gaps             []Event   `json:"gaps"`
-	Events           []Event   `json:"events,omitempty"`
-	CoverageComplete bool      `json:"coverage_complete"`
-	Limitations      []string  `json:"limitations"`
+	SchemaVersion            int                `json:"schema_version"`
+	GeneratedAt              time.Time          `json:"generated_at"`
+	LastPoll                 *Poll              `json:"last_poll"`
+	Filter                   Filter             `json:"filter"`
+	Rows                     []Summary          `json:"rows"`
+	Coverage                 []Event            `json:"coverage"`
+	Gaps                     []Event            `json:"gaps"`
+	Events                   []Event            `json:"events,omitempty"`
+	CoverageComplete         bool               `json:"coverage_complete"`
+	Limitations              []string           `json:"limitations"`
+	ServiceBandwidth         []ServiceBandwidth `json:"service_bandwidth"`
+	TrafficGaps              []TrafficGap       `json:"traffic_gaps"`
+	UnattributedTrafficParts uint64             `json:"unattributed_traffic_parts"`
 }
 
 func Query(dir string, filter Filter, now time.Time) (Result, error) {
 	result := Result{SchemaVersion: SchemaVersion, GeneratedAt: now, Filter: filter, Rows: []Summary{}, Coverage: []Event{}, Gaps: []Event{},
-		Limitations: []string{"controller log stream has no sequence numbers; total attempts and complete coverage are unknown", "no new log is not evidence of recovery", "observed no-reply threshold does not establish final connection failure", "throughput measures delivered payload, not link capacity or application demand; legacy phases can describe the same signal"}}
+		ServiceBandwidth: []ServiceBandwidth{}, TrafficGaps: []TrafficGap{},
+		Limitations: []string{"legacy controller log stream has no sequence numbers; total attempts and complete coverage are unknown", "no new log is not evidence of recovery", "observed no-reply threshold does not establish final connection failure", "throughput measures delivered payload, not link capacity or application demand; legacy phases can describe the same signal", "service traffic uses aligned approximately one-second windows; peaks are measured window means, not sub-second maxima", "no-download duration means sampled windows with tracked connections and no received payload; it does not prove an application stall", "source IP identifies the source visible to the router, not a permanent physical device; domain grouping does not prove application identity"}}
 	err := withStore(dir, false, func(s *store) error {
 		result.LastPoll = s.lastPoll
 		rows := map[string]*Summary{}
 		flows := map[string]map[string]map[string]time.Time{}
 		visitErr := s.visit(filter.Since, filter.Until, func(e Event) error {
+			if e.Traffic != nil {
+				return nil
+			}
 			if !filter.Since.IsZero() && e.At.Before(filter.Since) || !filter.Until.IsZero() && !e.At.Before(filter.Until) {
 				return nil
 			}
@@ -72,6 +81,9 @@ func Query(dir string, filter Filter, now time.Time) (Result, error) {
 				return nil
 			}
 			if filter.Group != "" && e.Group != filter.Group || filter.Node != "" && e.Node != filter.Node || filter.Target != "" && e.Target != filter.Target && e.Destination != filter.Target || filter.Network != "" && e.Network != filter.Network || filter.CoreVersion != "" && e.CoreVersion != filter.CoreVersion {
+				return nil
+			}
+			if filter.SourceIP != "" && e.SourceIP != filter.SourceIP || filter.Service != "" {
 				return nil
 			}
 			if filter.IncludeEvents {
@@ -111,6 +123,9 @@ func Query(dir string, filter Filter, now time.Time) (Result, error) {
 		})
 		if visitErr != nil {
 			return visitErr
+		}
+		if err := queryServiceTraffic(s, dir, filter, now, &result); err != nil {
+			return err
 		}
 		if err := s.visitStatus(func(e Event) error {
 			end := e.At
