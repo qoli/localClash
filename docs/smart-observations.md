@@ -6,6 +6,18 @@ localClash 的獨立 `logs collect` 收集 Mihomo controller 原有 debug 日誌
 停止收集程序，既有 runtime 繼續運作。原始 archive 原有 48 小時／32 MiB 政策不變；
 觀測表不跟隨原始 archive 到期刪除，保存跨日歷史，部署者需管理其磁碟空間。
 
+LuCI 的 `service_ensure`／`service_start` 及 Core 的路由器部署腳本會在
+`localclash-mcp` 內建立獨立的 procd `log_collector` instance，使用現有 Core 的
+`logs collect`。服務開機啟動、Core 更新及服務重啟會一併帶起收集器，不啟停 Mihomo。
+它把原始 archive 保存至 `<workdir>/.runtime/observations/archive`，外部表仍在
+`<workdir>/.runtime/observations/smart`；查詢的 `last_poll.archive_dir` 可讀回來源。
+這個整合入口需要支援 `logs collect --observations-dir` 的 Core。
+
+觀測資料應放在足夠大的持久分區。可在收集器尚未啟動且目錄不存在時，將
+`<workdir>/.runtime/observations` 明確連到該分區的專用目錄；`archive` 與 `smart`
+本身保持為實際目錄。服務發現這個連結的目標不可用時會明確報錯，不在根分區另建替代
+資料。不要同時啟用另一個手動 `logs collect` 或舊的獨立 collector init 服務。
+
 `logs observe` 也可單獨週期讀取同一 archive；`--once` 可重讀一次。來源游標與事件在
 同一 bbolt 交易提交，重啟／重讀按事件 ID 去重。來源最後一行尚未寫完時留待下輪。
 儲存目錄為 0700、資料庫為 0600；包含內網來源與目的地，不是可提交的 source。

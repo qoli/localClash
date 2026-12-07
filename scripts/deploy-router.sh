@@ -366,6 +366,11 @@ start_service() {
   procd_set_param command /bin/sh -c "cd \"\${WORKDIR}\" && exec \"\${COMMAND}\" mcp --addr \"\${MCP_ADDR}\" --path \"\${MCP_PATH}\" >>\"\${LOG_FILE}\" 2>&1"
   procd_set_param respawn 3600 5 5
   procd_close_instance
+  procd_open_instance log_collector
+  procd_set_param command /bin/sh -c 'observations="\$1/.runtime/observations"; if [ -L "\$observations" ] && [ ! -d "\$observations" ]; then echo "localClash observation storage is unavailable: \$observations" >&2; exit 1; fi; LOCALCLASH_WORKDIR="\$1" exec "\$2" logs collect --config "\$1/.runtime/mihomo/config.yaml" --output-dir "\$observations/archive" --observations-dir "\$observations/smart"' localclash-log-collector "\${WORKDIR}" "\${COMMAND}"
+  procd_set_param respawn 3600 5 5
+  procd_set_param stderr 1
+  procd_close_instance
 }
 EOF
 
