@@ -11,29 +11,90 @@ import (
 	"path/filepath"
 	"sort"
 	"time"
+
+	"localclash/internal/logarchive"
 )
 
 // Collect incrementally consumes the independent collector's immutable-named
 // archive segments. It never moves or truncates the source logs.
 func Collect(dir, archiveDir string, now time.Time) (int, error) {
-	added := 0
-	err := withStore(dir, true, func(s *store) error {
-		paths, err := filepath.Glob(filepath.Join(archiveDir, "mihomo-*.jsonl"))
-		if err != nil {
+	return collectSegments(dir, archiveDir, nil, now)
+}
+
+// CollectSegment is the collector's before-removal callback. The archive owns
+// this closed file and keeps it in place until consumption commits. Consuming
+// one segment does not advance last_poll, which describes a complete poll.
+func CollectSegment(dir, path string, now time.Time) (int, error) {
+	// Most retiring segments were already consumed by the periodic poll. A
+	// read-only cursor check can coexist with queries, avoiding a needless
+	// write transaction (and allowing retention while a long query runs).
+	if _, err := os.Stat(filepath.Join(dir, "observations.db")); err == nil {
+		complete := false
+		err = withStore(dir, false, func(s *store) error {
+			absolute, err := filepath.Abs(path)
+			if err != nil {
+				return err
+			}
+			info, err := os.Stat(absolute)
+			if err != nil {
+				return err
+			}
+			if !info.Mode().IsRegular() {
+				return fmt.Errorf("archive input is not regular: %s", absolute)
+			}
+			offset, err := s.offset(absolute)
+			complete = err == nil && offset == info.Size()
 			return err
+		})
+		if err != nil || complete {
+			return 0, err
 		}
-		if _, err := os.Stat(archiveDir); err != nil {
-			return fmt.Errorf("read Mihomo archive: %w", err)
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return 0, err
+	}
+	return collectSegments(dir, filepath.Dir(path), []string{path}, now)
+}
+
+func collectSegments(dir, archiveDir string, paths []string, now time.Time) (int, error) {
+	added := 0
+	poll := paths == nil
+	var release func()
+	defer func() {
+		if release != nil {
+			release()
+		}
+	}()
+	err := withStore(dir, true, func(s *store) error {
+		// Database first, segment lease second. In particular, waiting behind a
+		// long read-only query does not pin the archive and prevent retention.
+		var err error
+		release, err = logarchive.RetainSegments(archiveDir)
+		if err != nil {
+			return fmt.Errorf("retain Mihomo archive: %w", err)
+		}
+		if poll {
+			var err error
+			paths, err = filepath.Glob(filepath.Join(archiveDir, "mihomo-*.jsonl"))
+			if err != nil {
+				return err
+			}
+			if _, err := os.Stat(archiveDir); err != nil {
+				return fmt.Errorf("read Mihomo archive: %w", err)
+			}
 		}
 		sort.Strings(paths)
 		for _, path := range paths {
-			path, err = filepath.Abs(path)
+			path, err := filepath.Abs(path)
 			if err != nil {
 				return err
 			}
 			f, err := os.Open(path)
 			if errors.Is(err, os.ErrNotExist) {
-				// The source archive can expire a segment during this read.
+				if !poll {
+					return fmt.Errorf("read archive before removal: %w", err)
+				}
+				// A cooperating collector cannot expire files under the lease.
+				// External removal still leaves an explicit coverage gap.
 				e, _ := finish(Event{SchemaVersion: SchemaVersion, Event: "gap", At: now,
 					Reason: "archive_segment_expired_before_read:" + filepath.Base(path)}, now, path)
 				n, err := s.append([]Event{e}, nil)
@@ -59,6 +120,10 @@ func Collect(dir, archiveDir string, now time.Time) (int, error) {
 			if err != nil {
 				f.Close()
 				return err
+			}
+			if info.Size() == offset {
+				f.Close()
+				continue
 			}
 			events := []Event{}
 			if info.Size() < offset {
@@ -123,13 +188,19 @@ func Collect(dir, archiveDir string, now time.Time) (int, error) {
 				offset += int64(len(data))
 			}
 			f.Close()
+			if !poll && offset != info.Size() {
+				return fmt.Errorf("archive segment has an incomplete tail before removal: %s", path)
+			}
 			n, err := s.append(events, &cursor{Path: path, Offset: offset})
 			added += n
 			if err != nil {
 				return err
 			}
 		}
-		return s.checkpoint(Poll{At: now, ArchiveDir: archiveDir})
+		if poll {
+			return s.checkpoint(Poll{At: now, ArchiveDir: archiveDir})
+		}
+		return nil
 	})
 	return added, err
 }

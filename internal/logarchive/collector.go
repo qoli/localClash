@@ -13,7 +13,6 @@ import (
 	"os"
 	"regexp"
 	"strings"
-	"sync/atomic"
 	"time"
 
 	"localclash/internal/mihomoapi"
@@ -72,6 +71,20 @@ func redactText(s string) string {
 // The upstream stream is lossy and has no sequence numbers: complete coverage
 // cannot be inferred, even when this collector reports no local drops.
 func Run(ctx context.Context, config, dir string) error {
+	return RunWithObserver(ctx, config, dir, nil)
+}
+
+// RunWithObserver durably consumes each segment before retention removes it.
+// The writer keeps the closed segment in place until the callback succeeds,
+// then takes the exclusive retirement lease to remove it. A consumption error
+// preserves the source and stops collection, just like an archive write error.
+func RunWithObserver(ctx context.Context, config, dir string, beforeRemove func(string) error) (result error) {
+	return runCollector(ctx, dir, beforeRemove, func(ctx context.Context, emit func(Record)) {
+		collect(ctx, config, emit)
+	})
+}
+
+func runCollector(ctx context.Context, dir string, beforeRemove func(string) error, source func(context.Context, func(Record))) (result error) {
 	if dir == "" {
 		return errors.New("log archive directory is required")
 	}
@@ -90,49 +103,75 @@ func Run(ctx context.Context, config, dir string) error {
 		return err
 	}
 	defer unlock()
-	a, err := openArchive(dir, time.Now())
+	a, err := openObservedArchive(dir, time.Now(), beforeRemove)
 	if err != nil {
 		return err
 	}
-	defer a.close()
 	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
 	queue := make(chan Record, 1024)
-	var dropped atomic.Uint64
+	abort := make(chan struct{})
+	producerDone := make(chan struct{})
 	emit := func(r Record) {
 		select {
 		case queue <- r:
-		default:
-			dropped.Add(1)
+		case <-abort:
 		}
 	}
+	defer func() {
+		cancel()
+		close(abort)
+		<-producerDone
+		result = errors.Join(result, a.close())
+	}()
+	go func() {
+		defer close(producerDone)
+		defer close(queue)
+		source(ctx, emit)
+	}()
 	if err := a.append(Record{ReceivedAt: time.Now().UTC(), Kind: "gap", Reason: "collector_started_prior_coverage_unknown"}); err != nil {
 		return err
 	}
-	go collect(ctx, config, emit)
 	ticker := time.NewTicker(SweepInterval)
 	defer ticker.Stop()
+	stopping := ctx.Done()
+	var batch []Record
 	for {
 		select {
-		case <-ctx.Done():
-			return nil
+		case <-stopping:
+			// Stop the HTTP source, then finish all records already handed to
+			// emit. Only a storage failure aborts an in-flight queue send.
+			cancel()
+			stopping = nil
 		case <-ticker.C:
 			if err := a.prune(time.Now()); err != nil {
 				return err
 			}
-		case r := <-queue:
+		case r, ok := <-queue:
+			if !ok {
+				return nil
+			}
+			batch = append(batch[:0], r)
+			// Drain only what is already queued. A continuous source cannot
+			// starve cancellation or retention, and memory remains bounded.
+			for range len(queue) {
+				batch = append(batch, <-queue)
+			}
 			// Timestamp on receipt, not disk-write time. Old queued data is never
 			// relabeled as fresh after a long pause.
-			if r.ReceivedAt.Before(time.Now().Add(-Window + 2*time.Minute)) {
-				dropped.Add(1)
-				continue
+			cutoff := time.Now().Add(-Window + 2*time.Minute)
+			var expired uint64
+			kept := batch[:0]
+			for _, record := range batch {
+				if record.ReceivedAt.Before(cutoff) {
+					expired++
+					continue
+				}
+				kept = append(kept, record)
 			}
-			if err := a.append(r); err != nil {
-				return err
+			if expired > 0 {
+				kept = append(kept, Record{ReceivedAt: time.Now().UTC(), Kind: "gap", Reason: "collector_records_expired_before_write", Count: expired})
 			}
-		}
-		if n := dropped.Swap(0); n > 0 {
-			if err := a.append(Record{ReceivedAt: time.Now().UTC(), Kind: "gap", Reason: "collector_queue_overflow", Count: n}); err != nil {
+			if err := a.appendBatch(kept); err != nil {
 				return err
 			}
 		}

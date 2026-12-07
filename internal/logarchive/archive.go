@@ -3,6 +3,7 @@
 package logarchive
 
 import (
+	"bufio"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -35,14 +36,20 @@ type segment struct {
 	size   int64
 }
 type archive struct {
-	dir      string
-	segments []segment
-	file     *os.File
-	budget   int64
-	evicted  uint64
+	dir          string
+	segments     []segment
+	file         *os.File
+	buffer       *bufio.Writer
+	budget       int64
+	evicted      uint64
+	beforeRemove func(string) error
 }
 
 func openArchive(dir string, now time.Time) (*archive, error) {
+	return openObservedArchive(dir, now, nil)
+}
+
+func openObservedArchive(dir string, now time.Time, beforeRemove func(string) error) (*archive, error) {
 	if strings.TrimSpace(dir) == "" {
 		return nil, errors.New("log archive directory is required")
 	}
@@ -59,7 +66,7 @@ func openArchive(dir string, now time.Time) (*archive, error) {
 	if err := os.Chmod(dir, 0700); err != nil {
 		return nil, err
 	}
-	a := &archive{dir: dir, budget: Budget}
+	a := &archive{dir: dir, budget: Budget, beforeRemove: beforeRemove}
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return nil, err
@@ -118,8 +125,9 @@ func (a *archive) used() int64 {
 }
 func (a *archive) close() error {
 	if a.file != nil {
-		err := a.file.Close()
+		err := errors.Join(a.buffer.Flush(), a.file.Close())
 		a.file = nil
+		a.buffer = nil
 		return err
 	}
 	return nil
@@ -128,15 +136,32 @@ func (a *archive) removeFirst() error {
 	if len(a.segments) == 0 {
 		return errors.New("no archive segment to evict")
 	}
-	if len(a.segments) == 1 {
+	return a.remove(0)
+}
+
+func (a *archive) remove(index int) error {
+	if index == len(a.segments)-1 {
 		if err := a.close(); err != nil {
 			return err
 		}
 	}
-	if err := os.Remove(a.segments[0].path); err != nil {
+	path := a.segments[index].path
+	if a.beforeRemove != nil {
+		if err := a.beforeRemove(path); err != nil {
+			return fmt.Errorf("observe archive before removal %s: %w", filepath.Base(path), err)
+		}
+	}
+	// Consumption may need the database. Finish it before taking the exclusive
+	// file lease, so a reader waiting for that database cannot deadlock us.
+	unlock, err := lockRetirement(a.dir)
+	if err != nil {
 		return err
 	}
-	a.segments = a.segments[1:]
+	defer unlock()
+	if err := os.Remove(path); err != nil {
+		return err
+	}
+	a.segments = append(a.segments[:index], a.segments[index+1:]...)
 	return nil
 }
 
@@ -151,20 +176,32 @@ func (a *archive) prune(now time.Time) error {
 			i++
 			continue
 		}
-		if i == len(a.segments)-1 {
-			if err := a.close(); err != nil {
-				return err
-			}
-		}
-		if err := os.Remove(s.path); err != nil {
+		if err := a.remove(i); err != nil {
 			return err
 		}
-		a.segments = append(a.segments[:i], a.segments[i+1:]...)
 	}
 	return nil
 }
 
 func (a *archive) append(r Record) error {
+	return a.appendBatch([]Record{r})
+}
+
+// Flush the records currently received together, rather than issuing one small
+// filesystem write for every debug line. Rotation flushes its segment first.
+func (a *archive) appendBatch(records []Record) error {
+	for _, r := range records {
+		if err := a.appendRecord(r); err != nil {
+			return err
+		}
+	}
+	if a.buffer != nil {
+		return a.buffer.Flush()
+	}
+	return nil
+}
+
+func (a *archive) appendRecord(r Record) error {
 	if err := a.prune(r.ReceivedAt); err != nil {
 		return err
 	}
@@ -202,9 +239,10 @@ func (a *archive) append(r Record) error {
 			return err
 		}
 		a.file = f
+		a.buffer = bufio.NewWriterSize(f, int(segmentLimit))
 		a.segments = append(a.segments, segment{path: f.Name(), minute: minute})
 	}
-	n, err := a.file.Write(data)
+	n, err := a.buffer.Write(data)
 	a.segments[len(a.segments)-1].size += int64(n)
 	if err != nil {
 		return err

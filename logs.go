@@ -133,7 +133,12 @@ func runLogCollector(args []string) error {
 	ctx, stop := context.WithCancel(ctx)
 	defer stop()
 	results := make(chan error, 2)
-	go func() { results <- logarchive.Run(ctx, *config, *dir) }()
+	go func() {
+		results <- logarchive.RunWithObserver(ctx, *config, *dir, func(path string) error {
+			_, err := smartobserve.CollectSegment(*observations, path, time.Now())
+			return err
+		})
+	}()
 	go func() { results <- smartobserve.Run(ctx, *observations, *dir, *interval) }()
 	first := <-results
 	stop()

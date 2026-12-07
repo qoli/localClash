@@ -6,6 +6,17 @@ localClash 的獨立 `logs collect` 收集 Mihomo controller 原有 debug 日誌
 停止收集程序，既有 runtime 繼續運作。原始 archive 原有 48 小時／32 MiB 政策不變；
 觀測表不跟隨原始 archive 到期刪除，保存跨日歷史，部署者需管理其磁碟空間。
 
+收集器使用有界佇列背壓，佇列滿時等待寫入，不在本機直接丟棄已接收的記錄；同批收到的
+記錄一起寫入，正常停止會先停止來源、排清佇列，再完成最後入庫。儲存失敗仍明確終止
+收集器，不宣稱已持久化尚未成功寫出的資料。Mihomo 上游串流仍沒有序號或重播保證，
+背壓不能證明上游從未漏送。
+
+整合的 `logs collect` 在容量／時間淘汰（包含啟動時整理）前，會先交易入庫即將刪除的
+片段；入庫失敗或封閉片段有未完成尾行時保留來源並報錯。已消費片段可用既有游標唯讀
+確認，不需等待長查詢的寫入鎖。觀測讀取與刪檔以 archive 的 `segments.lock` 協調，
+避免列出檔案後被輪替刪除；來源記錄不由觀測器移動或截斷。單片段入庫不推進整輪的
+`last_poll`。舊事件、gap 與十進位位移游標格式保持相容，不回填已遺失的歷史日誌。
+
 LuCI 的 `service_ensure`／`service_start` 及 Core 的路由器部署腳本會在
 `localclash-mcp` 內建立獨立的 procd `log_collector` instance，使用現有 Core 的
 `logs collect`。服務開機啟動、Core 更新及服務重啟會一併帶起收集器，不啟停 Mihomo。
@@ -48,7 +59,7 @@ Smart 通道生命週期固定；UDP 的通道建立、實際傳出、回包是�
 版本未知，不用採集當下版本推定更新前日誌。舊 controller payload 缺事件時間時明確以
 `time_basis: received` 標示；不得聲稱其具有原始小數秒精度。
 
-controller stream 沒有序號且可能丟事件，斷線、queue overflow、容量淘汰等 gap 保留。
+controller stream 沒有序號且可能丟事件，斷線、歷史 queue overflow、容量淘汰等 gap 保留。
 因此 `attempt_total` 與完整覆蓋仍未知，`coverage_complete` 為 false；有結構化資料時
 提供的是 **已觀測** 的通道／傳出／回包／時限內未回包樣本數，不輸出偽精確的失敗率。
 沒有新告警不表示恢復；舊事件不自動轉成當前故障。未取得的出口連線指紋留空並列於
