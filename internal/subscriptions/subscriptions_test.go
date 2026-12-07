@@ -424,6 +424,9 @@ func TestMergeSubscriptionsResolvesDecoratedDialerLabel(t *testing.T) {
 		{"🇯🇵日本47", "🇯🇵 日本47"},
 		{"🌐20", "🏴‍☠️ 🌐20"},
 		{"🌐17[Netflix]", "🏴‍☠️ 🌐17[Netflix]"},
+		{"🌐89[YT 家宽]", "🇾🇹 🌐89[YT 家宽]"},
+		{"🌐180[YT]", "🇺🇸 🌐180[YT]"},
+		{"🇾🇹🌐89[YT 家宽]", "🇾🇹 🌐89[YT 家宽]"},
 	} {
 		t.Run(pair.reference, func(t *testing.T) {
 			reference, label := pair.reference, pair.label
@@ -437,7 +440,7 @@ func TestMergeSubscriptionsResolvesDecoratedDialerLabel(t *testing.T) {
 				{name: "exact proxy name", source: chain + helper + "  - name: " + reference + "\n    type: ss\n", want: "[01] " + reference},
 				{name: "declared group name", source: chain + helper + "proxy-groups:\n  - name: " + reference + "\n    type: select\n    proxies: [DIRECT]\n", want: reference},
 				{name: "other source only", source: chain, want: reference},
-				{name: "ambiguous decorated label", source: chain + helper + helper, wantError: fmt.Sprintf("dialer-proxy %q is ambiguous: 2 proxies share that name", label)},
+				{name: "ambiguous decorated label", source: chain + helper + helper, wantError: fmt.Sprintf("dialer-proxy %q is ambiguous: 2 proxies share that name", reference)},
 			} {
 				t.Run(tc.name, func(t *testing.T) {
 					docs := map[string]subscriptionDoc{
@@ -458,6 +461,26 @@ func TestMergeSubscriptionsResolvesDecoratedDialerLabel(t *testing.T) {
 						t.Fatalf("dialer-proxy = %q, want %q", got, tc.want)
 					}
 				})
+			}
+		})
+	}
+}
+
+func TestMergeSubscriptionsRejectsAmbiguousGlobeDialerLabels(t *testing.T) {
+	for _, labels := range [][]string{
+		{"🇾🇹 🌐89[YT 家宽]", "🏴‍☠️ 🌐89[YT 家宽]"},
+		{"🇾🇹 🌐89[YT 家宽]", "🇺🇸 🌐89[YT 家宽]"},
+	} {
+		t.Run(strings.Join(labels, "/"), func(t *testing.T) {
+			body := "proxies:\n  - name: chain\n    type: ss\n    dialer-proxy: 🌐89[YT 家宽]\n"
+			for _, label := range labels {
+				body += "  - name: " + label + "\n    type: ss\n"
+			}
+			sources := []Source{{ID: "first", DisplayName: "01"}}
+			docs := map[string]subscriptionDoc{"first": mustParseSubscription(t, "first", body)}
+			_, _, err := mergeSubscriptions(sources, docs)
+			if err == nil || !strings.Contains(err.Error(), "is ambiguous: 2 proxies share that name") {
+				t.Fatalf("merge error = %v, want ambiguous dialer-proxy failure", err)
 			}
 		})
 	}

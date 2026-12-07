@@ -1619,6 +1619,7 @@ type plannedProxyRename struct {
 func renameSourceProxies(source Source, doc subscriptionDoc, prefixSource bool, usedNames map[string]bool) ([]any, int, error) {
 	plans := make([]plannedProxyRename, 0, len(anySlice(doc.Data["proxies"])))
 	renamedTargets := map[string][]string{}
+	decoratedTargets := map[string][]string{}
 	groupNames := map[string]bool{}
 	for _, rawGroup := range anySlice(doc.Data["proxy-groups"]) {
 		if group, ok := rawGroup.(map[string]any); ok {
@@ -1650,6 +1651,9 @@ func renameSourceProxies(source Source, doc subscriptionDoc, prefixSource bool, 
 		newName = uniqueProxyName(newName, usedNames)
 		usedNames[newName] = true
 		renamedTargets[originalName] = append(renamedTargets[originalName], newName)
+		for _, reference := range undecoratedDialerNames(originalName) {
+			decoratedTargets[reference] = append(decoratedTargets[reference], newName)
+		}
 		plans = append(plans, plannedProxyRename{proxy: proxy, originalName: originalName, newName: newName})
 		if newName != originalName {
 			renamed++
@@ -1665,11 +1669,10 @@ func renameSourceProxies(source Source, doc subscriptionDoc, prefixSource bool, 
 			if !ok || strings.TrimSpace(dialerProxy) == "" {
 				return nil, 0, fmt.Errorf("source %q proxy %q has invalid dialer-proxy; expected a non-empty proxy or policy-group name", source.ID, plan.originalName)
 			}
-			targetName := dialerProxy
-			if len(renamedTargets[targetName]) == 0 && !groupNames[targetName] {
-				targetName = decoratedDialerName(targetName)
+			targets := renamedTargets[dialerProxy]
+			if len(targets) == 0 && !groupNames[dialerProxy] {
+				targets = decoratedTargets[dialerProxy]
 			}
-			targets := renamedTargets[targetName]
 			switch len(targets) {
 			case 0:
 				// The reference may name a localClash-owned policy group, which
@@ -1677,7 +1680,7 @@ func renameSourceProxies(source Source, doc subscriptionDoc, prefixSource bool, 
 			case 1:
 				plan.proxy["dialer-proxy"] = targets[0]
 			default:
-				return nil, 0, fmt.Errorf("source %q proxy %q dialer-proxy %q is ambiguous: %d proxies share that name", source.ID, plan.originalName, targetName, len(targets))
+				return nil, 0, fmt.Errorf("source %q proxy %q dialer-proxy %q is ambiguous: %d proxies share that name", source.ID, plan.originalName, dialerProxy, len(targets))
 			}
 		}
 		proxies = append(proxies, plan.proxy)
@@ -1686,22 +1689,27 @@ func renameSourceProxies(source Source, doc subscriptionDoc, prefixSource bool, 
 	return proxies, renamed, nil
 }
 
-// Some sources decorate node names but keep the original dialer references.
-// Match only the known label forms, with the rest of the name kept verbatim.
-func decoratedDialerName(name string) string {
-	if strings.HasPrefix(name, "🌐") {
-		return "🏴‍☠️ " + name
+// Some sources add flag decorations to node names but keep their original
+// dialer references. Index only the known label forms, keeping the rest verbatim.
+func undecoratedDialerNames(name string) []string {
+	if strings.HasPrefix(name, "🏴‍☠️ 🌐") {
+		return []string{strings.TrimPrefix(name, "🏴‍☠️ ")}
 	}
 	first, firstWidth := utf8.DecodeRuneInString(name)
 	second, secondWidth := utf8.DecodeRuneInString(name[firstWidth:])
 	if first < '🇦' || first > '🇿' || second < '🇦' || second > '🇿' {
-		return ""
+		return nil
 	}
 	end := firstWidth + secondWidth
-	if end == len(name) || name[end] == ' ' {
-		return ""
+	if end == len(name) || name[end] != ' ' {
+		return nil
 	}
-	return name[:end] + " " + name[end:]
+	rest := name[end+1:]
+	references := []string{name[:end] + rest}
+	if strings.HasPrefix(rest, "🌐") {
+		references = append(references, rest)
+	}
+	return references
 }
 
 func uniqueProxyName(name string, used map[string]bool) string {
