@@ -3,16 +3,18 @@ package chatgptavailable
 import (
 	"regexp"
 	"slices"
+
+	"localclash/internal/regionname"
 )
 
 var countryNameHints = []struct {
 	country string
 	pattern *regexp.Regexp
 }{
-	{"US", regexp.MustCompile(`(?i)(🇺🇸|美国|美國|(^|[^A-Za-z])US([^A-Za-z]|$)|United.?States|America)`)},
-	{"TW", regexp.MustCompile(`(?i)(🇹🇼|台湾|台灣|(^|[^A-Za-z])TW([^A-Za-z]|$)|Taiwan)`)},
-	{"JP", regexp.MustCompile(`(?i)(🇯🇵|日本|(^|[^A-Za-z])JP([^A-Za-z]|$)|Japan)`)},
-	{"SG", regexp.MustCompile(`(?i)(🇸🇬|新加坡|狮城|獅城|(^|[^A-Za-z])SG([^A-Za-z]|$)|Singapore)`)},
+	{"US", regexp.MustCompile(regionname.UnitedStates)},
+	{"TW", regexp.MustCompile(regionname.Taiwan)},
+	{"JP", regexp.MustCompile(regionname.Japan)},
+	{"SG", regexp.MustCompile(regionname.Singapore)},
 }
 
 // Names are subscription hints for probe order, never measured geography or

@@ -20,27 +20,27 @@
         "smart_priority": [
           {
             "label": "HK",
-            "pattern": "(🇭🇰|香港|(^|[^A-Za-z])HK([^A-Za-z]|$)|Hong.?Kong)",
+            "pattern": "(🇭🇰|港|(^|[^A-Za-z0-9_])HK(?:[-_ ]?[0-9]+(?:[-_ ]?[A-Za-z]{2,})?)?([^A-Za-z0-9_]|$)|hk|Hong Kong|Hongkong|Hong kong|HongKong|hongkong|HONG KONG|HONGKONG|深港|HKG|九龙|Kowloon|新界|沙田|荃湾|葵涌)",
             "factor": 1.05
           },
           {
             "label": "JP",
-            "pattern": "(🇯🇵|日本|(^|[^A-Za-z])JP([^A-Za-z]|$)|Japan)",
+            "pattern": "(🇯🇵|日本|川日|东京|大阪|泉日|埼玉|沪日|深日|(^|[^尼-])日|(^|[^A-Za-z0-9_])JP(?:[-_ ]?[0-9]+(?:[-_ ]?[A-Za-z]{2,})?)?([^A-Za-z0-9_]|$)|Japan|JAPAN|JPN|NRT|HND|KIX|TYO|OSA|关西|Kansai|KANSAI)",
             "factor": 1.04
           },
           {
             "label": "SG",
-            "pattern": "(🇸🇬|新加坡|狮城|獅城|(^|[^A-Za-z])SG([^A-Za-z]|$)|Singapore)",
+            "pattern": "(🇸🇬|新加坡|坡|狮城|(^|[^A-Za-z0-9_])SG(?:[-_ ]?[0-9]+(?:[-_ ]?[A-Za-z]{2,})?)?([^A-Za-z0-9_]|$)|Singapore|SINGAPORE|SIN)",
             "factor": 1.03
           },
           {
             "label": "TW",
-            "pattern": "(🇹🇼|台湾|台灣|(^|[^A-Za-z])TW([^A-Za-z]|$)|Taiwan)",
+            "pattern": "(🇹🇼|🇼🇸|台|新北|彰化|(^|[^A-Za-z0-9_])TW(?:[-_ ]?[0-9]+(?:[-_ ]?[A-Za-z]{2,})?)?([^A-Za-z0-9_]|$)|Taiwan|TAIWAN|TWN|TPE|ROC)",
             "factor": 1.02
           },
           {
             "label": "US",
-            "pattern": "(🇺🇸|美国|美國|(^|[^A-Za-z])US([^A-Za-z]|$)|United.?States|America)",
+            "pattern": "(🇺🇸|美|波特兰|达拉斯|俄勒冈|凤凰城|费利蒙|硅谷|拉斯维加斯|洛杉矶|圣何塞|圣克拉拉|西雅图|芝加哥|纽约|纽纽|亚特兰大|迈阿密|华盛顿|(^|[^A-Za-z0-9_])US(?:[-_ ]?[0-9]+(?:[-_ ]?[A-Za-z]{2,})?)?([^A-Za-z0-9_]|$)|United States|UnitedStates|UNITED STATES|USA|America|AMERICA|JFK|EWR|IAD|ATL|ORD|MIA|NYC|LAX|SFO|SEA|DFW|SJC)",
             "factor": 1.01
           },
           {
@@ -60,7 +60,8 @@
         "mode": "auto",
         "match": {
           "type": "name_regex",
-          "pattern": "(台湾|台灣|TW|Taiwan)"
+          "pattern": "(🇹🇼|🇼🇸|台|新北|彰化|(^|[^A-Za-z0-9_])TW(?:[-_ ]?[0-9]+(?:[-_ ]?[A-Za-z]{2,})?)?([^A-Za-z0-9_]|$)|Taiwan|TAIWAN|TWN|TPE|ROC)",
+          "case_sensitive": true
         },
         "optional": true,
         "reason": "台湾地区出口组，按节点名称自动筛选。",
@@ -70,7 +71,8 @@
         "mode": "auto",
         "match": {
           "type": "name_regex",
-          "pattern": "(狮城|獅城|新加坡|SG|Singapore)"
+          "pattern": "(🇸🇬|新加坡|坡|狮城|(^|[^A-Za-z0-9_])SG(?:[-_ ]?[0-9]+(?:[-_ ]?[A-Za-z]{2,})?)?([^A-Za-z0-9_]|$)|Singapore|SINGAPORE|SIN)",
+          "case_sensitive": true
         },
         "optional": true,
         "reason": "新加坡地区出口组，按节点名称自动筛选。",
@@ -80,7 +82,8 @@
         "mode": "auto",
         "match": {
           "type": "name_regex",
-          "pattern": "(日本|JP|Japan)"
+          "pattern": "(🇯🇵|日本|川日|东京|大阪|泉日|埼玉|沪日|深日|(^|[^尼-])日|(^|[^A-Za-z0-9_])JP(?:[-_ ]?[0-9]+(?:[-_ ]?[A-Za-z]{2,})?)?([^A-Za-z0-9_]|$)|Japan|JAPAN|JPN|NRT|HND|KIX|TYO|OSA|关西|Kansai|KANSAI)",
+          "case_sensitive": true
         },
         "optional": true,
         "reason": "日本地区出口组，按节点名称自动筛选。",
@@ -90,7 +93,8 @@
         "mode": "auto",
         "match": {
           "type": "name_regex",
-          "pattern": "(美国|美國|US|United.?States|America)"
+          "pattern": "(🇺🇸|美|波特兰|达拉斯|俄勒冈|凤凰城|费利蒙|硅谷|拉斯维加斯|洛杉矶|圣何塞|圣克拉拉|西雅图|芝加哥|纽约|纽纽|亚特兰大|迈阿密|华盛顿|(^|[^A-Za-z0-9_])US(?:[-_ ]?[0-9]+(?:[-_ ]?[A-Za-z]{2,})?)?([^A-Za-z0-9_]|$)|United States|UnitedStates|UNITED STATES|USA|America|AMERICA|JFK|EWR|IAD|ATL|ORD|MIA|NYC|LAX|SFO|SEA|DFW|SJC)",
+          "case_sensitive": true
         },
         "optional": true,
         "reason": "美国地区出口组，按节点名称自动筛选。",
@@ -100,7 +104,8 @@
         "mode": "auto",
         "match": {
           "type": "name_regex",
-          "pattern": "(韩国|韓國|KR|Korea)"
+          "pattern": "(🇰🇷|(^|[^A-Za-z0-9_])KR(?:[-_ ]?[0-9]+(?:[-_ ]?[A-Za-z]{2,})?)?([^A-Za-z0-9_]|$)|Korea|KOREA|KOR|首尔|韩|韓|春川|Chuncheon|ICN)",
+          "case_sensitive": true
         },
         "optional": true,
         "reason": "韩国地区出口组，按节点名称自动筛选。",
@@ -110,7 +115,8 @@
         "mode": "auto",
         "match": {
           "type": "name_regex",
-          "pattern": "(香港|HK|Hong.?Kong)"
+          "pattern": "(🇭🇰|港|(^|[^A-Za-z0-9_])HK(?:[-_ ]?[0-9]+(?:[-_ ]?[A-Za-z]{2,})?)?([^A-Za-z0-9_]|$)|hk|Hong Kong|Hongkong|Hong kong|HongKong|hongkong|HONG KONG|HONGKONG|深港|HKG|九龙|Kowloon|新界|沙田|荃湾|葵涌)",
+          "case_sensitive": true
         },
         "optional": true,
         "reason": "香港地区出口组，按节点名称自动筛选。",
