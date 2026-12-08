@@ -18,7 +18,7 @@ import (
 
 func runLogs(args []string) error {
 	if len(args) == 0 {
-		return errors.New("logs requires collect, observe, observations or import-report")
+		return errors.New("logs requires collect, observe, observations, rewards or import-report")
 	}
 	if args[0] == "collect" {
 		return runLogCollector(args[1:])
@@ -60,6 +60,18 @@ func runLogs(args []string) error {
 			return err
 		}
 		return json.NewEncoder(os.Stdout).Encode(map[string]any{"added": n, "output_dir": *dir})
+	case "rewards":
+		if err := fs.Parse(args[1:]); err != nil {
+			return err
+		}
+		if fs.NArg() != 0 {
+			return errors.New("logs rewards does not accept positional arguments")
+		}
+		result, err := new(smartobserve.AdviceEngine).Update(*dir, time.Now())
+		if err != nil {
+			return err
+		}
+		return json.NewEncoder(os.Stdout).Encode(result)
 	case "observations":
 		since := fs.String("since", "", "inclusive RFC3339 occurrence time")
 		until := fs.String("until", "", "exclusive RFC3339 occurrence time")
@@ -113,11 +125,15 @@ func runLogCollector(args []string) error {
 	dir := fs.String("output-dir", ".runtime/logs/mihomo-history", "48-hour archive directory (32 MiB budget)")
 	observations := fs.String("observations-dir", "", "persistent Smart observations (default next to the config runtime directory)")
 	interval := fs.Duration("observe-interval", logarchive.SweepInterval, "Smart observation polling interval")
+	externalRewards := fs.String("external-rewards", "observe", "external reward publication: observe or off; never applies weights")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	if fs.NArg() != 0 {
 		return errors.New("logs collect does not accept positional arguments")
+	}
+	if *externalRewards != "observe" && *externalRewards != "off" {
+		return errors.New("external rewards supports only observe or off")
 	}
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
@@ -139,10 +155,34 @@ func runLogCollector(args []string) error {
 			return err
 		})
 	}()
-	go func() { results <- smartobserve.Run(ctx, *observations, *dir, *interval) }()
+	wake := make(chan struct{}, 1)
+	publisherDone := make(chan struct{})
+	if *externalRewards == "observe" {
+		go func() {
+			defer close(publisherDone)
+			smartobserve.RunRewardPublisher(ctx, *observations, *config, wake, func(status smartobserve.PublishStatus) {
+				if status.Error != "" {
+					fmt.Fprintf(os.Stderr, "external rewards (%s): %s\n", status.State, status.Error)
+				}
+			})
+		}()
+	} else {
+		close(publisherDone)
+	}
+	go func() {
+		results <- smartobserve.RunWithPollHook(ctx, *observations, *dir, *interval, func() {
+			if *externalRewards == "observe" {
+				select {
+				case wake <- struct{}{}:
+				default:
+				}
+			}
+		})
+	}()
 	first := <-results
 	stop()
 	second := <-results
+	<-publisherDone
 	_, flushErr := smartobserve.Collect(*observations, *dir, time.Now())
 	return errors.Join(first, second, flushErr)
 }

@@ -23,3 +23,14 @@ func TestLogObservationFlagsDoNotBootstrapRuntime(t *testing.T) {
 		}
 	}
 }
+
+func TestExternalRewardCLIRejectsApplicationBeforeStartingCollection(t *testing.T) {
+	for _, args := range [][]string{
+		{"logs", "collect", "--external-rewards", "apply"},
+		{"logs", "collect", "--external-rewards", "unknown"},
+	} {
+		if err := run(args); err == nil || !strings.Contains(err.Error(), "only observe or off") {
+			t.Fatalf("unsafe mode %v: %v", args, err)
+		}
+	}
+}

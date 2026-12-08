@@ -1,0 +1,154 @@
+package smartobserve
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"os"
+	"path/filepath"
+	"time"
+
+	"localclash/internal/mihomoapi"
+	"localclash/internal/smartexternal"
+)
+
+type PublishStatus struct {
+	Model         string                 `json:"model"`
+	Mode          string                 `json:"mode"`
+	Applied       bool                   `json:"applied"`
+	At            time.Time              `json:"at"`
+	State         string                 `json:"state"`
+	Identity      smartexternal.Identity `json:"identity"`
+	Revision      uint64                 `json:"accepted_revision"`
+	Entries       int                    `json:"published_entries"`
+	LoadedBatches int                    `json:"loaded_batches"`
+	LastSuccess   *time.Time             `json:"last_success,omitempty"`
+	Error         string                 `json:"error,omitempty"`
+}
+
+type RewardPublisher struct {
+	Engine      AdviceEngine
+	lastSuccess *time.Time
+}
+
+func decodeRewardStatus(response mihomoapi.Response) (smartexternal.Status, error) {
+	var status smartexternal.Status
+	if response.Truncated {
+		return status, errors.New("external reward controller response is truncated")
+	}
+	data, err := json.Marshal(response.JSON)
+	if err != nil {
+		return status, err
+	}
+	if err = json.Unmarshal(data, &status); err != nil {
+		return status, errors.New("invalid external reward controller response")
+	}
+	if status.SchemaVersion != 1 || status.Model != smartexternal.Model || status.Mode != "observe" || status.Applied || status.RuntimeID == "" || status.ConfigurationID == "" || status.CoreVersion == "" {
+		return status, errors.New("controller does not support the observation-only external reward contract")
+	}
+	return status, nil
+}
+
+func (p *RewardPublisher) Publish(ctx context.Context, client *mihomoapi.Client, dir string, now time.Time) PublishStatus {
+	out := PublishStatus{Model: smartexternal.Model, Mode: "observe", At: now, State: "error", LastSuccess: p.lastSuccess}
+	response, err := client.Request(ctx, mihomoapi.RequestOptions{Method: http.MethodGet, Path: smartexternal.Path, Query: map[string]any{"summary": true}})
+	if err != nil {
+		if response.StatusCode == http.StatusNotFound {
+			out.State = "unsupported"
+		}
+		out.Error = err.Error()
+		return out
+	}
+	controller, err := decodeRewardStatus(response)
+	if err != nil {
+		out.State = "unsupported"
+		out.Error = err.Error()
+		return out
+	}
+	out.Identity = controller.Identity
+	advice, err := p.Engine.UpdateForController(dir, now, controller)
+	if err != nil {
+		out.Error = err.Error()
+		return out
+	}
+	snapshot := advice.Snapshot(controller.Identity, controller.Revision)
+	response, err = client.Request(ctx, mihomoapi.RequestOptions{Method: http.MethodPut, Path: smartexternal.Path, Body: snapshot})
+	if err != nil {
+		out.Error = err.Error()
+		return out
+	}
+	ack, err := decodeRewardStatus(response)
+	if err != nil || ack.Identity != snapshot.Identity || ack.Revision != snapshot.Revision {
+		out.Error = "external reward controller did not acknowledge the requested runtime and revision"
+		return out
+	}
+	p.lastSuccess = &now
+	out.LastSuccess = &now
+	out.State = "published"
+	out.Revision = ack.Revision
+	out.Entries = len(snapshot.Entries)
+	out.LoadedBatches = advice.LoadedBatches
+	return out
+}
+
+// Wakeups coalesce, not source logs. Each send builds a complete current view;
+// control-plane errors never block archive writes or observation commits.
+func RunRewardPublisher(ctx context.Context, dir, config string, wake <-chan struct{}, report func(PublishStatus)) {
+	publisher := &RewardPublisher{}
+	transport := &http.Transport{Proxy: nil}
+	defer transport.CloseIdleConnections()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case _, ok := <-wake:
+			if !ok {
+				return
+			}
+			now := time.Now()
+			client, err := mihomoapi.NewFromConfig(config)
+			status := PublishStatus{Model: smartexternal.Model, Mode: "observe", At: now, State: "error", LastSuccess: publisher.lastSuccess}
+			if err != nil {
+				status.Error = "cannot read Mihomo controller configuration"
+			} else {
+				client.HTTPClient = &http.Client{Transport: transport}
+				status = publisher.Publish(ctx, client, dir, now)
+			}
+			if ctx.Err() != nil {
+				return
+			}
+			if err := writeRewardStatus(dir, status); err != nil {
+				status.State = "status_write_error"
+				status.Error = fmt.Sprintf("save reward publication status: %v", err)
+			}
+			if report != nil {
+				report(status)
+			}
+		}
+	}
+}
+func writeRewardStatus(dir string, status PublishStatus) error {
+	data, err := json.MarshalIndent(status, "", "  ")
+	if err != nil {
+		return err
+	}
+	f, err := os.CreateTemp(dir, ".external-rewards-status-*")
+	if err != nil {
+		return err
+	}
+	name := f.Name()
+	defer os.Remove(name)
+	if _, err = f.Write(append(data, '\n')); err == nil {
+		err = f.Sync()
+	}
+	closeErr := f.Close()
+	if err != nil {
+		return err
+	}
+	if closeErr != nil {
+		return closeErr
+	}
+	return os.Rename(name, filepath.Join(dir, "external-rewards-status.json"))
+}

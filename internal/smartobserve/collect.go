@@ -206,11 +206,19 @@ func collectSegments(dir, archiveDir string, paths []string, now time.Time) (int
 }
 
 func Run(ctx context.Context, dir, archiveDir string, interval time.Duration) error {
+	return RunWithPollHook(ctx, dir, archiveDir, interval, nil)
+}
+
+// The hook runs after the database transaction closes. It must not block.
+func RunWithPollHook(ctx context.Context, dir, archiveDir string, interval time.Duration, afterPoll func()) error {
 	if interval <= 0 {
 		return errors.New("observation interval must be positive")
 	}
 	if _, err := Collect(dir, archiveDir, time.Now()); err != nil {
 		return err
+	}
+	if afterPoll != nil {
+		afterPoll()
 	}
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
@@ -221,6 +229,9 @@ func Run(ctx context.Context, dir, archiveDir string, interval time.Duration) er
 		case now := <-ticker.C:
 			if _, err := Collect(dir, archiveDir, now); err != nil {
 				return err
+			}
+			if afterPoll != nil {
+				afterPoll()
 			}
 		}
 	}

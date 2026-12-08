@@ -101,6 +101,10 @@ func Query(dir string, filter Filter, now time.Time) (Result, error) {
 			if filter.IncludeEvents {
 				result.Events = append(result.Events, e)
 			}
+			// External advice observations are not UDP attempts or throughput phases.
+			if e.ExternalReward != nil {
+				return nil
+			}
 			key := digest([]string{e.Group, e.Node, e.NodeFingerprint, e.CoreVersion, e.Target, e.Destination, e.Network, e.AddressFamily})
 			r := rows[key]
 			if r == nil {

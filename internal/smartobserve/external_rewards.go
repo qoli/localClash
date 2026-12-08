@@ -1,0 +1,389 @@
+package smartobserve
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"math"
+	"sort"
+	"strings"
+	"time"
+
+	"localclash/internal/logarchive"
+	"localclash/internal/smartexternal"
+)
+
+// AdviceEngine reuses complete batches across polls. The journal is indexed by
+// ingestion transaction, so late parts update an old batch without a DB scan.
+// Restart reads only the recent source-time index, never all observation history.
+type AdviceEngine struct {
+	batches map[string][]Event
+	txID    int
+}
+
+type AdviceResult struct {
+	SchemaVersion int          `json:"schema_version"`
+	Model         string       `json:"model"`
+	AdvisoryOnly  bool         `json:"advisory_only"`
+	Applied       bool         `json:"applied"`
+	AsOf          time.Time    `json:"as_of"`
+	HalfLife      string       `json:"half_life"`
+	Lifetime      string       `json:"lifetime"`
+	Rows          []AdviceRow  `json:"rows"`
+	TrafficGaps   []TrafficGap `json:"traffic_gaps"`
+	LoadedBatches int          `json:"loaded_batches"`
+}
+
+type AdviceRow struct {
+	smartexternal.Identity
+	smartexternal.Entry
+	Eligibility string          `json:"eligibility"`
+	Freshness   RewardFreshness `json:"freshness"`
+	Missing     []string        `json:"missing,omitempty"`
+}
+
+func loadRewardBatch(s *store, key string) ([]Event, error) {
+	var events []Event
+	b := s.tx.Bucket(trafficBatchBucket)
+	if b == nil {
+		return events, nil
+	}
+	c := b.Cursor()
+	for k, v := c.Seek([]byte(key)); k != nil && bytes.HasPrefix(k, []byte(key)); k, v = c.Next() {
+		var e Event
+		raw := s.tx.Bucket(eventBucket).Get(v)
+		if raw == nil {
+			return nil, fmt.Errorf("reward batch references missing observation")
+		}
+		if err := json.Unmarshal(raw, &e); err != nil {
+			return nil, err
+		}
+		events = append(events, e)
+	}
+	return events, nil
+}
+
+func (a *AdviceEngine) Update(dir string, now time.Time) (AdviceResult, error) {
+	return a.update(dir, now, nil)
+}
+
+func (a *AdviceEngine) UpdateForController(dir string, now time.Time, controller smartexternal.Status) (AdviceResult, error) {
+	return a.update(dir, now, &controller)
+}
+
+func (a *AdviceEngine) update(dir string, now time.Time, controller *smartexternal.Status) (AdviceResult, error) {
+	resolver, err := loadServiceResolver(dir)
+	if err != nil {
+		return AdviceResult{}, err
+	}
+	// One batch of history can supply preceding windows near the expiry edge.
+	// A shorter/gapped history remains unknown, never synthesized as zero.
+	cutoff := now.Add(-smartexternal.Lifetime - logarchive.SweepInterval)
+	loaded := 0
+	revocations := map[smartexternal.Identity][]smartexternal.Revocation{}
+	initial := a.batches == nil
+	err = withStore(dir, false, func(s *store) error {
+		if a.batches == nil {
+			a.batches = map[string][]Event{}
+			if err := s.visitTraffic(cutoff, time.Time{}, func(events []Event) error {
+				if len(events) > 0 {
+					a.batches[trafficBatchKey(events[0])] = events
+					loaded++
+				}
+				return nil
+			}); err != nil {
+				return err
+			}
+		} else if b := s.tx.Bucket(rewardChangeBucket); b != nil {
+			keys := map[string]bool{}
+			c := b.Cursor()
+			for k, v := c.Seek([]byte(fmt.Sprintf("%020d/", a.txID+1))); k != nil; k, v = c.Next() {
+				keys[string(v)] = true
+			}
+			for key := range keys {
+				events, err := loadRewardBatch(s, key)
+				if err != nil {
+					return err
+				}
+				a.batches[key] = events
+				loaded++
+			}
+		} else {
+			return fmt.Errorf("observation store lacks reward change index; run the updated collector first")
+		}
+		var err error
+		revocations, err = s.rewardRevocations(now)
+		if err != nil {
+			return err
+		}
+		a.txID = s.tx.ID()
+		return nil
+	})
+	if err != nil {
+		if initial {
+			a.batches = nil
+		}
+		return AdviceResult{}, err
+	}
+	if controller != nil {
+		revocations[controller.Identity] = controller.Revocations
+	}
+	for key, events := range a.batches {
+		recent := false
+		for _, e := range events {
+			if !e.At.Before(cutoff) {
+				recent = true
+				break
+			}
+			for _, w := range e.Traffic.Windows {
+				if !w.At.Before(cutoff) {
+					recent = true
+					break
+				}
+			}
+		}
+		if !recent {
+			delete(a.batches, key)
+		}
+	}
+	out := buildAdvice(a.batches, resolver, now, revocations)
+	out.LoadedBatches = loaded
+	return out, nil
+}
+
+type adviceProfile struct {
+	identity                                     smartexternal.Identity
+	source, service, serviceMap, network, family string
+	chains                                       []string
+	windows                                      map[uint64]*BandwidthRewardEvidence
+	hosts                                        map[string]bool
+	invalid                                      bool
+}
+
+func completeRewardBatch(parts []Event) bool {
+	if len(parts) == 0 {
+		return false
+	}
+	t := parts[0].Traffic
+	if uint64(len(parts)) != t.PartCount {
+		return false
+	}
+	seen := map[uint64]bool{}
+	clocks := map[uint64]TrafficWindow{}
+	for _, e := range parts {
+		p := e.Traffic
+		if p == nil || p.RuntimeID != t.RuntimeID || p.BatchSequence != t.BatchSequence || p.PartCount != t.PartCount || e.CoreVersion != parts[0].CoreVersion || seen[p.PartIndex] {
+			return false
+		}
+		seen[p.PartIndex] = true
+		for _, w := range p.Windows {
+			if w.At.Before(w.Start) {
+				return false
+			}
+			if old, ok := clocks[w.Sequence]; ok && (old.Duration != w.Duration || !old.Start.Equal(w.Start) || !old.At.Equal(w.At)) {
+				return false
+			}
+			clocks[w.Sequence] = w
+		}
+	}
+	return true
+}
+
+func buildAdvice(batches map[string][]Event, resolver serviceResolver, now time.Time, revocations map[smartexternal.Identity][]smartexternal.Revocation) AdviceResult {
+	out := AdviceResult{SchemaVersion: 1, Model: smartexternal.Model, AdvisoryOnly: true, AsOf: now, HalfLife: smartexternal.HalfLife.String(), Lifetime: smartexternal.Lifetime.String(), Rows: []AdviceRow{}, TrafficGaps: []TrafficGap{}}
+	profiles := map[string]*adviceProfile{}
+	previousBatch := map[string]uint64{}
+	keys := make([]string, 0, len(batches))
+	for k := range batches {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, key := range keys {
+		parts := batches[key]
+		if len(parts) == 0 {
+			continue
+		}
+		t := parts[0].Traffic
+		if prev := previousBatch[t.RuntimeID]; prev != 0 && t.BatchSequence > prev+1 {
+			out.TrafficGaps = append(out.TrafficGaps, TrafficGap{RuntimeID: t.RuntimeID, BatchSequence: t.BatchSequence, Reason: "missing_batches", Expected: t.BatchSequence - prev - 1})
+		}
+		previousBatch[t.RuntimeID] = t.BatchSequence
+		if !completeRewardBatch(parts) {
+			out.TrafficGaps = append(out.TrafficGaps, TrafficGap{RuntimeID: t.RuntimeID, BatchSequence: t.BatchSequence, Reason: "incomplete_or_inconsistent_batch", Expected: t.PartCount, Observed: uint64(len(parts))})
+			continue
+		}
+		for _, e := range parts {
+			service, _ := resolver.resolve(e.Destination)
+			if service == "" || e.SourceIP == "" || len(e.Traffic.Windows) == 0 {
+				continue
+			}
+			id := digest([]any{t.RuntimeID, e.Traffic.ConfigurationID, e.CoreVersion, resolver.hash, e.SourceIP, service, e.Network, e.AddressFamily, e.Traffic.Chains})
+			p := profiles[id]
+			if p == nil {
+				p = &adviceProfile{identity: smartexternal.Identity{RuntimeID: t.RuntimeID, ConfigurationID: e.Traffic.ConfigurationID, CoreVersion: e.CoreVersion}, source: e.SourceIP, service: service, serviceMap: resolver.hash, network: e.Network, family: e.AddressFamily, chains: e.Traffic.Chains, windows: map[uint64]*BandwidthRewardEvidence{}, hosts: map[string]bool{}}
+				profiles[id] = p
+			}
+			p.hosts[e.Destination] = true
+			for _, w := range e.Traffic.Windows {
+				v := p.windows[w.Sequence]
+				if v == nil {
+					v = &BandwidthRewardEvidence{BatchSequence: t.BatchSequence, Sequence: w.Sequence, SourceIP: e.SourceIP, Start: w.Start, At: w.At, Duration: w.Duration}
+					p.windows[w.Sequence] = v
+				}
+				if v.BatchSequence != t.BatchSequence || !v.At.Equal(w.At) || !v.Start.Equal(w.Start) || v.Duration != w.Duration {
+					p.invalid = true
+					continue
+				}
+				v.Download += w.Download
+				v.Connections += w.Connections
+				v.Hosts = append(v.Hosts, e.Destination)
+				v.EventIDs = append(v.EventIDs, e.ID)
+			}
+		}
+	}
+	for id, p := range profiles {
+		seqs := make([]uint64, 0, len(p.windows))
+		for seq := range p.windows {
+			seqs = append(seqs, seq)
+		}
+		sort.Slice(seqs, func(i, j int) bool { return seqs[i] < seqs[j] })
+		var candidates []smartexternal.Entry
+		var history []*BandwidthRewardEvidence
+		for _, seq := range seqs {
+			w := p.windows[seq]
+			if len(history) > 0 {
+				prev := history[len(history)-1]
+				if prev.Sequence+1 != w.Sequence || !prev.At.Equal(w.Start) {
+					history = nil
+				}
+			}
+			history = append(history, w)
+			if len(history) > 10 {
+				history = history[len(history)-10:]
+			}
+			if w.Download == 0 || w.At.After(now) || !now.Before(w.At.Add(smartexternal.Lifetime)) {
+				continue
+			}
+			d, err := time.ParseDuration(w.Duration)
+			if err != nil || d <= 0 {
+				continue
+			}
+			burst := float64(w.Download) / d.Seconds() / 1e6
+			candidate := smartexternal.Entry{EvidenceStart: w.Start, EvidenceAt: w.At, ExpiresAt: w.At.Add(smartexternal.Lifetime), BurstRate: burst, RawPoints: burst, EventIDs: append([]string{}, w.EventIDs...)}
+			if len(history) == 10 {
+				burstOnly := candidate
+				burstOnly.EventIDs = sortedUnique(append([]string{}, candidate.EventIDs...))
+				burstOnly.Points = burstOnly.RawPoints * math.Exp2(-now.Sub(w.At).Seconds()/smartexternal.HalfLife.Seconds())
+				candidates = append(candidates, burstOnly)
+				var total int64
+				var duration time.Duration
+				candidate.EventIDs = nil
+				for _, v := range history {
+					total += v.Download
+					dd, _ := time.ParseDuration(v.Duration)
+					duration += dd
+					candidate.EventIDs = append(candidate.EventIDs, v.EventIDs...)
+				}
+				sustained := float64(total) / duration.Seconds() / 1e6
+				candidate.SustainedRate = &sustained
+				candidate.RawPoints += sustained
+				candidate.EvidenceStart = history[0].Start
+			}
+			candidate.Points = candidate.RawPoints * math.Exp2(-now.Sub(w.At).Seconds()/smartexternal.HalfLife.Seconds())
+			candidate.EventIDs = sortedUnique(candidate.EventIDs)
+			candidates = append(candidates, candidate)
+		}
+		if len(candidates) == 0 {
+			continue
+		}
+
+		hosts := make([]string, 0, len(p.hosts))
+		for host := range p.hosts {
+			hosts = append(hosts, host)
+		}
+		sort.Strings(hosts)
+		// One target per wire entry permits a failed host to lose its reward without
+		// withdrawing unrelated hosts in the same observed service.
+		for _, host := range hosts {
+			var best *smartexternal.Entry
+			revoked := false
+			for i := range candidates {
+				v := candidates[i]
+				v.SourceIP = p.source
+				v.Network = p.network
+				v.AddressFamily = p.family
+				v.Chains = p.chains
+				v.Hosts = []string{host}
+				invalid := false
+				for _, r := range revocations[p.identity] {
+					if smartexternal.Invalidated(v, r, now) {
+						invalid = true
+						break
+					}
+				}
+				if invalid {
+					revoked = true
+					continue
+				}
+				if best == nil || v.Points > best.Points || v.Points == best.Points && v.EvidenceAt.After(best.EvidenceAt) {
+					chosen := v
+					best = &chosen
+				}
+			}
+			if best == nil {
+				v := candidates[len(candidates)-1]
+				v.Points = 0
+				best = &v
+			}
+			e := *best
+			e.ID = digest([]string{id, host})
+			e.SourceIP = p.source
+			e.Service = p.service
+			e.ServiceMapSHA256 = p.serviceMap
+			e.Network = p.network
+			e.AddressFamily = p.family
+			e.Chains = append([]string{}, p.chains...)
+			e.Hosts = []string{host}
+			row := AdviceRow{Identity: p.identity, Entry: e, Eligibility: "eligible", Freshness: RewardFreshness{EvidenceAge: now.Sub(e.EvidenceAt).String(), Factor: math.Exp2(-now.Sub(e.EvidenceAt).Seconds() / smartexternal.HalfLife.Seconds())}}
+			if revoked && e.Points == 0 {
+				row.Eligibility = "awaiting_revalidation"
+			}
+			if p.identity.ConfigurationID == "" {
+				row.Missing = append(row.Missing, "configuration_id")
+			}
+			if p.family != "ipv4" && p.family != "ipv6" && p.family != "unknown" {
+				row.Missing = append(row.Missing, "address_family")
+			}
+			if len(p.chains) == 0 {
+				row.Missing = append(row.Missing, "full_proxy_chain")
+			}
+			if p.family == "unknown" {
+				row.Missing = append(row.Missing, "destination_address_family")
+			}
+			if p.identity.ConfigurationID == "" || len(p.chains) == 0 || p.invalid || p.family != "ipv4" && p.family != "ipv6" && p.family != "unknown" {
+				row.Eligibility = "scope_unknown"
+			}
+			for _, hop := range p.chains {
+				if strings.EqualFold(hop, "DIRECT") || strings.EqualFold(hop, "REJECT") {
+					row.Eligibility = "not_proxy_evidence"
+				}
+			}
+			if row.Eligibility != "eligible" {
+				row.Points = 0
+			}
+			out.Rows = append(out.Rows, row)
+		}
+	}
+	sort.Slice(out.Rows, func(i, j int) bool { return out.Rows[i].ID < out.Rows[j].ID })
+	return out
+}
+
+func (r AdviceResult) Snapshot(identity smartexternal.Identity, baseRevision uint64) smartexternal.Snapshot {
+	s := smartexternal.Snapshot{SchemaVersion: 1, Model: smartexternal.Model, Mode: "observe", Identity: identity, Revision: baseRevision + 1, BaseRevision: baseRevision, AsOf: r.AsOf, Entries: []smartexternal.Entry{}}
+	for _, row := range r.Rows {
+		if row.Identity == identity && row.Eligibility == "eligible" && row.Points > 0 {
+			s.Entries = append(s.Entries, row.Entry)
+		}
+	}
+	return s
+}

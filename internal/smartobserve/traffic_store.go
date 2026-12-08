@@ -10,6 +10,7 @@ import (
 
 var trafficBatchBucket = []byte("traffic_batches")
 var trafficTimeBucket = []byte("traffic_windows")
+var rewardChangeBucket = []byte("reward_changes")
 
 func trafficBatchKey(e Event) string {
 	return fmt.Sprintf("%s/%020d/", e.Traffic.RuntimeID, e.Traffic.BatchSequence)
@@ -17,6 +18,9 @@ func trafficBatchKey(e Event) string {
 
 func (s *store) indexTraffic(e Event) error {
 	key := trafficBatchKey(e)
+	if err := s.tx.Bucket(rewardChangeBucket).Put([]byte(fmt.Sprintf("%020d/%s", s.tx.ID(), key)), []byte(key)); err != nil {
+		return err
+	}
 	if err := s.tx.Bucket(trafficBatchBucket).Put([]byte(fmt.Sprintf("%s%020d", key, e.Traffic.PartIndex)), []byte(e.ID)); err != nil {
 		return err
 	}

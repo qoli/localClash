@@ -86,7 +86,7 @@ func withStore(dir string, write bool, fn func(*store) error) error {
 	}
 	run := func(tx *bolt.Tx) error {
 		if write {
-			for _, name := range [][]byte{trafficBatchBucket, trafficTimeBucket} {
+			for _, name := range [][]byte{trafficBatchBucket, trafficTimeBucket, rewardChangeBucket, externalRevocationBucket} {
 				if _, err := tx.CreateBucketIfNotExists(name); err != nil {
 					return err
 				}
@@ -178,6 +178,11 @@ func (s *store) append(events []Event, position *cursor) (int, error) {
 		}
 		if e.Traffic != nil {
 			if err := s.indexTraffic(e); err != nil {
+				return added, err
+			}
+		}
+		if e.Revocation != nil {
+			if err := s.indexExternalRevocation(e); err != nil {
 				return added, err
 			}
 		}

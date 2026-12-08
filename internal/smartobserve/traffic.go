@@ -24,12 +24,13 @@ type TrafficWindow struct {
 }
 
 type TrafficSample struct {
-	RuntimeID     string          `json:"runtime_id"`
-	BatchSequence uint64          `json:"batch_sequence"`
-	PartIndex     uint64          `json:"part_index"`
-	PartCount     uint64          `json:"part_count"`
-	Chains        []string        `json:"chains,omitempty"`
-	Windows       []TrafficWindow `json:"windows"`
+	RuntimeID       string          `json:"runtime_id"`
+	ConfigurationID string          `json:"configuration_id,omitempty"`
+	BatchSequence   uint64          `json:"batch_sequence"`
+	PartIndex       uint64          `json:"part_index"`
+	PartCount       uint64          `json:"part_count"`
+	Chains          []string        `json:"chains,omitempty"`
+	Windows         []TrafficWindow `json:"windows"`
 }
 
 func parseTraffic(data string, received time.Time, source string) (*Event, error) {

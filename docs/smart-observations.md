@@ -168,3 +168,68 @@ sequence 和原始 `event_ids`；可用 `--events` 查回來源 part。`historic
 同名節點配置永遠不變，也不能把分數轉移到改名／換訂閱後的出口。服務 mapping SHA
 同樣保留以便對照分類變更。實績表示這條鏈在當時至少傳送了這些資料，不能由此保證
 應用成功、可用容量上限或目前需求；此階段不把建議分套用到 Smart。
+
+## 有期限的外部加分與週期發布（觀察模式）
+
+`logs rewards --json` 使用 `positive_bandwidth_v2`，是目前新增的外部快照模型。
+原有 `logs observations` 的 `positive_bandwidth_v1` 欄位保留作相容及對照，並不套用到 Smart。
+
+```sh
+localclash logs rewards --output-dir .runtime/observations/smart --json
+localclash logs collect --config .runtime/mihomo/config.yaml --external-rewards observe
+```
+
+先合計同來源、服務、TCP／UDP、地址家族及完整有序代理鏈的並行連線，再計算：
+
+```text
+原始分 = 單窗 MB/s + 同來源、同結束時間的十個連續完整窗口平均 MB/s
+有效分 = 原始分 × 2^(-證據年齡 / 2 分鐘)
+```
+
+十窗平均使用合計 bytes／實測 duration，不取各窗口速率的算術平均。
+不足十窗或中間缺批時，只保留單窗證據，持續項為 null；不以零填缺口。
+取仍有效且未被撤銷的最強證據，不按日誌數累加。證據於原始窗口結束後 **5 分鐘**到期；
+小流量、心跳、查詢、快取命中與補到的舊 part 都不能延長原期限。這些是已選定的起始模型參數，
+不是已證實的最佳預測模型。來源 IP 仍不是永久裝置識別；服務、協定與完整鏈的實績不跨範圍轉移。
+
+新核心的 TrafficSample 增加 `configuration_id` 及地址家族。配置重載或 provider 節點輸入替換
+建立新配置世代，既有 tracker 保留進入路由時的世代；不能只靠同名節點沿用舊分。
+遠端 DNS 的目的地地址家族若不可得，新核心明示 `unknown`，只在同樣未知的精確範圍給分，不移轉到 IPv4／IPv6；這項量測限制保留於 missing。
+舊樣本缺少欄位（空字串）時仍可查詢原資料及速率，但新模型標為 `scope_unknown`，不發布正向加分。
+DIRECT／REJECT／INNER 不作代理節點獎勵。新資料庫索引採相容新增，不改舊事件／cursor 格式。
+
+採集器預設 `--external-rewards observe`，也可明確設為 `off`；不接受 `apply`。
+完整採集交易提交後，每輪（預設 30 秒）通知獨立發布器。發布器首次僅讀近期限的時間索引，
+之後按交易變更索引讀新增或補齊的批次，在記憶體重算仍有效的證據；不週期掃描完整歷史資料庫。
+沒有新記錄仍計算衰減與清除到期項。HTTP 發布與 archive／觀測寫入分開，控制器失敗不停止原始採集。
+通知可以合併為最新完整快照，原始日誌及撤銷事件不丟棄、不當成可合併通知。
+
+新 Smart 提供沿用 controller 認證的介面：
+
+```text
+GET /smart/external-rewards?summary=true
+PUT /smart/external-rewards
+```
+
+GET 回傳 runtime、配置身份、模型、observe 模式、revision、撤銷及接收狀態；不帶 summary 可查各項
+當下有效分。PUT 必須帶相同身份、`base_revision`、下一個 revision、計算時間與完整 entries，
+整份驗證後原子替換。只接受 observe，不能藉資料發布啟用權重。
+舊 revision、舊 runtime／配置、未來時間、重複範圍、非有限分數或延長證據期限均拒收。
+每筆使用一個已觀測的精確 host matcher，以便某個目的地失效不撤掉同服務其他 host 的資格；
+模型與服務分類只由 LocalClash 計算。
+
+核心在取用時計算已發布分數剩餘衰減並檢查原證據期限，發布停止也不會永久保留舊加分。
+接收端的 `applied` 永遠為 false；不覆寫原生學習權重，不改地區優先序、候選、winner 或既有串流。
+`[SmartExternalReward]` 紀錄實際完整 tracker 鏈對上的分數與資格，`winner_recheck` 明示
+`not_executed_observe_mode`，不能解讀為已發生重評或已修復 winner 黏住。
+
+核心已發生的 TCP 快取信任失效、UDP 無回包門檻及白名單下載確認劣化，另外撤銷能精確關聯的
+來源／host／協定／地址家族／群組及節點之帶寬證據，保留原有處置及失敗記帳語意。
+晚回包解除待驗證 hold，但不恢復失效前的峰值；新的單窗可先恢復小額證據，十窗項的全部窗口
+也必須在失效之後。這些撤銷／恢復事件另存索引，晚到的舊事件不能蓋回較新的狀態。
+沒有配置世代或無法唯一關聯的 legacy 記錄保持缺口，不擴大成整個節點的扣分。
+
+發布器將最近結果保存為觀測目錄下的 `external-rewards-status.json`（0600），包含 accepted revision、
+目標身份、條目數、最近成功時間或錯誤。舊核心回覆 404 時明示 unsupported，繼續保存日誌，
+不以改 YAML 或寬泛倍率當替代。資料封裝與採集各約 30 秒，這不是秒級反應或延遲上限保證。
+此階段沒有定義 MB/s 建議分到原生倍率的合成係數，沒有生效權重或自動重選開關。
