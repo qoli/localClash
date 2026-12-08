@@ -57,15 +57,16 @@ type GeneratedPatch struct {
 }
 
 type ProxyGroup struct {
-	Mode          string             `json:"mode" yaml:"mode"`
-	Match         *Match             `json:"match,omitempty" yaml:"match,omitempty"`
-	Nodes         []string           `json:"nodes,omitempty" yaml:"nodes,omitempty"`
-	Capability    string             `json:"capability,omitempty" yaml:"capability,omitempty"`
-	SelectedNodes []string           `json:"selected_nodes,omitempty" yaml:"selected_nodes,omitempty"`
-	SmartPriority []smartpolicy.Rule `json:"smart_priority,omitempty" yaml:"smart_priority,omitempty"`
-	Optional      bool               `json:"optional,omitempty" yaml:"optional,omitempty"`
-	Reason        string             `json:"reason,omitempty" yaml:"reason,omitempty"`
-	Boundary      string             `json:"boundary,omitempty" yaml:"boundary,omitempty"`
+	Mode             string             `json:"mode" yaml:"mode"`
+	Match            *Match             `json:"match,omitempty" yaml:"match,omitempty"`
+	Nodes            []string           `json:"nodes,omitempty" yaml:"nodes,omitempty"`
+	Capability       string             `json:"capability,omitempty" yaml:"capability,omitempty"`
+	SelectedNodes    []string           `json:"selected_nodes,omitempty" yaml:"selected_nodes,omitempty"`
+	PrioritySortOnly bool               `json:"priority_sort_only,omitempty" yaml:"priority_sort_only,omitempty"`
+	SmartPriority    []smartpolicy.Rule `json:"smart_priority,omitempty" yaml:"smart_priority,omitempty"`
+	Optional         bool               `json:"optional,omitempty" yaml:"optional,omitempty"`
+	Reason           string             `json:"reason,omitempty" yaml:"reason,omitempty"`
+	Boundary         string             `json:"boundary,omitempty" yaml:"boundary,omitempty"`
 }
 
 type PolicyGroup struct {
@@ -231,16 +232,17 @@ type Resolved struct {
 }
 
 type ProxyGroupResult struct {
-	ID            string             `json:"id"`
-	Mode          string             `json:"mode"`
-	Match         *Match             `json:"match,omitempty"`
-	Capability    string             `json:"capability,omitempty"`
-	SelectedNodes []string           `json:"selected_nodes"`
-	SmartPriority []smartpolicy.Rule `json:"smart_priority,omitempty"`
-	NodeCount     int                `json:"node_count"`
-	Optional      bool               `json:"optional,omitempty"`
-	Reason        string             `json:"reason,omitempty"`
-	Boundary      string             `json:"boundary,omitempty"`
+	ID               string             `json:"id"`
+	Mode             string             `json:"mode"`
+	Match            *Match             `json:"match,omitempty"`
+	Capability       string             `json:"capability,omitempty"`
+	SelectedNodes    []string           `json:"selected_nodes"`
+	PrioritySortOnly bool               `json:"priority_sort_only,omitempty"`
+	SmartPriority    []smartpolicy.Rule `json:"smart_priority,omitempty"`
+	NodeCount        int                `json:"node_count"`
+	Optional         bool               `json:"optional,omitempty"`
+	Reason           string             `json:"reason,omitempty"`
+	Boundary         string             `json:"boundary,omitempty"`
 }
 
 type PolicyGroupResult struct {
@@ -504,7 +506,7 @@ func resolve(opts ResolveOptions, merged *map[string]any) (Resolved, error) {
 		group.Mode = mode
 		group.SelectedNodes = selected
 		resolvedConfig.ProxyGroups[id] = group
-		ruleGroup := rules.ProxyGroup{Nodes: selected, PoolCapability: poolCapability, SmartPriority: smartpolicy.Clone(group.SmartPriority), Optional: group.Optional}
+		ruleGroup := rules.ProxyGroup{Nodes: selected, PoolCapability: poolCapability, PrioritySortOnly: group.PrioritySortOnly, SmartPriority: smartpolicy.Clone(group.SmartPriority), Optional: group.Optional}
 		switch mode {
 		case "manual":
 			ruleGroup.Manual = true
@@ -521,16 +523,16 @@ func resolve(opts ResolveOptions, merged *map[string]any) (Resolved, error) {
 		}
 		selection.ProxyGroups[id] = ruleGroup
 		groupResults = append(groupResults, ProxyGroupResult{
-			ID:            id,
-			Mode:          mode,
-			Match:         group.Match,
-			Capability:    group.Capability,
-			SelectedNodes: append([]string{}, selected...),
-			SmartPriority: smartpolicy.Clone(group.SmartPriority),
-			NodeCount:     len(selected),
-			Optional:      group.Optional,
-			Reason:        group.Reason,
-			Boundary:      group.Boundary,
+			ID:               id,
+			Mode:             mode,
+			Match:            group.Match,
+			Capability:       group.Capability,
+			SelectedNodes:    append([]string{}, selected...),
+			PrioritySortOnly: group.PrioritySortOnly, SmartPriority: smartpolicy.Clone(group.SmartPriority),
+			NodeCount: len(selected),
+			Optional:  group.Optional,
+			Reason:    group.Reason,
+			Boundary:  group.Boundary,
 		})
 	}
 	finish(nil, mergeFields(map[string]any{"resolved_proxy_groups": len(groupResults)}, groupStats.fields()))

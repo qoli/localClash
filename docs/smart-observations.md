@@ -167,11 +167,11 @@ sequence 和原始 `event_ids`；可用 `--events` 查回來源 part。`historic
 `missing: [chain_configuration_fingerprint]` 明示這項限制：runtime 隔離不等於證明
 同名節點配置永遠不變，也不能把分數轉移到改名／換訂閱後的出口。服務 mapping SHA
 同樣保留以便對照分類變更。實績表示這條鏈在當時至少傳送了這些資料，不能由此保證
-應用成功、可用容量上限或目前需求；此階段不把建議分套用到 Smart。
+應用成功、可用容量上限或目前需求。v1 建議分供歷史對照。
 
-## 有期限的外部加分與週期發布（觀察模式）
+## 有期限的外部加分與週期發布
 
-`logs rewards --json` 使用 `positive_bandwidth_v2`，是目前新增的外部快照模型。
+`logs rewards --json` 使用 `positive_bandwidth_v2`，保留在觀察模式及輸出的 `rows` 欄位。生效模型使用同次計算的 `relative_rows`。
 原有 `logs observations` 的 `positive_bandwidth_v1` 欄位保留作相容及對照，並不套用到 Smart。
 
 ```sh
@@ -198,7 +198,7 @@ localclash logs collect --config .runtime/mihomo/config.yaml --external-rewards 
 舊樣本缺少欄位（空字串）時仍可查詢原資料及速率，但新模型標為 `scope_unknown`，不發布正向加分。
 DIRECT／REJECT／INNER 不作代理節點獎勵。新資料庫索引採相容新增，不改舊事件／cursor 格式。
 
-採集器預設 `--external-rewards observe`，也可明確設為 `off`；不接受 `apply`。
+採集器預設 `--external-rewards apply`。明確設定 `observe` 可發布只觀察的 v2 快照，`off` 停止發布，先前證據依原始期限失效。舊核心僅支援 v2 時，apply 發布狀態為 unsupported，採集繼續。
 完整採集交易提交後，每輪（預設 30 秒）通知獨立發布器。發布器首次僅讀近期限的時間索引，
 之後按交易變更索引讀新增或補齊的批次，在記憶體重算仍有效的證據；不週期掃描完整歷史資料庫。
 沒有新記錄仍計算衰減與清除到期項。HTTP 發布與 archive／觀測寫入分開，控制器失敗不停止原始採集。
@@ -211,15 +211,15 @@ GET /smart/external-rewards?summary=true
 PUT /smart/external-rewards
 ```
 
-GET 回傳 runtime、配置身份、模型、observe 模式、revision、撤銷及接收狀態；不帶 summary 可查各項
+GET 回傳 runtime、配置身份、支援模型、現行模式、revision、撤銷及接收狀態；不帶 summary 可查各項
 當下有效分。PUT 必須帶相同身份、`base_revision`、下一個 revision、計算時間與完整 entries，
-整份驗證後原子替換。只接受 observe，不能藉資料發布啟用權重。
+整份驗證後原子替換。v2 快照只能使用 observe，relative_bandwidth_v1 才能使用 apply。
 舊 revision、舊 runtime／配置、未來時間、重複範圍、非有限分數或延長證據期限均拒收。
 每筆使用一個已觀測的精確 host matcher，以便某個目的地失效不撤掉同服務其他 host 的資格；
 模型與服務分類只由 LocalClash 計算。
 
 核心在取用時計算已發布分數剩餘衰減並檢查原證據期限，發布停止也不會永久保留舊加分。
-接收端的 `applied` 永遠為 false；不覆寫原生學習權重，不改地區優先序、候選、winner 或既有串流。
+observe 模式的 `applied` 為 false；不覆寫原生學習權重，不改地區優先序、候選、winner 或既有串流。
 `[SmartExternalReward]` 紀錄實際完整 tracker 鏈對上的分數與資格，`winner_recheck` 明示
 `not_executed_observe_mode`，不能解讀為已發生重評或已修復 winner 黏住。
 
@@ -232,4 +232,16 @@ GET 回傳 runtime、配置身份、模型、observe 模式、revision、撤銷�
 發布器將最近結果保存為觀測目錄下的 `external-rewards-status.json`（0600），包含 accepted revision、
 目標身份、條目數、最近成功時間或錯誤。舊核心回覆 404 時明示 unsupported，繼續保存日誌，
 不以改 YAML 或寬泛倍率當替代。資料封裝與採集各約 30 秒，這不是秒級反應或延遲上限保證。
-此階段沒有定義 MB/s 建議分到原生倍率的合成係數，沒有生效權重或自動重選開關。
+絕對 MB/s 建議分供 observe 模式使用。apply 模式的倍率取自下節的相對帶寬實績。
+
+## 參與選路的相對帶寬加分
+
+`logs rewards` 的 `relative_rows` 按同一來源、服務、協定、地址家族及同一組上層代理鏈比較不同末端出口。每個出口取最近兩段由不同連線交付的下載。TrafficSample 的 first_download_flow、last_download_flow 是程序內遞增序號，只計實際交付下行的連線。同一連線跨窗口只算一份樣本。多工應用的下載操作可能與連線邊界不同。
+
+四段下載均有連續十個正下行窗口時，比較各段最近十窗實收速率。短下載比較各段峰值，四段的傳輸量須在兩倍範圍內。慢側最快值為 B、快側最慢值為 A，只有 A 大於 B 才給原始加分 (A−B)/(A+B)。若有多個可比出口，使用最小優勢。這是交付實績的比較，需求受限仍可能影響量測。
+
+有效加分採兩分鐘半衰期，從比較所用最舊速率樣本起計，五分鐘到期。當兩者區間重疊或新樣本顯示優勢消失，下一份快照撤回舊加分。核心已確認的同範圍劣化立即停用該證據。外部得分只乘在合資格候選的原生權重上，倍率為 1 + 有效加分；試用與加分選擇只服務當次新請求。
+
+Smart 在 apply 快照有效期間，依來源、服務、協定、地址家族及上層鏈計數。沒有下載樣本的服務也可試用，每十個新請求給一個健康替代出口優先撥號的機會。已有一份獨立下載的候選可取得一次確認，其他機會依試用次序輪替。已手動固定的 Smart 群組維持人工選擇。TCP 首選失敗或使用一半剩餘撥號時間後開放原生候選，UDP 沿用封包通道候選重試。`external_reward_selected` 記錄成功建立通道的出口與 alternative_trial、relative_advantage 或 preferred_dial_fallback，實際交付量由 TrafficSample 核對。debug 日誌的 `Relative request` 帶有該範圍的新請求序號與快照 revision，`Relative trial` 和 `Relative trial choice` 可核對輪試當時的合資格出口數、原出口與替代出口。
+
+預設自動選擇的地區倍率自香港起依序為 1.05、1.04、1.03、1.02、1.01、1.00。模板以 policy-priority-sort-only 告知 Smart 僅用地區做排序，其他含顯式分層偏好的群組使用自己的設定。

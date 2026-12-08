@@ -31,10 +31,13 @@ type AdviceResult struct {
 	Lifetime      string       `json:"lifetime"`
 	Rows          []AdviceRow  `json:"rows"`
 	TrafficGaps   []TrafficGap `json:"traffic_gaps"`
+	RelativeModel string       `json:"relative_model"`
+	RelativeRows  []AdviceRow  `json:"relative_rows"`
 	LoadedBatches int          `json:"loaded_batches"`
 }
 
 type AdviceRow struct {
+	Comparison *RelativeComparison `json:"comparison,omitempty"`
 	smartexternal.Identity
 	smartexternal.Entry
 	Eligibility string          `json:"eligibility"`
@@ -234,6 +237,12 @@ func buildAdvice(batches map[string][]Event, resolver serviceResolver, now time.
 					p.invalid = true
 					continue
 				}
+				if w.Download > 0 && w.FirstFlow > 0 && (v.FirstFlow == 0 || w.FirstFlow < v.FirstFlow) {
+					v.FirstFlow = w.FirstFlow
+				}
+				if w.LastFlow > v.LastFlow {
+					v.LastFlow = w.LastFlow
+				}
 				v.Download += w.Download
 				v.Connections += w.Connections
 				v.Hosts = append(v.Hosts, e.Destination)
@@ -375,6 +384,8 @@ func buildAdvice(batches map[string][]Event, resolver serviceResolver, now time.
 		}
 	}
 	sort.Slice(out.Rows, func(i, j int) bool { return out.Rows[i].ID < out.Rows[j].ID })
+	out.RelativeModel = smartexternal.RelativeModel
+	out.RelativeRows = relativeRewards(out.Rows, profiles, now, revocations)
 	return out
 }
 

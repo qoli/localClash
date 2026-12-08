@@ -37,14 +37,14 @@ func parseExternalReward(raw string, received time.Time, source string) (*Event,
 	}
 	_ = json.Unmarshal([]byte(raw), &original)
 	e.OriginalAt = original.At
-	if e.Event != "external_reward_observed" && e.Event != "external_reward_revoked" && e.Event != "external_reward_revalidated" {
+	if e.Event != "external_reward_observed" && e.Event != "external_reward_selected" && e.Event != "external_reward_revoked" && e.Event != "external_reward_revalidated" {
 		return nil, errors.New("unsupported external reward observation")
 	}
-	if wire.Applied || e.RuntimeID == "" || e.ConfigurationID == "" {
-		return nil, errors.New("external reward observation lacks observe-only scope")
+	if (wire.Applied && e.Event != "external_reward_selected") || e.RuntimeID == "" || e.ConfigurationID == "" {
+		return nil, errors.New("external reward observation has invalid scope or application flag")
 	}
 	e.ExternalReward = &wire.ExternalRewardObservation
-	if e.Event != "external_reward_observed" && e.Revocation == nil {
+	if (e.Event == "external_reward_revoked" || e.Event == "external_reward_revalidated") && e.Revocation == nil {
 		return nil, errors.New("external reward withdrawal lacks scope")
 	}
 	var err error

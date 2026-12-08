@@ -40,6 +40,8 @@ func rewardPolicy(halfLife time.Duration) (RewardPolicy, error) {
 // Evidence refers to original TrafficSample parts in the persistent table.
 // Runtime, version, service and exact chain are supplied by the containing row.
 type BandwidthRewardEvidence struct {
+	FirstFlow     uint64    `json:"first_download_flow,omitempty"`
+	LastFlow      uint64    `json:"last_download_flow,omitempty"`
 	BatchSequence uint64    `json:"batch_sequence"`
 	Sequence      uint64    `json:"sequence"`
 	SourceIP      string    `json:"source_ip"`

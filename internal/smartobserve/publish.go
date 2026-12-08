@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"time"
 
 	"localclash/internal/mihomoapi"
@@ -29,6 +30,7 @@ type PublishStatus struct {
 }
 
 type RewardPublisher struct {
+	Mode        string
 	Engine      AdviceEngine
 	lastSuccess *time.Time
 }
@@ -45,14 +47,23 @@ func decodeRewardStatus(response mihomoapi.Response) (smartexternal.Status, erro
 	if err = json.Unmarshal(data, &status); err != nil {
 		return status, errors.New("invalid external reward controller response")
 	}
-	if status.SchemaVersion != 1 || status.Model != smartexternal.Model || status.Mode != "observe" || status.Applied || status.RuntimeID == "" || status.ConfigurationID == "" || status.CoreVersion == "" {
-		return status, errors.New("controller does not support the observation-only external reward contract")
+	if status.SchemaVersion != 1 || !((status.Model == smartexternal.Model && status.Mode == "observe" && !status.Applied) || (status.Model == smartexternal.RelativeModel && status.Mode == "apply" && status.Applied)) || status.RuntimeID == "" || status.ConfigurationID == "" || status.CoreVersion == "" {
+		return status, errors.New("controller returned an incompatible external reward contract")
 	}
 	return status, nil
 }
 
+func (p *RewardPublisher) status(now time.Time) PublishStatus {
+	s := PublishStatus{Model: smartexternal.Model, Mode: "observe", At: now, State: "error", LastSuccess: p.lastSuccess}
+	if p.Mode == "apply" {
+		s.Model = smartexternal.RelativeModel
+		s.Mode = "apply"
+	}
+	return s
+}
+
 func (p *RewardPublisher) Publish(ctx context.Context, client *mihomoapi.Client, dir string, now time.Time) PublishStatus {
-	out := PublishStatus{Model: smartexternal.Model, Mode: "observe", At: now, State: "error", LastSuccess: p.lastSuccess}
+	out := p.status(now)
 	response, err := client.Request(ctx, mihomoapi.RequestOptions{Method: http.MethodGet, Path: smartexternal.Path, Query: map[string]any{"summary": true}})
 	if err != nil {
 		if response.StatusCode == http.StatusNotFound {
@@ -67,6 +78,13 @@ func (p *RewardPublisher) Publish(ctx context.Context, client *mihomoapi.Client,
 		out.Error = err.Error()
 		return out
 	}
+	if p.Mode == "apply" {
+		if !slices.Contains(controller.SupportedModels, smartexternal.RelativeModel) {
+			out.State = "unsupported"
+			out.Error = "controller lacks relative bandwidth selection"
+			return out
+		}
+	}
 	out.Identity = controller.Identity
 	advice, err := p.Engine.UpdateForController(dir, now, controller)
 	if err != nil {
@@ -74,19 +92,23 @@ func (p *RewardPublisher) Publish(ctx context.Context, client *mihomoapi.Client,
 		return out
 	}
 	snapshot := advice.Snapshot(controller.Identity, controller.Revision)
+	if p.Mode == "apply" {
+		snapshot = advice.RelativeSnapshot(controller.Identity, controller.Revision)
+	}
 	response, err = client.Request(ctx, mihomoapi.RequestOptions{Method: http.MethodPut, Path: smartexternal.Path, Body: snapshot})
 	if err != nil {
 		out.Error = err.Error()
 		return out
 	}
 	ack, err := decodeRewardStatus(response)
-	if err != nil || ack.Identity != snapshot.Identity || ack.Revision != snapshot.Revision {
+	if err != nil || ack.Model != snapshot.Model || ack.Mode != snapshot.Mode || ack.Identity != snapshot.Identity || ack.Revision != snapshot.Revision {
 		out.Error = "external reward controller did not acknowledge the requested runtime and revision"
 		return out
 	}
 	p.lastSuccess = &now
 	out.LastSuccess = &now
 	out.State = "published"
+	out.Applied = ack.Applied
 	out.Revision = ack.Revision
 	out.Entries = len(snapshot.Entries)
 	out.LoadedBatches = advice.LoadedBatches
@@ -95,8 +117,8 @@ func (p *RewardPublisher) Publish(ctx context.Context, client *mihomoapi.Client,
 
 // Wakeups coalesce, not source logs. Each send builds a complete current view;
 // control-plane errors never block archive writes or observation commits.
-func RunRewardPublisher(ctx context.Context, dir, config string, wake <-chan struct{}, report func(PublishStatus)) {
-	publisher := &RewardPublisher{}
+func RunRewardPublisher(ctx context.Context, dir, config, mode string, wake <-chan struct{}, report func(PublishStatus)) {
+	publisher := &RewardPublisher{Mode: mode}
 	transport := &http.Transport{Proxy: nil}
 	defer transport.CloseIdleConnections()
 	for {
@@ -109,7 +131,7 @@ func RunRewardPublisher(ctx context.Context, dir, config string, wake <-chan str
 			}
 			now := time.Now()
 			client, err := mihomoapi.NewFromConfig(config)
-			status := PublishStatus{Model: smartexternal.Model, Mode: "observe", At: now, State: "error", LastSuccess: publisher.lastSuccess}
+			status := publisher.status(now)
 			if err != nil {
 				status.Error = "cannot read Mihomo controller configuration"
 			} else {

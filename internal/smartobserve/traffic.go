@@ -14,6 +14,8 @@ const TrafficPrefix = "[TrafficSample] "
 // All cells in a batch use the same manager clock and sequence. Bytes are
 // deltas for that interval, including flows that closed before the next tick.
 type TrafficWindow struct {
+	FirstFlow   uint64    `json:"first_download_flow,omitempty"`
+	LastFlow    uint64    `json:"last_download_flow,omitempty"`
 	Sequence    uint64    `json:"sequence"`
 	Start       time.Time `json:"start"`
 	At          time.Time `json:"at"`

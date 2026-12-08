@@ -1,5 +1,4 @@
-// Package smartexternal defines the observation-only controller contract.
-// It cannot enable routing changes or overwrite Smart's learned weights.
+// Package smartexternal defines the versioned external Smart reward contracts.
 package smartexternal
 
 import (
@@ -10,6 +9,7 @@ import (
 
 const SchemaVersion = 1
 const Model = "positive_bandwidth_v2"
+const RelativeModel = "relative_bandwidth_v1"
 const HalfLife = 2 * time.Minute
 const Lifetime = 5 * time.Minute
 const Path = "/smart/external-rewards"
@@ -21,6 +21,7 @@ type Identity struct {
 }
 
 type Entry struct {
+	ConfirmationFlow uint64    `json:"confirmation_flow,omitempty"`
 	ID               string    `json:"id"`
 	SourceIP         string    `json:"source_ip"`
 	Service          string    `json:"service"`
@@ -80,6 +81,7 @@ type Status struct {
 	EvaluatedAt     time.Time        `json:"evaluated_at"`
 	Entries         []EvaluatedEntry `json:"entries"`
 	Revocations     []Revocation     `json:"revocations"`
+	SupportedModels []string         `json:"supported_models,omitempty"`
 	ObservedMatches uint64           `json:"observed_matches"`
 }
 

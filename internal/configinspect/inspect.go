@@ -109,17 +109,18 @@ type IntentResult struct {
 }
 
 type IntentProxyGroup struct {
-	ID            string             `json:"id"`
-	Mode          string             `json:"mode"`
-	Match         *localconfig.Match `json:"match,omitempty"`
-	Nodes         []string           `json:"nodes,omitempty"`
-	Capability    string             `json:"capability,omitempty"`
-	SmartPriority []smartpolicy.Rule `json:"smart_priority,omitempty"`
-	SelectedNodes []string           `json:"selected_nodes,omitempty"`
-	NodeCount     int                `json:"node_count"`
-	Reason        string             `json:"reason,omitempty"`
-	Boundary      string             `json:"boundary,omitempty"`
-	Status        string             `json:"status"`
+	ID               string             `json:"id"`
+	Mode             string             `json:"mode"`
+	Match            *localconfig.Match `json:"match,omitempty"`
+	Nodes            []string           `json:"nodes,omitempty"`
+	Capability       string             `json:"capability,omitempty"`
+	PrioritySortOnly bool               `json:"priority_sort_only,omitempty"`
+	SmartPriority    []smartpolicy.Rule `json:"smart_priority,omitempty"`
+	SelectedNodes    []string           `json:"selected_nodes,omitempty"`
+	NodeCount        int                `json:"node_count"`
+	Reason           string             `json:"reason,omitempty"`
+	Boundary         string             `json:"boundary,omitempty"`
+	Status           string             `json:"status"`
 }
 
 type IntentPolicyGroup struct {
@@ -443,12 +444,12 @@ func proxyGroupIntents(groups map[string]localconfig.ProxyGroup, resolved []loca
 			nodeCount = len(group.Nodes)
 		}
 		out = append(out, IntentProxyGroup{
-			ID:            id,
-			Mode:          strings.ToLower(strings.TrimSpace(group.Mode)),
-			Match:         group.Match,
-			Nodes:         append([]string{}, group.Nodes...),
-			Capability:    group.Capability,
-			SmartPriority: smartpolicy.Clone(group.SmartPriority),
+			ID:               id,
+			Mode:             strings.ToLower(strings.TrimSpace(group.Mode)),
+			Match:            group.Match,
+			Nodes:            append([]string{}, group.Nodes...),
+			Capability:       group.Capability,
+			PrioritySortOnly: group.PrioritySortOnly, SmartPriority: smartpolicy.Clone(group.SmartPriority),
 			SelectedNodes: selected,
 			NodeCount:     nodeCount,
 			Reason:        group.Reason,

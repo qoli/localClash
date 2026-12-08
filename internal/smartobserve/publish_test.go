@@ -107,7 +107,7 @@ func TestExternalRewardStatusValidationAndNoSecretErrors(t *testing.T) {
 	wake <- struct{}{}
 	done := make(chan PublishStatus, 1)
 	dir := t.TempDir()
-	go RunRewardPublisher(ctx, dir, "missing-secret-config", wake, func(s PublishStatus) { done <- s })
+	go RunRewardPublisher(ctx, dir, "missing-secret-config", "observe", wake, func(s PublishStatus) { done <- s })
 	select {
 	case status := <-done:
 		if strings.Contains(status.Error, "missing-secret-config") || status.Error == "" {
@@ -117,4 +117,35 @@ func TestExternalRewardStatusValidationAndNoSecretErrors(t *testing.T) {
 		t.Fatal("publisher did not report failure")
 	}
 	cancel()
+}
+
+func TestRelativePublisherAppliesOnlyAcknowledgedModel(t *testing.T) {
+	dir := t.TempDir()
+	w := trafficWindow(t, 1, 0, 200000)
+	appendTraffic(t, dir, scopedRewardPart(t, 1, 0, 1, "192.0.2.10", "www.figma.com", "tcp", "config", w))
+	controller := smartexternal.Status{SchemaVersion: 1, Model: smartexternal.Model, Mode: "observe", Identity: rewardIdentity()}
+	controller.CoreVersion = "test-core"
+	server := httptest.NewServer(http.HandlerFunc(func(out http.ResponseWriter, req *http.Request) {
+		if req.Method == http.MethodPut {
+			var snap smartexternal.Snapshot
+			if err := json.NewDecoder(req.Body).Decode(&snap); err != nil {
+				t.Error(err)
+			}
+			if snap.Mode != "apply" || snap.Model != smartexternal.RelativeModel || len(snap.Entries) != 1 || snap.Entries[0].Points != 0 {
+				t.Errorf("unexpected active snapshot: %+v", snap)
+			}
+			controller.Revision, controller.Model, controller.Mode, controller.Applied = snap.Revision, snap.Model, snap.Mode, true
+		}
+		json.NewEncoder(out).Encode(controller)
+	}))
+	defer server.Close()
+	client, _ := mihomoapi.New(server.URL, "")
+	pub := RewardPublisher{Mode: "apply"}
+	if got := pub.Publish(context.Background(), client, dir, w.At); got.State != "unsupported" || controller.Revision != 0 {
+		t.Fatal(got)
+	}
+	controller.SupportedModels = []string{smartexternal.RelativeModel}
+	if got := pub.Publish(context.Background(), client, dir, w.At); got.State != "published" || !got.Applied || got.Revision != 1 {
+		t.Fatal(got)
+	}
 }

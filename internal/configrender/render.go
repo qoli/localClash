@@ -490,11 +490,11 @@ func buildLocalClashMetadata(selection *rulespkg.Selection, fragment *rulespkg.F
 		for _, id := range proxyGroupIDs {
 			group := selection.ProxyGroups[id]
 			metadata.Overlay.ProxyGroups = append(metadata.Overlay.ProxyGroups, configmeta.OverlayProxyGroup{
-				ID:            id,
-				Mode:          proxyGroupMode(group),
-				Nodes:         append([]string(nil), group.Nodes...),
-				SmartPriority: smartpolicy.Clone(group.SmartPriority),
-				Optional:      group.Optional,
+				ID:               id,
+				Mode:             proxyGroupMode(group),
+				Nodes:            append([]string(nil), group.Nodes...),
+				PrioritySortOnly: group.PrioritySortOnly, SmartPriority: smartpolicy.Clone(group.SmartPriority),
+				Optional: group.Optional,
 			})
 		}
 		policyGroupIDs := make([]string, 0, len(usedPolicyGroups))
@@ -887,6 +887,9 @@ func applySmartCoreProxyGroups(config map[string]any, opts runtimeprofile.SmartO
 			if selection != nil {
 				if selected, exists := selection.ProxyGroups[name]; exists {
 					priority := selected.SmartPriority
+					if selected.PrioritySortOnly && len(priority) > 0 {
+						group["policy-priority-sort-only"] = true
+					}
 					measuredCountry := poolcontract.IsChatGPT(selected.PoolCapability)
 					if measuredCountry {
 						priority = poolcontract.ChatGPTSmartPriority(priority)

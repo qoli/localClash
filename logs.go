@@ -125,15 +125,15 @@ func runLogCollector(args []string) error {
 	dir := fs.String("output-dir", ".runtime/logs/mihomo-history", "48-hour archive directory (32 MiB budget)")
 	observations := fs.String("observations-dir", "", "persistent Smart observations (default next to the config runtime directory)")
 	interval := fs.Duration("observe-interval", logarchive.SweepInterval, "Smart observation polling interval")
-	externalRewards := fs.String("external-rewards", "observe", "external reward publication: observe or off; never applies weights")
+	externalRewards := fs.String("external-rewards", "apply", "external reward publication: apply, observe or off")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	if fs.NArg() != 0 {
 		return errors.New("logs collect does not accept positional arguments")
 	}
-	if *externalRewards != "observe" && *externalRewards != "off" {
-		return errors.New("external rewards supports only observe or off")
+	if *externalRewards != "apply" && *externalRewards != "observe" && *externalRewards != "off" {
+		return errors.New("external rewards supports apply, observe or off")
 	}
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
@@ -157,10 +157,10 @@ func runLogCollector(args []string) error {
 	}()
 	wake := make(chan struct{}, 1)
 	publisherDone := make(chan struct{})
-	if *externalRewards == "observe" {
+	if *externalRewards != "off" {
 		go func() {
 			defer close(publisherDone)
-			smartobserve.RunRewardPublisher(ctx, *observations, *config, wake, func(status smartobserve.PublishStatus) {
+			smartobserve.RunRewardPublisher(ctx, *observations, *config, *externalRewards, wake, func(status smartobserve.PublishStatus) {
 				if status.Error != "" {
 					fmt.Fprintf(os.Stderr, "external rewards (%s): %s\n", status.State, status.Error)
 				}
@@ -171,7 +171,7 @@ func runLogCollector(args []string) error {
 	}
 	go func() {
 		results <- smartobserve.RunWithPollHook(ctx, *observations, *dir, *interval, func() {
-			if *externalRewards == "observe" {
+			if *externalRewards != "off" {
 				select {
 				case wake <- struct{}{}:
 				default:

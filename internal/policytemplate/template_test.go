@@ -64,18 +64,18 @@ func TestRealMinimalTemplateUsesAllSelectableExitsWithNarrowSmartPriority(t *tes
 	if auto.Reason != "由 Mihomo 从全部可选订阅出口中选择线路并管理网络质量。" {
 		t.Fatalf("minimal automatic reason = %q", auto.Reason)
 	}
-	if auto.Boundary != "all_selectable_subscription_nodes" {
+	if !auto.PrioritySortOnly || auto.Boundary != "all_selectable_subscription_nodes" {
 		t.Fatalf("minimal automatic boundary = %q", auto.Boundary)
 	}
 	if auto.Match == nil || auto.Match.Type != "selectable" || auto.Capability != "" {
 		t.Fatalf("minimal automatic selector = %+v, want all selectable subscription exits", auto)
 	}
 	wantPriority := []smartpolicy.Rule{
-		{Label: "HK", Pattern: `(🇭🇰|香港|(^|[^A-Za-z])HK([^A-Za-z]|$)|Hong.?Kong)`, Factor: 1.25},
-		{Label: "JP", Pattern: `(🇯🇵|日本|(^|[^A-Za-z])JP([^A-Za-z]|$)|Japan)`, Factor: 1.2},
-		{Label: "SG", Pattern: `(🇸🇬|新加坡|狮城|獅城|(^|[^A-Za-z])SG([^A-Za-z]|$)|Singapore)`, Factor: 1.15},
-		{Label: "TW", Pattern: `(🇹🇼|台湾|台灣|(^|[^A-Za-z])TW([^A-Za-z]|$)|Taiwan)`, Factor: 1.1},
-		{Label: "US", Pattern: `(🇺🇸|美国|美國|(^|[^A-Za-z])US([^A-Za-z]|$)|United.?States|America)`, Factor: 1.05},
+		{Label: "HK", Pattern: `(🇭🇰|香港|(^|[^A-Za-z])HK([^A-Za-z]|$)|Hong.?Kong)`, Factor: 1.05},
+		{Label: "JP", Pattern: `(🇯🇵|日本|(^|[^A-Za-z])JP([^A-Za-z]|$)|Japan)`, Factor: 1.04},
+		{Label: "SG", Pattern: `(🇸🇬|新加坡|狮城|獅城|(^|[^A-Za-z])SG([^A-Za-z]|$)|Singapore)`, Factor: 1.03},
+		{Label: "TW", Pattern: `(🇹🇼|台湾|台灣|(^|[^A-Za-z])TW([^A-Za-z]|$)|Taiwan)`, Factor: 1.02},
+		{Label: "US", Pattern: `(🇺🇸|美国|美國|(^|[^A-Za-z])US([^A-Za-z]|$)|United.?States|America)`, Factor: 1.01},
 		{Label: "Other", Pattern: `.*`, Factor: 1},
 	}
 	if !reflect.DeepEqual(auto.SmartPriority, wantPriority) {
@@ -259,11 +259,11 @@ func TestRealLocalClashDefaultTemplateIsLayered(t *testing.T) {
 	}
 	auto := config.ProxyGroups["⚡ 自动选择"]
 	wantAutoPriority := []smartpolicy.Rule{
-		{Label: "HK", Pattern: `(🇭🇰|香港|(^|[^A-Za-z])HK([^A-Za-z]|$)|Hong.?Kong)`, Factor: 1.25},
-		{Label: "JP", Pattern: `(🇯🇵|日本|(^|[^A-Za-z])JP([^A-Za-z]|$)|Japan)`, Factor: 1.2},
-		{Label: "SG", Pattern: `(🇸🇬|新加坡|狮城|獅城|(^|[^A-Za-z])SG([^A-Za-z]|$)|Singapore)`, Factor: 1.15},
-		{Label: "TW", Pattern: `(🇹🇼|台湾|台灣|(^|[^A-Za-z])TW([^A-Za-z]|$)|Taiwan)`, Factor: 1.1},
-		{Label: "US", Pattern: `(🇺🇸|美国|美國|(^|[^A-Za-z])US([^A-Za-z]|$)|United.?States|America)`, Factor: 1.05},
+		{Label: "HK", Pattern: `(🇭🇰|香港|(^|[^A-Za-z])HK([^A-Za-z]|$)|Hong.?Kong)`, Factor: 1.05},
+		{Label: "JP", Pattern: `(🇯🇵|日本|(^|[^A-Za-z])JP([^A-Za-z]|$)|Japan)`, Factor: 1.04},
+		{Label: "SG", Pattern: `(🇸🇬|新加坡|狮城|獅城|(^|[^A-Za-z])SG([^A-Za-z]|$)|Singapore)`, Factor: 1.03},
+		{Label: "TW", Pattern: `(🇹🇼|台湾|台灣|(^|[^A-Za-z])TW([^A-Za-z]|$)|Taiwan)`, Factor: 1.02},
+		{Label: "US", Pattern: `(🇺🇸|美国|美國|(^|[^A-Za-z])US([^A-Za-z]|$)|United.?States|America)`, Factor: 1.01},
 		{Label: "Other", Pattern: `.*`, Factor: 1},
 	}
 	if auto.Mode != "auto" || auto.Capability != "" || auto.Match == nil || auto.Match.Type != "selectable" || !reflect.DeepEqual(auto.SmartPriority, wantAutoPriority) {
@@ -272,7 +272,7 @@ func TestRealLocalClashDefaultTemplateIsLayered(t *testing.T) {
 	if auto.Reason != "由 Mihomo 从全部可选订阅出口中选择线路并管理网络质量。" {
 		t.Fatalf("default template automatic reason = %q", auto.Reason)
 	}
-	if auto.Boundary != "all_selectable_subscription_nodes" {
+	if !auto.PrioritySortOnly || auto.Boundary != "all_selectable_subscription_nodes" {
 		t.Fatalf("default template automatic boundary = %q", auto.Boundary)
 	}
 	if !config.ProxyGroups["🇭🇰 香港节点"].Optional {

@@ -33,11 +33,12 @@ type OverlayPack struct {
 }
 
 type OverlayProxyGroup struct {
-	ID            string             `yaml:"id" json:"id"`
-	Mode          string             `yaml:"mode" json:"mode"`
-	Nodes         []string           `yaml:"nodes" json:"nodes"`
-	SmartPriority []smartpolicy.Rule `yaml:"smart_priority,omitempty" json:"smart_priority,omitempty"`
-	Optional      bool               `yaml:"optional,omitempty" json:"optional,omitempty"`
+	ID               string             `yaml:"id" json:"id"`
+	Mode             string             `yaml:"mode" json:"mode"`
+	Nodes            []string           `yaml:"nodes" json:"nodes"`
+	PrioritySortOnly bool               `yaml:"priority_sort_only,omitempty" json:"priority_sort_only,omitempty"`
+	SmartPriority    []smartpolicy.Rule `yaml:"smart_priority,omitempty" json:"smart_priority,omitempty"`
+	Optional         bool               `yaml:"optional,omitempty" json:"optional,omitempty"`
 }
 
 type OverlayPolicyGroup struct {

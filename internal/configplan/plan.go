@@ -106,15 +106,16 @@ func (pack *OverlayPackIntent) UnmarshalJSON(data []byte) error {
 }
 
 type OverlayProxyGroupIntent struct {
-	ID            string             `json:"id" yaml:"id"`
-	Nodes         []string           `json:"nodes,omitempty" yaml:"nodes,omitempty"`
-	Match         *localconfig.Match `json:"match,omitempty" yaml:"match,omitempty"`
-	Capability    string             `json:"capability,omitempty" yaml:"capability,omitempty"`
-	Mode          string             `json:"mode" yaml:"mode"`
-	SmartPriority []smartpolicy.Rule `json:"smart_priority,omitempty" yaml:"smart_priority,omitempty"`
-	Optional      bool               `json:"optional,omitempty" yaml:"optional,omitempty"`
-	Reason        string             `json:"reason,omitempty" yaml:"reason,omitempty"`
-	Boundary      string             `json:"boundary,omitempty" yaml:"boundary,omitempty"`
+	ID               string             `json:"id" yaml:"id"`
+	Nodes            []string           `json:"nodes,omitempty" yaml:"nodes,omitempty"`
+	Match            *localconfig.Match `json:"match,omitempty" yaml:"match,omitempty"`
+	Capability       string             `json:"capability,omitempty" yaml:"capability,omitempty"`
+	Mode             string             `json:"mode" yaml:"mode"`
+	PrioritySortOnly bool               `json:"priority_sort_only,omitempty" yaml:"priority_sort_only,omitempty"`
+	SmartPriority    []smartpolicy.Rule `json:"smart_priority,omitempty" yaml:"smart_priority,omitempty"`
+	Optional         bool               `json:"optional,omitempty" yaml:"optional,omitempty"`
+	Reason           string             `json:"reason,omitempty" yaml:"reason,omitempty"`
+	Boundary         string             `json:"boundary,omitempty" yaml:"boundary,omitempty"`
 }
 
 type OverlayPolicyGroupIntent struct {
@@ -213,17 +214,18 @@ type OverlayPackSummary struct {
 }
 
 type OverlayProxyGroupSummary struct {
-	ID            string             `json:"id"`
-	Nodes         []string           `json:"nodes"`
-	SelectedNodes []string           `json:"selected_nodes,omitempty"`
-	Match         *localconfig.Match `json:"match,omitempty"`
-	Capability    string             `json:"capability,omitempty"`
-	Mode          string             `json:"mode"`
-	SmartPriority []smartpolicy.Rule `json:"smart_priority,omitempty"`
-	NodeCount     int                `json:"node_count"`
-	Optional      bool               `json:"optional,omitempty"`
-	Reason        string             `json:"reason,omitempty"`
-	Boundary      string             `json:"boundary,omitempty"`
+	ID               string             `json:"id"`
+	Nodes            []string           `json:"nodes"`
+	SelectedNodes    []string           `json:"selected_nodes,omitempty"`
+	Match            *localconfig.Match `json:"match,omitempty"`
+	Capability       string             `json:"capability,omitempty"`
+	Mode             string             `json:"mode"`
+	PrioritySortOnly bool               `json:"priority_sort_only,omitempty"`
+	SmartPriority    []smartpolicy.Rule `json:"smart_priority,omitempty"`
+	NodeCount        int                `json:"node_count"`
+	Optional         bool               `json:"optional,omitempty"`
+	Reason           string             `json:"reason,omitempty"`
+	Boundary         string             `json:"boundary,omitempty"`
 }
 
 type OverlayPolicyGroupSummary struct {
@@ -782,14 +784,14 @@ func configFromOverlay(overlay OverlayIntent) localconfig.Config {
 	}
 	for _, group := range overlay.ProxyGroups {
 		config.ProxyGroups[group.ID] = localconfig.ProxyGroup{
-			Mode:          group.Mode,
-			Match:         group.Match,
-			Nodes:         append([]string{}, group.Nodes...),
-			Capability:    group.Capability,
-			SmartPriority: smartpolicy.Clone(group.SmartPriority),
-			Optional:      group.Optional,
-			Reason:        group.Reason,
-			Boundary:      group.Boundary,
+			Mode:             group.Mode,
+			Match:            group.Match,
+			Nodes:            append([]string{}, group.Nodes...),
+			Capability:       group.Capability,
+			PrioritySortOnly: group.PrioritySortOnly, SmartPriority: smartpolicy.Clone(group.SmartPriority),
+			Optional: group.Optional,
+			Reason:   group.Reason,
+			Boundary: group.Boundary,
 		}
 	}
 	for _, group := range overlay.PolicyGroups {
@@ -1026,17 +1028,17 @@ func overlaySummaryFromResolved(resolved localconfig.Resolved) OverlaySummary {
 	for _, group := range resolved.ProxyGroups {
 		nodes := append([]string{}, group.SelectedNodes...)
 		summary.ProxyGroups = append(summary.ProxyGroups, OverlayProxyGroupSummary{
-			ID:            group.ID,
-			Nodes:         nodes,
-			SelectedNodes: nodes,
-			Match:         group.Match,
-			Capability:    group.Capability,
-			Mode:          group.Mode,
-			SmartPriority: smartpolicy.Clone(group.SmartPriority),
-			NodeCount:     group.NodeCount,
-			Optional:      group.Optional,
-			Reason:        group.Reason,
-			Boundary:      group.Boundary,
+			ID:               group.ID,
+			Nodes:            nodes,
+			SelectedNodes:    nodes,
+			Match:            group.Match,
+			Capability:       group.Capability,
+			Mode:             group.Mode,
+			PrioritySortOnly: group.PrioritySortOnly, SmartPriority: smartpolicy.Clone(group.SmartPriority),
+			NodeCount: group.NodeCount,
+			Optional:  group.Optional,
+			Reason:    group.Reason,
+			Boundary:  group.Boundary,
 		})
 	}
 	for _, group := range resolved.PolicyGroups {
@@ -1265,7 +1267,7 @@ func buildSelection(opts Options, proxyNames []string) (rules.Selection, Overlay
 				return rules.Selection{}, OverlaySummary{}, nil, err
 			}
 		}
-		pg := rules.ProxyGroup{Nodes: nodes, SmartPriority: smartpolicy.Clone(group.SmartPriority), Optional: group.Optional}
+		pg := rules.ProxyGroup{Nodes: nodes, PrioritySortOnly: group.PrioritySortOnly, SmartPriority: smartpolicy.Clone(group.SmartPriority), Optional: group.Optional}
 		switch mode {
 		case "manual":
 			pg.Manual = true
@@ -1277,7 +1279,7 @@ func buildSelection(opts Options, proxyNames []string) (rules.Selection, Overlay
 			pg.Direct = true
 		}
 		proxyGroups[id] = pg
-		proxyGroupSummaries = append(proxyGroupSummaries, OverlayProxyGroupSummary{ID: id, Nodes: append([]string(nil), nodes...), Mode: mode, SmartPriority: smartpolicy.Clone(group.SmartPriority), NodeCount: len(nodes), Optional: group.Optional})
+		proxyGroupSummaries = append(proxyGroupSummaries, OverlayProxyGroupSummary{ID: id, Nodes: append([]string(nil), nodes...), Mode: mode, PrioritySortOnly: group.PrioritySortOnly, SmartPriority: smartpolicy.Clone(group.SmartPriority), NodeCount: len(nodes), Optional: group.Optional})
 	}
 
 	policyGroups, policyGroupSummaries, err := buildPolicyGroupsFromOverlay(opts.Overlay.PolicyGroups, proxyGroups)
@@ -1510,15 +1512,15 @@ func intentFromSummary(summary OverlaySummary) OverlayIntent {
 	}
 	for _, group := range summary.ProxyGroups {
 		intent.ProxyGroups = append(intent.ProxyGroups, OverlayProxyGroupIntent{
-			ID:            group.ID,
-			Nodes:         append([]string{}, group.Nodes...),
-			Match:         group.Match,
-			Capability:    group.Capability,
-			Mode:          group.Mode,
-			SmartPriority: smartpolicy.Clone(group.SmartPriority),
-			Optional:      group.Optional,
-			Reason:        group.Reason,
-			Boundary:      group.Boundary,
+			ID:               group.ID,
+			Nodes:            append([]string{}, group.Nodes...),
+			Match:            group.Match,
+			Capability:       group.Capability,
+			Mode:             group.Mode,
+			PrioritySortOnly: group.PrioritySortOnly, SmartPriority: smartpolicy.Clone(group.SmartPriority),
+			Optional: group.Optional,
+			Reason:   group.Reason,
+			Boundary: group.Boundary,
 		})
 	}
 	for _, group := range summary.PolicyGroups {

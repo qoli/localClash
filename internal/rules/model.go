@@ -105,14 +105,15 @@ type Selection struct {
 }
 
 type ProxyGroup struct {
-	Nodes          []string           `json:"nodes"`
-	PoolCapability string             `json:"pool_capability,omitempty"`
-	SmartPriority  []smartpolicy.Rule `json:"smart_priority,omitempty"`
-	Auto           bool               `json:"auto"`
-	Manual         bool               `json:"manual"`
-	Smart          bool               `json:"smart"`
-	Direct         bool               `json:"direct"`
-	Optional       bool               `json:"optional,omitempty"`
+	Nodes            []string           `json:"nodes"`
+	PoolCapability   string             `json:"pool_capability,omitempty"`
+	PrioritySortOnly bool               `json:"priority_sort_only,omitempty"`
+	SmartPriority    []smartpolicy.Rule `json:"smart_priority,omitempty"`
+	Auto             bool               `json:"auto"`
+	Manual           bool               `json:"manual"`
+	Smart            bool               `json:"smart"`
+	Direct           bool               `json:"direct"`
+	Optional         bool               `json:"optional,omitempty"`
 }
 
 type PolicyGroup struct {
