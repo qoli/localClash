@@ -14,13 +14,14 @@ const ExternalRewardPrefix = "[SmartExternalReward] "
 var externalRevocationBucket = []byte("external_reward_revocations")
 
 type ExternalRewardObservation struct {
-	Revision        uint64   `json:"revision"`
-	EntryID         string   `json:"entry_id"`
-	EffectivePoints float64  `json:"effective_points"`
-	Eligibility     string   `json:"eligibility"`
-	Applied         bool     `json:"applied"`
-	WinnerRecheck   string   `json:"winner_recheck"`
-	Chains          []string `json:"chains,omitempty"`
+	SelectionComparison *smartexternal.SelectionComparison `json:"selection_comparison,omitempty"`
+	Revision            uint64                             `json:"revision"`
+	EntryID             string                             `json:"entry_id"`
+	EffectivePoints     float64                            `json:"effective_points"`
+	Eligibility         string                             `json:"eligibility"`
+	Applied             bool                               `json:"applied"`
+	WinnerRecheck       string                             `json:"winner_recheck"`
+	Chains              []string                           `json:"chains,omitempty"`
 }
 
 func parseExternalReward(raw string, received time.Time, source string) (*Event, error) {

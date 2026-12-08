@@ -245,3 +245,7 @@ observe 模式的 `applied` 為 false；不覆寫原生學習權重，不改地�
 Smart 在 apply 快照有效期間，依來源、服務、協定、地址家族及上層鏈計數。沒有下載樣本的服務也可試用，每十個新請求給一個健康替代出口優先撥號的機會。已有一份獨立下載的候選可取得一次確認，其他機會依試用次序輪替。已手動固定的 Smart 群組維持人工選擇。TCP 首選失敗或使用一半剩餘撥號時間後開放原生候選，UDP 沿用封包通道候選重試。`external_reward_selected` 記錄成功建立通道的出口與 alternative_trial、relative_advantage 或 preferred_dial_fallback，實際交付量由 TrafficSample 核對。debug 日誌的 `Relative request` 帶有該範圍的新請求序號與快照 revision，`Relative trial` 和 `Relative trial choice` 可核對輪試當時的合資格出口數、原出口與替代出口。
 
 預設自動選擇的地區倍率自香港起依序為 1.05、1.04、1.03、1.02、1.01、1.00。模板以 policy-priority-sort-only 告知 Smart 僅用地區做排序，其他含顯式分層偏好的群組使用自己的設定。
+
+新版 `external_reward_selected` 的 `selection_comparison` 可逐筆核對加分影響。`unweighted_first` 與 `weighted_first` 使用同一批合資格候選與相同的同分順序，`rank_changed` 表示加分改變了分數排名第一名。`preferred_node` 為這次優先撥號的出口，`chains[0]` 為成功建立通道的出口，`trial` 標出輪試。
+
+對一般加分成功的回執，若同次原生快取可直接沿用且快取範圍一致，`native_preference_change` 以 `changed` 或 `unchanged` 表示相對於 `cached_node` 的首選變化。`unknown` 表示缺少可沿用的原生首選，例如快取過期或這次加分推進了快取世代。當時原生競速的實際勝者無法由排名推定。輪試及首選撥號後改走其他出口記為 `not_applicable`。統計普通加分的影響時，應同時列出已知變更、相同及未知筆數。舊回執缺少整個比較欄位，歸入未知。

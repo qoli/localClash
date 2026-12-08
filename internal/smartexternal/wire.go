@@ -97,3 +97,17 @@ func Effective(e Entry, asOf, now time.Time) float64 {
 func Invalidated(e Entry, r Revocation, now time.Time) bool {
 	return e.SourceIP == r.SourceIP && e.Network == r.Network && e.AddressFamily == r.AddressFamily && slices.Contains(e.Hosts, r.Destination) && slices.Contains(e.Chains, r.Node) && slices.Contains(e.Chains, r.Group) && (e.EvidenceStart.Before(r.At) || now.Before(r.Until))
 }
+
+// SelectionComparison describes one decision using the candidates and cache
+// already inspected for this request. Rankings are pre-dial preferences.
+type SelectionComparison struct {
+	Trial                  bool   `json:"trial"`
+	CacheState             string `json:"cache_state"`
+	CachedNode             string `json:"cached_node,omitempty"`
+	CacheScopeAdvanced     bool   `json:"cache_scope_advanced"`
+	UnweightedFirst        string `json:"unweighted_first"`
+	WeightedFirst          string `json:"weighted_first"`
+	RankChanged            bool   `json:"rank_changed"`
+	PreferredNode          string `json:"preferred_node"`
+	NativePreferenceChange string `json:"native_preference_change"`
+}
