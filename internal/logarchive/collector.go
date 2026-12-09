@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"time"
@@ -84,7 +85,23 @@ func RunWithObserver(ctx context.Context, config, dir string, beforeRemove func(
 	})
 }
 
+type StoragePolicy struct {
+	Budget  int64
+	Window  time.Duration
+	KeepRaw bool
+}
+
+// RunWithStorage uses the Core-owned persisted policy, refreshed on the
+// existing sweep. Mode changes do not restart MCP or the Mihomo runtime.
+func RunWithStorage(ctx context.Context, config, dir string, beforeRemove func(string) error, policy func() (StoragePolicy, error), observation func(string) bool) error {
+	return runPolicyCollector(ctx, dir, beforeRemove, func(ctx context.Context, emit func(Record)) { collect(ctx, config, emit) }, policy, observation)
+}
+
 func runCollector(ctx context.Context, dir string, beforeRemove func(string) error, source func(context.Context, func(Record))) (result error) {
+	return runPolicyCollector(ctx, dir, beforeRemove, source, nil, nil)
+}
+
+func runPolicyCollector(ctx context.Context, dir string, beforeRemove func(string) error, source func(context.Context, func(Record)), readPolicy func() (StoragePolicy, error), observation func(string) bool) (result error) {
 	if dir == "" {
 		return errors.New("log archive directory is required")
 	}
@@ -103,9 +120,27 @@ func runCollector(ctx context.Context, dir string, beforeRemove func(string) err
 		return err
 	}
 	defer unlock()
-	a, err := openObservedArchive(dir, time.Now(), beforeRemove)
+	policy := StoragePolicy{Budget: Budget, Window: Window, KeepRaw: true}
+	previousRaw := true
+	if readPolicy != nil {
+		policy, err = readPolicy()
+		if err != nil {
+			return err
+		}
+		previousRaw, err = readArchiveMode(dir)
+		if err != nil {
+			return err
+		}
+	}
+	a, err := openPolicyArchive(dir, time.Now(), beforeRemove, policy.Budget, policy.Window)
 	if err != nil {
 		return err
+	}
+	if readPolicy != nil {
+		if err := a.applyStoragePolicy(previousRaw, policy); err != nil {
+			a.close()
+			return err
+		}
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	queue := make(chan Record, 1024)
@@ -143,6 +178,16 @@ func runCollector(ctx context.Context, dir string, beforeRemove func(string) err
 			cancel()
 			stopping = nil
 		case <-ticker.C:
+			if readPolicy != nil {
+				next, err := readPolicy()
+				if err != nil {
+					return err
+				}
+				if err := a.applyStoragePolicy(policy.KeepRaw, next); err != nil {
+					return err
+				}
+				policy = next
+			}
 			if err := a.prune(time.Now()); err != nil {
 				return err
 			}
@@ -158,10 +203,13 @@ func runCollector(ctx context.Context, dir string, beforeRemove func(string) err
 			}
 			// Timestamp on receipt, not disk-write time. Old queued data is never
 			// relabeled as fresh after a long pause.
-			cutoff := time.Now().Add(-Window + 2*time.Minute)
+			cutoff := time.Now().Add(-policy.Window + 2*time.Minute)
 			var expired uint64
 			kept := batch[:0]
 			for _, record := range batch {
+				if !policy.KeepRaw && record.Kind == "log" && observation != nil && !observation(record.Message) {
+					continue
+				}
 				if record.ReceivedAt.Before(cutoff) {
 					expired++
 					continue
@@ -183,6 +231,75 @@ func runCollector(ctx context.Context, dir string, beforeRemove func(string) err
 			}
 		}
 	}
+}
+
+func (a *archive) applyStoragePolicy(previousRaw bool, next StoragePolicy) error {
+	if next.Budget < segmentLimit || next.Window <= 0 {
+		return errors.New("invalid archive storage policy")
+	}
+	if previousRaw && !next.KeepRaw {
+		for len(a.segments) > 0 {
+			if err := a.removeFirst(); err != nil {
+				return err
+			}
+		}
+	}
+	a.budget, a.window = next.Budget, next.Window
+	for a.used() > a.budget {
+		if err := a.removeFirst(); err != nil {
+			return err
+		}
+		a.evicted++
+	}
+	return writeArchiveMode(a.dir, next.KeepRaw)
+}
+
+func readArchiveMode(dir string) (bool, error) {
+	data, err := os.ReadFile(filepath.Join(dir, "archive-mode.json"))
+	// Pre-policy collectors persisted full raw data. This is their explicit
+	// upgrade state, including a switch changed while the collector was down.
+	if errors.Is(err, os.ErrNotExist) {
+		return true, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	var mode struct {
+		Version int   `json:"version"`
+		Raw     *bool `json:"raw"`
+	}
+	if err := json.Unmarshal(data, &mode); err != nil {
+		return false, err
+	}
+	if mode.Version != 1 || mode.Raw == nil {
+		return false, errors.New("invalid archive mode metadata")
+	}
+	return *mode.Raw, nil
+}
+
+func writeArchiveMode(dir string, raw bool) error {
+	data, _ := json.Marshal(map[string]any{"version": 1, "raw": raw})
+	f, err := os.CreateTemp(dir, ".archive-mode-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(f.Name())
+	if _, err = f.Write(data); err == nil {
+		err = f.Sync()
+	}
+	err = errors.Join(err, f.Close())
+	if err != nil {
+		return err
+	}
+	if err := os.Rename(f.Name(), filepath.Join(dir, "archive-mode.json")); err != nil {
+		return err
+	}
+	d, err := os.Open(dir)
+	if err != nil {
+		return err
+	}
+	defer d.Close()
+	return d.Sync()
 }
 
 func collect(ctx context.Context, config string, emit func(Record)) {

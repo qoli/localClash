@@ -60,6 +60,8 @@ type Result struct {
 	UnattributedTrafficParts uint64             `json:"unattributed_traffic_parts"`
 	RewardPolicy             RewardPolicy       `json:"reward_policy"`
 	BandwidthRewards         []BandwidthReward  `json:"bandwidth_rewards"`
+	MinuteSummaries          []MinuteSummary    `json:"minute_summaries,omitempty"`
+	SummaryTrafficGaps       []TrafficGap       `json:"summary_traffic_gaps,omitempty"`
 }
 
 func Query(dir string, filter Filter, now time.Time) (Result, error) {
@@ -76,6 +78,9 @@ func Query(dir string, filter Filter, now time.Time) (Result, error) {
 		"a reported full chain is scoped to its runtime and is not a configuration fingerprint; do not transfer rewards between changed node configurations",
 		"positive source duration sums source-window durations, not wall time or proven saturation; future sample times and incomplete batches receive no bonus")
 	err = withStore(dir, false, func(s *store) error {
+		if err := queryMinuteSummaries(s, dir, filter, now, &result); err != nil {
+			return err
+		}
 		result.LastPoll = s.lastPoll
 		rows := map[string]*Summary{}
 		flows := map[string]map[string]map[string]time.Time{}

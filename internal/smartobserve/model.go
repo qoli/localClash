@@ -111,10 +111,14 @@ var legacyUDP = regexp.MustCompile(`\[SmartMonitor\] Denied unanswered UDP exit:
 var logTime = regexp.MustCompile(`(?:^|\s)time=("[^"]+"|[^ ]+)`)
 var logMessage = regexp.MustCompile(`(?:^|\s)msg=("(?:[^"\\]|\\.)*")`)
 
+func IsObservation(message string) bool {
+	return strings.Contains(message, Prefix) || strings.Contains(message, ThroughputPrefix) || strings.Contains(message, TrafficPrefix) || strings.Contains(message, ExternalRewardPrefix) || strings.Contains(message, "[SmartMonitor]")
+}
+
 // Parse accepts controller payloads and logrus text. The controller's legacy
 // payload has no occurrence timestamp; receipt is explicitly labeled instead.
 func Parse(message string, received time.Time, source, version string) (*Event, error) {
-	if !strings.Contains(message, Prefix) && !strings.Contains(message, ThroughputPrefix) && !strings.Contains(message, TrafficPrefix) && !strings.Contains(message, ExternalRewardPrefix) && !strings.Contains(message, "[SmartMonitor]") {
+	if !IsObservation(message) {
 		return nil, nil
 	}
 	at, basis := received, "received"

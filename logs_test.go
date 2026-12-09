@@ -1,8 +1,12 @@
 package main
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+
+	"localclash/internal/smartobserve"
 )
 
 func TestLogObservationFlagsDoNotBootstrapRuntime(t *testing.T) {
@@ -21,6 +25,49 @@ func TestLogObservationFlagsDoNotBootstrapRuntime(t *testing.T) {
 		if err := run([]string{"logs", "observations", "--reward-half-life", value}); err == nil || !strings.Contains(err.Error(), "reward half-life must be positive") {
 			t.Fatalf("invalid half-life %s=%v", value, err)
 		}
+	}
+}
+
+func TestLogStorageCLIReadAndPersistWithoutStartingRuntime(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "observations")
+	if err := runLogs([]string{"storage", "--output-dir", dir, "--json"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(dir); !os.IsNotExist(err) {
+		t.Fatal("reading defaults created runtime state")
+	}
+	for _, value := range []string{"true", "false"} {
+		if err := runLogs([]string{"storage", "--output-dir", dir, "--developer-raw", value, "--json"}); err != nil {
+			t.Fatal(err)
+		}
+		p, err := smartobserve.ReadStoragePolicy(dir)
+		if err != nil || p.DeveloperRaw != (value == "true") {
+			t.Fatalf("policy readback: %+v %v", p, err)
+		}
+	}
+	for _, value := range []string{"1", "unknown"} {
+		if err := runLogs([]string{"storage", "--output-dir", dir, "--developer-raw", value}); err == nil {
+			t.Fatal("invalid mode accepted")
+		}
+	}
+	if _, err := os.Stat(filepath.Join(dir, "observations.db")); !os.IsNotExist(err) {
+		t.Fatal("storage settings started observation runtime")
+	}
+}
+
+func TestLogStorageHonorsWorkdirWhenCalledOutsideWorkspace(t *testing.T) {
+	workdir, caller := t.TempDir(), t.TempDir()
+	t.Chdir(caller)
+	t.Setenv("LOCALCLASH_WORKDIR", workdir)
+	if err := run([]string{"logs", "storage", "--developer-raw", "true", "--json"}); err != nil {
+		t.Fatal(err)
+	}
+	p, err := smartobserve.ReadStoragePolicy(filepath.Join(workdir, ".runtime", "observations", "smart"))
+	if err != nil || !p.DeveloperRaw || p.Budget() != 15<<30 {
+		t.Fatalf("wrong workspace: %+v %v", p, err)
+	}
+	if _, err := os.Stat(filepath.Join(caller, ".runtime")); !os.IsNotExist(err) {
+		t.Fatal("logs command wrote into the helper working directory")
 	}
 }
 

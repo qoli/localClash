@@ -2,7 +2,6 @@ package smartobserve
 
 import (
 	"bytes"
-	"encoding/json"
 	"fmt"
 	"sort"
 	"time"
@@ -37,6 +36,31 @@ func (s *store) indexTraffic(e Event) error {
 // A part with no windows inside the query may still contain a concurrent host
 // or the evidence needed to detect a missing part. Old stores have no index.
 func (s *store) visitTraffic(since, until time.Time, fn func([]Event) error) error {
+	if s.managed != nil {
+		batches := map[string][]Event{}
+		for _, child := range s.children {
+			if err := child.visitTraffic(since, until, func(events []Event) error {
+				if len(events) > 0 {
+					key := trafficBatchKey(events[0])
+					batches[key] = append(batches[key], events...)
+				}
+				return nil
+			}); err != nil {
+				return err
+			}
+		}
+		keys := make([]string, 0, len(batches))
+		for key := range batches {
+			keys = append(keys, key)
+		}
+		sort.Strings(keys)
+		for _, key := range keys {
+			if err := fn(batches[key]); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
 	times, batches := s.tx.Bucket(trafficTimeBucket), s.tx.Bucket(trafficBatchBucket)
 	if times == nil || batches == nil {
 		return nil
@@ -63,8 +87,11 @@ func (s *store) visitTraffic(since, until time.Time, fn func([]Event) error) err
 		var events []Event
 		c := batches.Cursor()
 		for k, v := c.Seek([]byte(key)); k != nil && bytes.HasPrefix(k, []byte(key)); k, v = c.Next() {
+			if s.live != nil && !s.live(string(v)) {
+				continue
+			}
 			var e Event
-			if err := json.Unmarshal(s.tx.Bucket(eventBucket).Get(v), &e); err != nil {
+			if err := decodeStoredEvent(s.tx.Bucket(eventBucket).Get(v), &e); err != nil {
 				return err
 			}
 			events = append(events, e)

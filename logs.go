@@ -9,11 +9,13 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 
 	"localclash/internal/logarchive"
 	"localclash/internal/smartobserve"
+	"localclash/internal/workspace"
 )
 
 func runLogs(args []string) error {
@@ -23,12 +25,15 @@ func runLogs(args []string) error {
 	if args[0] == "collect" {
 		return runLogCollector(args[1:])
 	}
+	if args[0] == "storage" {
+		return runLogStorage(args[1:])
+	}
 	fs := flag.NewFlagSet("logs "+args[0], flag.ContinueOnError)
-	dir := fs.String("output-dir", ".runtime/observations/smart", "persistent Smart observation directory")
+	dir := fs.String("output-dir", logDefaultPath(".runtime/observations/smart"), "persistent Smart observation directory")
 	_ = fs.Bool("json", true, "print JSON")
 	switch args[0] {
 	case "observe":
-		archive := fs.String("archive-dir", ".runtime/logs/mihomo-history", "read-only Mihomo log archive")
+		archive := fs.String("archive-dir", logDefaultPath(".runtime/observations/archive"), "read-only Mihomo log archive")
 		interval := fs.Duration("interval", logarchive.SweepInterval, "archive polling interval")
 		once := fs.Bool("once", false, "consume the currently available archive once")
 		if err := fs.Parse(args[1:]); err != nil {
@@ -121,8 +126,8 @@ func runLogs(args []string) error {
 
 func runLogCollector(args []string) error {
 	fs := flag.NewFlagSet("logs collect", flag.ContinueOnError)
-	config := fs.String("config", ".runtime/mihomo/config.yaml", "read-only Mihomo config for controller address and secret")
-	dir := fs.String("output-dir", ".runtime/logs/mihomo-history", "48-hour archive directory (32 MiB budget)")
+	config := fs.String("config", logDefaultPath(".runtime/mihomo/config.yaml"), "read-only Mihomo config for controller address and secret")
+	dir := fs.String("output-dir", logDefaultPath(".runtime/observations/archive"), "bounded collector spool / developer raw archive")
 	observations := fs.String("observations-dir", "", "persistent Smart observations (default next to the config runtime directory)")
 	interval := fs.Duration("observe-interval", logarchive.SweepInterval, "Smart observation polling interval")
 	externalRewards := fs.String("external-rewards", "apply", "external reward publication: apply, observe or off")
@@ -146,14 +151,27 @@ func runLogCollector(args []string) error {
 	if err := os.MkdirAll(*dir, 0700); err != nil {
 		return err
 	}
+	if err := smartobserve.PrepareStorage(*observations, time.Now()); err != nil {
+		return err
+	}
+	if _, err := smartobserve.MaintainStorage(*observations, time.Now()); err != nil {
+		return err
+	}
 	ctx, stop := context.WithCancel(ctx)
 	defer stop()
 	results := make(chan error, 2)
 	go func() {
-		results <- logarchive.RunWithObserver(ctx, *config, *dir, func(path string) error {
+		results <- logarchive.RunWithStorage(ctx, *config, *dir, func(path string) error {
 			_, err := smartobserve.CollectSegment(*observations, path, time.Now())
 			return err
-		})
+		}, func() (logarchive.StoragePolicy, error) {
+			p, err := smartobserve.ReadStoragePolicy(*observations)
+			window := smartobserve.DetailWindow
+			if p.DeveloperRaw {
+				window = logarchive.Window
+			}
+			return logarchive.StoragePolicy{Budget: p.ArchiveBudget() - 64<<10, Window: window, KeepRaw: p.DeveloperRaw}, err
+		}, smartobserve.IsObservation)
 	}()
 	wake := make(chan struct{}, 1)
 	publisherDone := make(chan struct{})
@@ -185,4 +203,38 @@ func runLogCollector(args []string) error {
 	<-publisherDone
 	_, flushErr := smartobserve.Collect(*observations, *dir, time.Now())
 	return errors.Join(first, second, flushErr)
+}
+
+func runLogStorage(args []string) error {
+	fs := flag.NewFlagSet("logs storage", flag.ContinueOnError)
+	dir := fs.String("output-dir", logDefaultPath(".runtime/observations/smart"), "observation storage directory")
+	developer := fs.String("developer-raw", "", "set developer raw retention to true or false (15 GiB total when enabled)")
+	_ = fs.Bool("json", true, "print JSON")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if fs.NArg() != 0 {
+		return errors.New("logs storage does not accept positional arguments")
+	}
+	p, err := smartobserve.ReadStoragePolicy(*dir)
+	if err != nil {
+		return err
+	}
+	if *developer != "" {
+		if *developer != "true" && *developer != "false" {
+			return errors.New("developer-raw must be true or false")
+		}
+		p.DeveloperRaw = *developer == "true"
+		if err := smartobserve.WriteStoragePolicy(*dir, p); err != nil {
+			return err
+		}
+	}
+	return json.NewEncoder(os.Stdout).Encode(map[string]any{"schema_version": 1, "developer_raw": p.DeveloperRaw, "budget_bytes": p.Budget(), "normal_budget_bytes": p.NormalBudget, "detail_window": smartobserve.DetailWindow.String(), "summary_window": smartobserve.SummaryWindow.String(), "policy_refresh_interval": logarchive.SweepInterval.String()})
+}
+
+func logDefaultPath(relative string) string {
+	if root := strings.TrimSpace(os.Getenv(workspace.EnvVar)); root != "" {
+		return filepath.Join(root, relative)
+	}
+	return relative
 }

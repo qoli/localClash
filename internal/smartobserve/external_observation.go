@@ -64,7 +64,7 @@ func (s *store) indexExternalRevocation(e Event) error {
 	b := s.tx.Bucket(externalRevocationBucket)
 	if oldID := b.Get(key); oldID != nil {
 		var old Event
-		if err := json.Unmarshal(s.tx.Bucket(eventBucket).Get(oldID), &old); err != nil {
+		if err := decodeStoredEvent(s.tx.Bucket(eventBucket).Get(oldID), &old); err != nil {
 			return err
 		}
 		if e.At.Before(old.At) {
@@ -75,6 +75,18 @@ func (s *store) indexExternalRevocation(e Event) error {
 }
 func (s *store) rewardRevocations(now time.Time) (map[smartexternal.Identity][]smartexternal.Revocation, error) {
 	out := map[smartexternal.Identity][]smartexternal.Revocation{}
+	if s.managed != nil {
+		for _, child := range s.children {
+			rows, err := child.rewardRevocations(now)
+			if err != nil {
+				return nil, err
+			}
+			for identity, entries := range rows {
+				out[identity] = append(out[identity], entries...)
+			}
+		}
+		return out, nil
+	}
 	b := s.tx.Bucket(externalRevocationBucket)
 	if b == nil {
 		return out, nil
@@ -82,8 +94,11 @@ func (s *store) rewardRevocations(now time.Time) (map[smartexternal.Identity][]s
 	c := b.Cursor()
 	end := indexTime(now.Add(time.Nanosecond))
 	for k, v := c.Seek([]byte(indexTime(now.Add(-smartexternal.Lifetime)))); k != nil && string(k) < end; k, v = c.Next() {
+		if s.live != nil && !s.live(string(v)) {
+			continue
+		}
 		var e Event
-		if err := json.Unmarshal(s.tx.Bucket(eventBucket).Get(v), &e); err != nil {
+		if err := decodeStoredEvent(s.tx.Bucket(eventBucket).Get(v), &e); err != nil {
 			return nil, err
 		}
 		if e.Revocation == nil {

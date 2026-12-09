@@ -56,6 +56,7 @@ Usage:
   localclash reset [--full] [--dry-run] [--workspace <path>] --json
   localclash mcp serve [flags]
   localclash logs collect [--config PATH] [--output-dir PATH] [--observations-dir PATH]
+  localclash logs storage [--developer-raw true|false] [--output-dir PATH] --json
   localclash logs observe [--archive-dir PATH] [--output-dir PATH] [--interval 30s] [--once]
   localclash logs import-report --input PATH [--output-dir PATH] --json
   localclash logs observations [--since RFC3339] [--until RFC3339] [--group NAME] [--source-ip IP] [--service NAME] [--reward-half-life 1h] [--events] --json

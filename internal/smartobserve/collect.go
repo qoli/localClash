@@ -28,9 +28,9 @@ func CollectSegment(dir, path string, now time.Time) (int, error) {
 	// Most retiring segments were already consumed by the periodic poll. A
 	// read-only cursor check can coexist with queries, avoiding a needless
 	// write transaction (and allowing retention while a long query runs).
-	if _, err := os.Stat(filepath.Join(dir, "observations.db")); err == nil {
+	if hasObservationStore(dir) {
 		complete := false
-		err = withStore(dir, false, func(s *store) error {
+		err := withStore(dir, false, func(s *store) error {
 			absolute, err := filepath.Abs(path)
 			if err != nil {
 				return err
@@ -49,10 +49,17 @@ func CollectSegment(dir, path string, now time.Time) (int, error) {
 		if err != nil || complete {
 			return 0, err
 		}
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return 0, err
 	}
 	return collectSegments(dir, filepath.Dir(path), []string{path}, now)
+}
+
+func hasObservationStore(dir string) bool {
+	for _, name := range []string{"observations.db", "storage-layout.json"} {
+		if _, err := os.Stat(filepath.Join(dir, name)); err == nil {
+			return true
+		}
+	}
+	return false
 }
 
 func collectSegments(dir, archiveDir string, paths []string, now time.Time) (int, error) {
@@ -214,6 +221,18 @@ func RunWithPollHook(ctx context.Context, dir, archiveDir string, interval time.
 	if interval <= 0 {
 		return errors.New("observation interval must be positive")
 	}
+	maintain := func(now time.Time) error {
+		if _, err := os.Stat(filepath.Join(dir, "storage-layout.json")); errors.Is(err, os.ErrNotExist) {
+			return nil
+		} else if err != nil {
+			return err
+		}
+		_, err := MaintainStorage(dir, now)
+		return err
+	}
+	if err := maintain(time.Now()); err != nil {
+		return err
+	}
 	if _, err := Collect(dir, archiveDir, time.Now()); err != nil {
 		return err
 	}
@@ -227,6 +246,9 @@ func RunWithPollHook(ctx context.Context, dir, archiveDir string, interval time.
 		case <-ctx.Done():
 			return nil
 		case now := <-ticker.C:
+			if err := maintain(now); err != nil {
+				return err
+			}
 			if _, err := Collect(dir, archiveDir, now); err != nil {
 				return err
 			}

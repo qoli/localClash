@@ -2,7 +2,6 @@ package smartobserve
 
 import (
 	"bytes"
-	"encoding/json"
 	"fmt"
 	"math"
 	"sort"
@@ -17,8 +16,9 @@ import (
 // ingestion transaction, so late parts update an old batch without a DB scan.
 // Restart reads only the recent source-time index, never all observation history.
 type AdviceEngine struct {
-	batches map[string][]Event
-	txID    int
+	batches    map[string][]Event
+	txID       int
+	generation string
 }
 
 type AdviceResult struct {
@@ -47,18 +47,31 @@ type AdviceRow struct {
 
 func loadRewardBatch(s *store, key string) ([]Event, error) {
 	var events []Event
+	if s.managed != nil {
+		for _, child := range s.children {
+			part, err := loadRewardBatch(child, key)
+			if err != nil {
+				return nil, err
+			}
+			events = append(events, part...)
+		}
+		return events, nil
+	}
 	b := s.tx.Bucket(trafficBatchBucket)
 	if b == nil {
 		return events, nil
 	}
 	c := b.Cursor()
 	for k, v := c.Seek([]byte(key)); k != nil && bytes.HasPrefix(k, []byte(key)); k, v = c.Next() {
+		if s.live != nil && !s.live(string(v)) {
+			continue
+		}
 		var e Event
 		raw := s.tx.Bucket(eventBucket).Get(v)
 		if raw == nil {
 			return nil, fmt.Errorf("reward batch references missing observation")
 		}
-		if err := json.Unmarshal(raw, &e); err != nil {
+		if err := decodeStoredEvent(raw, &e); err != nil {
 			return nil, err
 		}
 		events = append(events, e)
@@ -86,6 +99,11 @@ func (a *AdviceEngine) update(dir string, now time.Time, controller *smartextern
 	revocations := map[smartexternal.Identity][]smartexternal.Revocation{}
 	initial := a.batches == nil
 	err = withStore(dir, false, func(s *store) error {
+		generation := string(s.tx.Bucket(metaBucket).Get([]byte("storage_generation")))
+		if generation != a.generation {
+			a.batches, a.txID, a.generation = nil, 0, generation
+			initial = true
+		}
 		if a.batches == nil {
 			a.batches = map[string][]Event{}
 			if err := s.visitTraffic(cutoff, time.Time{}, func(events []Event) error {

@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"time"
 
 	bolt "go.etcd.io/bbolt"
@@ -27,13 +28,36 @@ type Poll struct {
 	ArchiveDir string    `json:"archive_dir"`
 }
 type store struct {
-	tx       *bolt.Tx
-	lastPoll *Poll
+	tx         *bolt.Tx
+	lastPoll   *Poll
+	managed    *managedStore
+	children   []*store
+	live       func(string) bool
+	compressed bool
 }
 
 // One transaction commits event IDs, the time index and source positions.
 // Ingestion does not deserialize past event history into router memory.
 func withStore(dir string, write bool, fn func(*store) error) error {
+	if write {
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			return err
+		}
+	}
+	unlock, err := lockStore(dir, false)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	if _, err := os.Stat(filepath.Join(dir, "storage-layout.json")); err == nil {
+		return withManagedStore(dir, write, fn)
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return withStoreFile(dir, "observations.db", write, fn)
+}
+
+func withStoreFile(dir, filename string, write bool, fn func(*store) error) error {
 	if dir == "" {
 		return errors.New("observation directory is required")
 	}
@@ -54,7 +78,7 @@ func withStore(dir string, write bool, fn func(*store) error) error {
 			return err
 		}
 	}
-	path := filepath.Join(dir, "observations.db")
+	path := filepath.Join(dir, filename)
 	existed := false
 	if info, err := os.Lstat(path); err == nil {
 		existed = true
@@ -69,6 +93,7 @@ func withStore(dir string, write bool, fn func(*store) error) error {
 		return fmt.Errorf("open observation database: %w", err)
 	}
 	defer db.Close()
+	db.AllocSize = 4096
 	if write && !existed {
 		if err := db.Update(func(tx *bolt.Tx) error {
 			if tx.Bucket(metaBucket) != nil {
@@ -117,6 +142,20 @@ func withStore(dir string, write bool, fn func(*store) error) error {
 func indexTime(at time.Time) string { return at.UTC().Format("2006-01-02T15:04:05.000000000Z") }
 
 func (s *store) offset(path string) (int64, error) {
+	if s.managed != nil {
+		parts := strings.Split(filepath.Base(path), "-")
+		if len(parts) == 3 && parts[0] == "mihomo" {
+			at, err := time.Parse("20060102T1504Z", parts[1])
+			floor, floorErr := time.Parse(time.RFC3339Nano, string(s.tx.Bucket(metaBucket).Get([]byte("retired_before"))))
+			if err == nil && floorErr == nil && at.Add(time.Minute).Before(floor) {
+				info, err := os.Stat(path)
+				if err != nil {
+					return 0, err
+				}
+				return info.Size(), nil
+			}
+		}
+	}
 	value := s.tx.Bucket(cursorBucket).Get([]byte(path))
 	if value == nil {
 		return 0, nil
@@ -133,6 +172,9 @@ func (s *store) checkpoint(poll Poll) error {
 }
 
 func (s *store) append(events []Event, position *cursor) (int, error) {
+	if s.managed != nil {
+		return s.appendManaged(events, position)
+	}
 	added := 0
 	for _, e := range events {
 		if e.ID == "" || e.At.IsZero() || e.SchemaVersion != SchemaVersion {
@@ -141,7 +183,7 @@ func (s *store) append(events []Event, position *cursor) (int, error) {
 		key := []byte(e.ID)
 		if existing := s.tx.Bucket(eventBucket).Get(key); existing != nil {
 			var old Event
-			if err := json.Unmarshal(existing, &old); err != nil {
+			if err := decodeStoredEvent(existing, &old); err != nil {
 				return added, err
 			}
 			if e.Traffic != nil && digest([]any{old.SourceIP, old.Destination, old.Network, old.Traffic}) != digest([]any{e.SourceIP, e.Destination, e.Network, e.Traffic}) {
@@ -166,7 +208,7 @@ func (s *store) append(events []Event, position *cursor) (int, error) {
 		} else {
 			added++
 		}
-		data, err := json.Marshal(e)
+		data, err := encodeStoredEvent(e, s.compressed)
 		if err != nil {
 			return added, err
 		}
@@ -201,9 +243,20 @@ func (s *store) append(events []Event, position *cursor) (int, error) {
 }
 
 func (s *store) visitStatus(fn func(Event) error) error {
+	if s.managed != nil {
+		for _, child := range s.children {
+			if err := child.visitStatus(fn); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
 	return s.tx.Bucket(statusBucket).ForEach(func(key, _ []byte) error {
+		if s.live != nil && !s.live(string(key)) {
+			return nil
+		}
 		var e Event
-		if err := json.Unmarshal(s.tx.Bucket(eventBucket).Get(key), &e); err != nil {
+		if err := decodeStoredEvent(s.tx.Bucket(eventBucket).Get(key), &e); err != nil {
 			return err
 		}
 		return fn(e)
@@ -211,6 +264,14 @@ func (s *store) visitStatus(fn func(Event) error) error {
 }
 
 func (s *store) visit(since, until time.Time, fn func(Event) error) error {
+	if s.managed != nil {
+		for _, child := range s.children {
+			if err := child.visit(since, until, fn); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
 	c := s.tx.Bucket(timeBucket).Cursor()
 	var key, value []byte
 	if since.IsZero() {
@@ -226,12 +287,15 @@ func (s *store) visit(since, until time.Time, fn func(Event) error) error {
 		if end != "" && string(key) >= end {
 			break
 		}
+		if s.live != nil && !s.live(string(value)) {
+			continue
+		}
 		var e Event
 		data := s.tx.Bucket(eventBucket).Get(value)
 		if data == nil {
 			return errors.New("observation time index references missing event")
 		}
-		if err := json.Unmarshal(data, &e); err != nil {
+		if err := decodeStoredEvent(data, &e); err != nil {
 			return err
 		}
 		if err := fn(e); err != nil {

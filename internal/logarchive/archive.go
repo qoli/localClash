@@ -43,6 +43,8 @@ type archive struct {
 	budget       int64
 	evicted      uint64
 	beforeRemove func(string) error
+	window       time.Duration
+	overhead     int64
 }
 
 func openArchive(dir string, now time.Time) (*archive, error) {
@@ -50,6 +52,10 @@ func openArchive(dir string, now time.Time) (*archive, error) {
 }
 
 func openObservedArchive(dir string, now time.Time, beforeRemove func(string) error) (*archive, error) {
+	return openPolicyArchive(dir, now, beforeRemove, Budget, Window)
+}
+
+func openPolicyArchive(dir string, now time.Time, beforeRemove func(string) error, budget int64, window time.Duration) (*archive, error) {
 	if strings.TrimSpace(dir) == "" {
 		return nil, errors.New("log archive directory is required")
 	}
@@ -66,13 +72,21 @@ func openObservedArchive(dir string, now time.Time, beforeRemove func(string) er
 	if err := os.Chmod(dir, 0700); err != nil {
 		return nil, err
 	}
-	a := &archive{dir: dir, budget: Budget, beforeRemove: beforeRemove}
+	if budget < segmentLimit || window <= 0 {
+		return nil, errors.New("invalid archive storage policy")
+	}
+	a := &archive{dir: dir, budget: budget, window: window, beforeRemove: beforeRemove}
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return nil, err
 	}
 	for _, entry := range entries {
 		if !strings.HasPrefix(entry.Name(), "mihomo-") || !strings.HasSuffix(entry.Name(), ".jsonl") {
+			info, err := entry.Info()
+			if err != nil {
+				return nil, err
+			}
+			a.overhead += charge(info.Size())
 			continue
 		}
 		parts := strings.Split(entry.Name(), "-")
@@ -117,7 +131,7 @@ func charge(n int64) int64 {
 	return ((n + 4095) / 4096) * 4096
 }
 func (a *archive) used() int64 {
-	var n int64
+	n := a.overhead
 	for _, s := range a.segments {
 		n += charge(s.size)
 	}
@@ -169,7 +183,11 @@ func (a *archive) prune(now time.Time) error {
 	// Expire whole minute buckets conservatively, one minute before the exact
 	// cutoff. With a 30s sweep this never intentionally retains >48h records;
 	// at most two minutes near the lower boundary are discarded early.
-	cutoff := now.UTC().Add(-Window + time.Minute)
+	window := a.window
+	if window == 0 {
+		window = Window
+	}
+	cutoff := now.UTC().Add(-window + time.Minute)
 	for i := 0; i < len(a.segments); {
 		s := a.segments[i]
 		if s.minute.After(cutoff) {

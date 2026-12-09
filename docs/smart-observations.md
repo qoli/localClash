@@ -1,10 +1,44 @@
 # Smart 選路觀測資料
 
-localClash 的獨立 `logs collect` 收集 Mihomo controller 原有 debug 日誌；同一程序每
-30 秒讀取已封存的新增記錄，寫入 `.runtime/observations/smart/observations.db`。
-這是觀測資料，不是權重規則；不選點、不改配置、不重啟 Mihomo。磁碟寫入失敗會明確
-停止收集程序，既有 runtime 繼續運作。原始 archive 原有 48 小時／32 MiB 政策不變；
-觀測表不跟隨原始 archive 到期刪除，保存跨日歷史，部署者需管理其磁碟空間。
+localClash 的獨立 `logs collect` 訂閱 Mihomo controller debug 日誌；同一程序每
+30 秒處理新增記錄及清理過期資料。預設保留 10 分鐘計分明細及一天分鐘摘要，
+整體容量上限 **64 MiB**。採集器的 `--external-rewards` 預設為 apply，使用下文的
+相對帶寬模型發布選路快照；收集與清理不改 YAML、不重啟 Mihomo。儲存失敗會明確
+停止收集程序，既有 runtime 繼續運作，已發布加分沿用原本到期語意。
+
+`storage-layout.json` 版本 2 指向 `bounded/state.db` 小型游標／片段目錄、
+`bounded/details/*.db` 不可變分鐘明細片段（事件內容壓縮，索引維持原始時間），以及
+`bounded/summaries/<UTC-hour>/*.json.gz` 分鐘摘要。整分鐘清理會在 10 分鐘邊界外
+保留最多一個分鐘桶；同一批次全部分片一起折算。摘要保留 bytes、實際採樣時長、
+同來源／服務／協定／完整鏈的單窗峰值與時間、無下行時長、事件計數及異常／選路代表
+證據，缺片與未知不補零。摘要不參與即時計分，也不能重新分類成另一份服務 mapping。
+`logs observations` 的原有明細欄位只描述仍在工作窗內的資料；另以
+`minute_summaries` 和 `summary_traffic_gaps` 返回歷史整分鐘資料，部分分鐘篩選仍是整桶。
+
+64 MiB 預算分配為明細 24 MiB、壓縮摘要 32 MiB、狀態與索引 4 MiB、採集緩衝及其
+metadata 4 MiB；寫入預留索引／交易空間。容量不足時保留已提交資料並報錯，不提早刪除
+仍有效的計分證據，也不靜默縮短一天摘要。明細和摘要整段刪檔釋放磁碟；只有小型
+catalog 在必要時縮檔，縮檔暫存也在狀態預算內。`storage-status.json` 記錄最近清理時間、
+各層用量和單調遞增的來源時間淘汰水位；重啟、重讀、匯入都不能復活水位之前的資料。
+
+第一次 `logs collect` 自動唯讀遷移舊 `observations.db`：逐分鐘轉換最近一天、只留下
+10 分鐘明細，提交新格式後才刪舊庫。遷移中斷或容量不足時舊庫保留，可重試；既有舊庫
+在切換前仍佔其原有空間，遷移暫存受新模式預算約束，不複製整份舊庫。
+
+LuCI「進階 → 開發者日誌」提供預設關閉的原始日誌開關；CLI 使用：
+
+```sh
+localclash logs storage --json
+localclash logs storage --developer-raw true --json
+localclash logs storage --developer-raw false --json
+```
+
+開啟後整體上限為 **15 GiB**，計分明細與摘要預算不變，額外空間用於完整的 controller
+debug 資訊，沿用既有秘密遮蔽與結構化 JSON 序列化；不保證 payload 逐位元相同。
+最多保存 48 小時（容量或時間先到先清理）。預設模式只保存觀測
+標記及收集狀態作為短期採集緩衝。設定持久保存於 Core 的 `storage-policy.json`，
+採集器在既有 30 秒清理週期內套用，不重啟 MCP 或 Mihomo；關閉時先確認必要資料已處理，
+再移除額外 raw 片段。即使關閉時採集器未運行，下次啟動也會清理；已清理的 raw 無法復原。
 
 收集器使用有界佇列背壓，佇列滿時等待寫入，不在本機直接丟棄已接收的記錄；同批收到的
 記錄一起寫入，正常停止會先停止來源、排清佇列，再完成最後入庫。儲存失敗仍明確終止
@@ -24,7 +58,7 @@ LuCI 的 `service_ensure`／`service_start` 及 Core 的路由器部署腳本會
 `<workdir>/.runtime/observations/smart`；查詢的 `last_poll.archive_dir` 可讀回來源。
 這個整合入口需要支援 `logs collect --observations-dir` 的 Core。
 
-觀測資料應放在足夠大的持久分區。可在收集器尚未啟動且目錄不存在時，將
+觀測資料應放在可承載所選模式的持久分區。可在收集器尚未啟動且目錄不存在時，將
 `<workdir>/.runtime/observations` 明確連到該分區的專用目錄；`archive` 與 `smart`
 本身保持為實際目錄。服務發現這個連結的目標不可用時會明確報錯，不在根分區另建替代
 資料。不要同時啟用另一個手動 `logs collect` 或舊的獨立 collector init 服務。
@@ -119,7 +153,7 @@ localclash logs observations --source-ip 192.0.2.10 --service figma.com --events
 
 part 不齊、時鐘欄位不一致的 batch 列入 `traffic_gaps`，不輸出該 batch 的合計速率或零速率停頓；漏掉整個 batch 時保留 batch 序號缺口，後續窗口不跨過缺口延續停頓。缺第一／最後整段、程序退出或未啟動 collector 的範圍仍不能證明完整。`--node`、`--group`、`--network` 篩選時只合計選中的代理鏈／協定子集。舊 UDP／30 秒每流事件保留原語意，不拿來填補逐秒合計。
 
-無下行只表示採樣窗口中有被追蹤的連線、沒有新增下載 bytes；使用者暫停、等待伺服器、keep-alive 與真正卡住都可能如此。應用是否成功載入或可操作仍需應用端／使用者的同時段結果，不能由路由器吞吐量直接判定。原始 archive 的 48 小時／32 MiB 政策不變；持久表新增短窗口會增加磁碟用量，需依實際流量管理空間，不能以 archive 保留期宣稱完整覆蓋。
+無下行只表示採樣窗口中有被追蹤的連線、沒有新增下載 bytes；使用者暫停、等待伺服器、keep-alive 與真正卡住都可能如此。應用是否成功載入或可操作仍需應用端／使用者的同時段結果，不能由路由器吞吐量直接判定。明細／摘要和 raw 使用各自的保留政策，不能以其保留期宣稱完整覆蓋。
 
 ## 高帶寬實績的建議加分
 
