@@ -233,16 +233,23 @@ localclash logs collect --config .runtime/mihomo/config.yaml --external-rewards 
 DIRECT／REJECT／INNER 不作代理節點獎勵。新資料庫索引採相容新增，不改舊事件／cursor 格式。
 
 LuCI「进阶 → Smart 选路」管理持久開關，預設啟用。Core 將選擇保存在受管 Mihomo 工作目錄的
-`smart-external-rewards-applied.json`。Mihomo 在啟動、配置重載和開關操作時讀取它。
-停用後，新連線略過外部加分及輪試，採集與快照發布可以繼續。控制器離線時仍可保存設定，
-LuCI 會顯示尚未確認生效。舊版 Smart 缺少開關介面時，頁面會提示更新。
+`smart-external-rewards-applied.json`，由 LocalClash 讀取。開關透過既有
+`GET /smart/external-rewards`、`PUT /smart/external-rewards` 控制快照的 apply／observe 模式，
+不要求額外的 Mihomo policy 介面。切換時立即發布空的對應模式快照，不掃描歷史資料或捏造實績；
+下一輪採集發布補回目前有效的證據。重複設定同一個已生效模式不替換原有實績。
+停用後，新連線略過外部加分及輪試，採集與觀察快照發布繼續。控制器離線時仍保存設定，
+待採集與發布恢復後生效。LuCI 分別顯示保存設定與實際快照狀態，並週期讀回。
 
 `localclash logs reward-policy --json` 回報持久設定 `configured`、核心讀回的 `applied`
-與快照版本。核心無法讀回時 `applied` 為 null。對支援開關的 Smart，控制器摘要的
-`applied` 表示開關，`snapshot_mode` 表示收到的快照類型，`none` 表示尚未收到。
-單筆選路回執的 `applied` 表示該次選路有使用外部加分。
+與快照版本。核心無法讀回或未確認發布時 `applied` 為 null；尚未收到 apply 快照時為 false，
+不代表使用者關閉設定。單筆選路回執的 `applied` 表示該次選路有使用外部加分。
+曾發布的附加 policy 開關版本由既有摘要的 `snapshot_mode` 識別，必要時同步其額外閘門；
+原本的 Smart 不探測也不依賴該介面，不因此提示更新。
 
-採集器預設 `--external-rewards apply`。明確設定 `observe` 可發布只觀察的 v2 快照，`off` 停止發布，先前證據依原始期限失效。舊核心僅支援 v2 時，apply 發布狀態為 unsupported，採集繼續。
+採集器預設 `--external-rewards apply`。未保存開關前，`observe` 使用只觀察的 v2 快照；
+保存過開關後，每次發布都以該持久設定決定模式，重啟採集器也不會蓋回設定。
+`off` 停止背景發布，先前證據依原始期限失效。開關操作與背景發布共用跨程序鎖，
+避免舊模式的在途發布覆蓋已完成的切換。舊核心僅支援 v2 時，apply 發布狀態為 unsupported，採集繼續。
 完整採集交易提交後，每輪（預設 30 秒）通知獨立發布器。發布器首次僅讀近期限的時間索引，
 之後按交易變更索引讀新增或補齊的批次，在記憶體重算仍有效的證據；不週期掃描完整歷史資料庫。
 沒有新記錄仍計算衰減與清除到期項。HTTP 發布與 archive／觀測寫入分開，控制器失敗不停止原始採集。

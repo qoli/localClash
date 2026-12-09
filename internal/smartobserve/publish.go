@@ -31,6 +31,7 @@ type PublishStatus struct {
 
 type RewardPublisher struct {
 	Mode        string
+	PolicyHome  string
 	Engine      AdviceEngine
 	lastSuccess *time.Time
 }
@@ -74,7 +75,37 @@ func (p *RewardPublisher) status(now time.Time) PublishStatus {
 }
 
 func (p *RewardPublisher) Publish(ctx context.Context, client *mihomoapi.Client, dir string, now time.Time) PublishStatus {
+	if p.PolicyHome == "" {
+		return p.publish(ctx, client, dir, now)
+	}
+	var out PublishStatus
+	if err := withRewardPolicyLock(p.PolicyHome, func() error {
+		out = p.publish(ctx, client, dir, now)
+		return nil
+	}); err != nil {
+		out = p.status(now)
+		out.Error = err.Error()
+	}
+	return out
+}
+
+func (p *RewardPublisher) publish(ctx context.Context, client *mihomoapi.Client, dir string, now time.Time) PublishStatus {
 	out := p.status(now)
+	savedPolicy := false
+	if p.PolicyHome != "" {
+		configured, saved, err := readRewardPolicy(p.PolicyHome)
+		if err != nil {
+			out.Error = err.Error()
+			return out
+		}
+		if saved {
+			savedPolicy = true
+			out.Model, out.Mode = smartexternal.Model, "observe"
+			if configured {
+				out.Model, out.Mode = smartexternal.RelativeModel, "apply"
+			}
+		}
+	}
 	response, err := client.Request(ctx, mihomoapi.RequestOptions{Method: http.MethodGet, Path: smartexternal.Path, Query: map[string]any{"summary": true}})
 	if err != nil {
 		if response.StatusCode == http.StatusNotFound {
@@ -89,10 +120,16 @@ func (p *RewardPublisher) Publish(ctx context.Context, client *mihomoapi.Client,
 		out.Error = err.Error()
 		return out
 	}
-	if p.Mode == "apply" {
+	if out.Mode == "apply" {
 		if !slices.Contains(controller.SupportedModels, smartexternal.RelativeModel) {
 			out.State = "unsupported"
 			out.Error = "controller lacks relative bandwidth selection"
+			return out
+		}
+	}
+	if savedPolicy {
+		if err := syncLegacyRewardPolicy(ctx, client, &controller, out.Mode == "apply"); err != nil {
+			out.Error = err.Error()
 			return out
 		}
 	}
@@ -103,7 +140,7 @@ func (p *RewardPublisher) Publish(ctx context.Context, client *mihomoapi.Client,
 		return out
 	}
 	snapshot := advice.Snapshot(controller.Identity, controller.Revision)
-	if p.Mode == "apply" {
+	if out.Mode == "apply" {
 		snapshot = advice.RelativeSnapshot(controller.Identity, controller.Revision)
 	}
 	response, err = client.Request(ctx, mihomoapi.RequestOptions{Method: http.MethodPut, Path: smartexternal.Path, Body: snapshot})
@@ -111,25 +148,33 @@ func (p *RewardPublisher) Publish(ctx context.Context, client *mihomoapi.Client,
 		out.Error = err.Error()
 		return out
 	}
-	ack, err := decodeRewardStatus(response)
-	if err != nil || ack.Model != snapshot.Model || ack.Mode != snapshot.Mode || ack.Identity != snapshot.Identity || ack.Revision != snapshot.Revision {
-		out.Error = "external reward controller did not acknowledge the requested runtime and revision"
+	ack, err := acknowledgeRewardSnapshot(response, snapshot)
+	if err != nil {
+		out.Error = err.Error()
 		return out
 	}
 	p.lastSuccess = &now
 	out.LastSuccess = &now
 	out.State = "published"
-	out.Applied = ack.Applied
+	out.Applied = rewardRuntimeApplied(ack)
 	out.Revision = ack.Revision
 	out.Entries = len(snapshot.Entries)
 	out.LoadedBatches = advice.LoadedBatches
 	return out
 }
 
+func acknowledgeRewardSnapshot(response mihomoapi.Response, snapshot smartexternal.Snapshot) (smartexternal.Status, error) {
+	ack, err := decodeRewardStatus(response)
+	if err != nil || ack.Model != snapshot.Model || ack.Mode != snapshot.Mode || ack.Identity != snapshot.Identity || ack.Revision != snapshot.Revision {
+		return ack, errors.New("external reward controller did not acknowledge the requested runtime and revision")
+	}
+	return ack, nil
+}
+
 // Wakeups coalesce, not source logs. Each send builds a complete current view;
 // control-plane errors never block archive writes or observation commits.
 func RunRewardPublisher(ctx context.Context, dir, config, mode string, wake <-chan struct{}, report func(PublishStatus)) {
-	publisher := &RewardPublisher{Mode: mode}
+	publisher := &RewardPublisher{Mode: mode, PolicyHome: filepath.Dir(config)}
 	transport := &http.Transport{Proxy: nil}
 	defer transport.CloseIdleConnections()
 	for {
