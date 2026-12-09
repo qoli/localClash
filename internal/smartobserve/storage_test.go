@@ -322,12 +322,47 @@ func TestSummaryUsesWindowTimeAcrossPackagingBoundary(t *testing.T) {
 }
 
 func TestCatalogCompactionKeepsLiveEngineInSync(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		developerRaw bool
+		fallback     bool
+	}{
+		{name: "state reservation"},
+		{name: "unused tier retry", fallback: true},
+		{name: "developer mode retry", developerRaw: true, fallback: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			testCatalogCompactionKeepsLiveEngineInSync(t, tc.developerRaw, tc.fallback)
+		})
+	}
+}
+
+func testCatalogCompactionKeepsLiveEngineInSync(t *testing.T, developerRaw, fallback bool) {
+	t.Helper()
 	dir := t.TempDir()
 	now := timestamp(t, "2026-12-09T10:01:04+08:00")
 	if err := PrepareStorage(dir, now); err != nil {
 		t.Fatal(err)
 	}
-	putStoredEvents(t, dir, storedTraffic(t, now, 1, 0, 1, "exit", 1, 1000))
+	p, _ := ReadStoragePolicy(dir)
+	p.DeveloperRaw = developerRaw
+	if err := WriteStoragePolicy(dir, p); err != nil {
+		t.Fatal(err)
+	}
+	source := filepath.Join(dir, "source.jsonl")
+	if err := os.WriteFile(source, []byte("retained source"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := withStore(dir, true, func(s *store) error {
+		_, err := s.append([]Event{storedTraffic(t, now, 1, 0, 1, "exit", 1, 1000)}, &cursor{Path: source, Offset: 7})
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	evidence, err := Query(dir, Filter{IncludeEvents: true}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
 	engine := new(AdviceEngine)
 	before, err := engine.Update(dir, now)
 	if err != nil {
@@ -335,16 +370,65 @@ func TestCatalogCompactionKeepsLiveEngineInSync(t *testing.T) {
 	}
 	path := filepath.Join(dir, "bounded", "state.db")
 	// A valid preallocated bbolt file models free pages left by prior traffic.
-	if err := os.Truncate(path, DefaultStorageBudget/32+4096); err != nil {
+	size := p.StateBudget()/2 + 4096
+	if fallback {
+		// Ingestion's existing headroom still fits, but a second catalog no
+		// longer fits the state reservation. Maintenance must recover itself.
+		size = p.StateBudget() - 128<<10
+	}
+	if err := os.Truncate(path, size); err != nil {
 		t.Fatal(err)
 	}
 	oldInfo, _ := os.Stat(path)
-	if _, err := MaintainStorage(dir, now); err != nil {
+	status, err := MaintainStorage(dir, now)
+	if err != nil {
 		t.Fatal(err)
+	}
+	compaction := status.CatalogCompaction
+	if compaction == nil || compaction.CompactedBytes > p.StateBudget() {
+		t.Fatalf("missing or oversized catalog result: %+v", compaction)
+	}
+	if fallback {
+		if compaction.State != "recovered" || compaction.Attempts != 2 || compaction.Strategy != "unused_detail_summary_capacity" || !strings.Contains(compaction.InitialError, "insufficient observation state capacity for catalog compaction") {
+			t.Fatalf("fallback did not preserve its original cause: %+v", compaction)
+		}
+		if compaction.WorkspaceBudgetBytes+status.DetailBytes+status.SummaryBytes+p.ArchiveBudget() > p.Budget() {
+			t.Fatal("retry borrowed the archive reservation or exceeded total capacity")
+		}
+	} else if compaction.State != "compacted" || compaction.Attempts != 1 || compaction.InitialError != "" {
+		t.Fatalf("ordinary compaction unexpectedly fell back: %+v", compaction)
 	}
 	newInfo, _ := os.Stat(path)
 	if newInfo.Size() >= oldInfo.Size() {
 		t.Fatal("catalog compaction did not release disk space")
+	}
+	retained, err := Query(dir, Filter{IncludeEvents: true}, now)
+	if err != nil || !reflect.DeepEqual(evidence.Events, retained.Events) {
+		t.Fatalf("compaction changed observation evidence: %v", err)
+	}
+	if err := withStore(dir, false, func(s *store) error {
+		offset, err := s.offset(source)
+		if offset != 7 {
+			t.Fatalf("compaction changed source cursor to %d", offset)
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	diagnostic, err := os.ReadFile(filepath.Join(dir, "catalog-compaction-status.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var persisted CatalogCompactionStatus
+	if err := json.Unmarshal(diagnostic, &persisted); err != nil || !reflect.DeepEqual(*compaction, persisted) {
+		t.Fatalf("compaction diagnostic not persisted: %+v %v", persisted, err)
+	}
+	if _, err := MaintainStorage(dir, now); err != nil {
+		t.Fatal(err)
+	}
+	later, _ := os.ReadFile(filepath.Join(dir, "catalog-compaction-status.json"))
+	if string(later) != string(diagnostic) {
+		t.Fatal("a poll without compaction erased the retry diagnostic")
 	}
 	after, err := engine.Update(dir, now)
 	if err != nil || !reflect.DeepEqual(before.Rows, after.Rows) {
@@ -358,5 +442,174 @@ func TestCatalogCompactionKeepsLiveEngineInSync(t *testing.T) {
 	fresh, err := new(AdviceEngine).Update(dir, now.Add(time.Second))
 	if err != nil || !reflect.DeepEqual(incremental.Rows, fresh.Rows) {
 		t.Fatalf("transaction reset hid new data: %v", err)
+	}
+}
+
+func TestCatalogCompactionFailurePreservesSourceAndCanRetry(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		capacity     bool
+		fillTiers    bool
+		developerRaw bool
+		attempts     int
+	}{
+		{name: "no spare tier capacity", capacity: true, fillTiers: true, attempts: 1},
+		{name: "developer archive remains reserved", capacity: true, fillTiers: true, developerRaw: true, attempts: 1},
+		{name: "retry write failure", capacity: true, attempts: 2},
+		{name: "noncapacity error is not retried", attempts: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			now := timestamp(t, "2026-12-09T10:01:04+08:00")
+			if err := PrepareStorage(dir, now); err != nil {
+				t.Fatal(err)
+			}
+			p, _ := ReadStoragePolicy(dir)
+			p.DeveloperRaw = tc.developerRaw
+			if err := WriteStoragePolicy(dir, p); err != nil {
+				t.Fatal(err)
+			}
+			source := filepath.Join(dir, "source.jsonl")
+			if err := os.WriteFile(source, []byte("retained source"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if err := withStore(dir, true, func(s *store) error {
+				_, err := s.append([]Event{storedTraffic(t, now, 1, 0, 1, "exit", 1, 1000)}, &cursor{Path: source, Offset: 7})
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+			root := filepath.Join(dir, "bounded")
+			path := filepath.Join(root, "state.db")
+			size := p.StateBudget()/2 + 4096
+			if tc.capacity {
+				size = p.StateBudget() - 128<<10
+			}
+			if err := os.Truncate(path, size); err != nil {
+				t.Fatal(err)
+			}
+			var blockers []string
+			if tc.fillTiers {
+				for tier, budget := range map[string]int64{"details": p.DetailBudget(), "summaries": p.SummaryBudget()} {
+					tierDir := filepath.Join(root, tier)
+					if err := os.MkdirAll(tierDir, 0700); err != nil {
+						t.Fatal(err)
+					}
+					blocker := filepath.Join(tierDir, ".occupied")
+					if tier == "summaries" {
+						if err := os.Mkdir(filepath.Join(tierDir, "occupied-hour"), 0700); err != nil {
+							t.Fatal(err)
+						}
+						blocker = filepath.Join(tierDir, "occupied-hour", ".occupied")
+					}
+					used, err := storageBytes(tierDir)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if err := os.WriteFile(blocker, nil, 0600); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.Truncate(blocker, budget-used); err != nil {
+						t.Fatal(err)
+					}
+					blockers = append(blockers, blocker)
+				}
+			} else {
+				// A nonempty directory makes creation fail on every test platform,
+				// without relying on permission checks that root can bypass.
+				blocker := filepath.Join(root, ".state-compact.db")
+				if err := os.Mkdir(blocker, 0700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(blocker, "occupied"), nil, 0600); err != nil {
+					t.Fatal(err)
+				}
+				blockers = append(blockers, blocker)
+			}
+			before, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			unlock, err := lockStore(dir, true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			status, compactErr := compactState(root, p)
+			unlock()
+			if compactErr == nil || status == nil || status.State != "failed" || status.Attempts != tc.attempts || status.InitialError == "" {
+				t.Fatalf("failure hidden or retried incorrectly: %+v %v", status, compactErr)
+			}
+			var capacity *catalogWorkspaceError
+			if errors.As(compactErr, &capacity) != tc.capacity {
+				t.Fatalf("original error classification lost: %v", compactErr)
+			}
+			after, _ := os.ReadFile(path)
+			if !reflect.DeepEqual(before, after) {
+				t.Fatal("failed compaction changed the original catalog")
+			}
+			if result, err := MaintainStorage(dir, now); err == nil || result.CatalogCompaction == nil {
+				t.Fatalf("maintenance did not report the compaction failure: %+v %v", result, err)
+			}
+			data, err := os.ReadFile(filepath.Join(dir, "catalog-compaction-status.json"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var persisted CatalogCompactionStatus
+			if err := json.Unmarshal(data, &persisted); err != nil || persisted.State != "failed" || persisted.Attempts != tc.attempts || persisted.InitialError == "" {
+				t.Fatalf("failure diagnostics missing: %+v %v", persisted, err)
+			}
+			for _, blocker := range blockers {
+				if err := os.RemoveAll(blocker); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err := MaintainStorage(dir, now); err != nil {
+				t.Fatal("could not resume after capacity/write failure was resolved:", err)
+			}
+			r, err := Query(dir, Filter{IncludeEvents: true}, now)
+			if err != nil || len(r.Events) != 1 {
+				t.Fatalf("retry lost/duplicated committed evidence: %+v %v", r.Events, err)
+			}
+			if err := withStore(dir, false, func(s *store) error {
+				offset, err := s.offset(source)
+				if offset != 7 {
+					t.Fatalf("retry changed source cursor to %d", offset)
+				}
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+func TestCatalogCompactionRequiresFinalCatalogToFitStateBudget(t *testing.T) {
+	dir := t.TempDir()
+	now := timestamp(t, "2026-12-09T10:01:04+08:00")
+	if err := PrepareStorage(dir, now); err != nil {
+		t.Fatal(err)
+	}
+	putStoredEvents(t, dir, storedTraffic(t, now, 1, 0, 1, "exit", 1, 1000))
+	root := filepath.Join(dir, "bounded")
+	path := filepath.Join(root, "state.db")
+	before, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	unlock, err := lockStore(dir, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, compactErr := compactStateAttempt(root, 4096, DefaultStorageBudget)
+	unlock()
+	if compactErr == nil || !strings.Contains(compactErr.Error(), "compacted observation catalog exceeds state capacity") {
+		t.Fatalf("temporary headroom bypassed the final state budget: %v", compactErr)
+	}
+	after, _ := os.ReadFile(path)
+	if !reflect.DeepEqual(before, after) {
+		t.Fatal("oversized compaction replaced the original catalog")
+	}
+	if _, err := os.Stat(filepath.Join(root, ".state-compact.db")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("failed compaction left a temporary file: %v", err)
 	}
 }

@@ -30,16 +30,17 @@ type detailSegment struct {
 }
 
 type StorageStatus struct {
-	SchemaVersion int       `json:"schema_version"`
-	DeveloperRaw  bool      `json:"developer_raw"`
-	BudgetBytes   int64     `json:"budget_bytes"`
-	DetailWindow  string    `json:"detail_window"`
-	SummaryWindow string    `json:"summary_window"`
-	DetailBytes   int64     `json:"detail_bytes"`
-	SummaryBytes  int64     `json:"summary_bytes"`
-	StateBytes    int64     `json:"state_bytes"`
-	RetiredBefore time.Time `json:"retired_before"`
-	MaintainedAt  time.Time `json:"maintained_at"`
+	SchemaVersion     int                      `json:"schema_version"`
+	DeveloperRaw      bool                     `json:"developer_raw"`
+	BudgetBytes       int64                    `json:"budget_bytes"`
+	DetailWindow      string                   `json:"detail_window"`
+	SummaryWindow     string                   `json:"summary_window"`
+	DetailBytes       int64                    `json:"detail_bytes"`
+	SummaryBytes      int64                    `json:"summary_bytes"`
+	StateBytes        int64                    `json:"state_bytes"`
+	RetiredBefore     time.Time                `json:"retired_before"`
+	MaintainedAt      time.Time                `json:"maintained_at"`
+	CatalogCompaction *CatalogCompactionStatus `json:"catalog_compaction,omitempty"`
 }
 
 func readLayout(dir string) error {
@@ -362,6 +363,12 @@ func MaintainStorage(dir string, now time.Time) (StorageStatus, error) {
 	}
 	root := filepath.Join(dir, "bounded")
 	err = maintainRoot(dir, root, p, now, &status)
+	if status.CatalogCompaction != nil {
+		// Keep the most recent attempt even when maintenance failed, or a later
+		// poll has no need to compact. A retry must not erase its original cause.
+		status.CatalogCompaction.At = now
+		err = errors.Join(err, writeStorageJSON(filepath.Join(dir, "catalog-compaction-status.json"), status.CatalogCompaction))
+	}
 	if err == nil {
 		err = writeStorageJSON(filepath.Join(dir, "storage-status.json"), status)
 	}
@@ -553,7 +560,8 @@ func maintainRoot(dir, root string, p StoragePolicy, now time.Time, status *Stor
 	if err := removeEmptySummaryDirs(root); err != nil {
 		return err
 	}
-	if err := compactState(root, p); err != nil {
+	status.CatalogCompaction, err = compactState(root, p)
+	if err != nil {
 		return err
 	}
 	status.SchemaVersion, status.DeveloperRaw, status.BudgetBytes = 1, p.DeveloperRaw, p.Budget()
@@ -596,44 +604,118 @@ func removeEmptySummaryDirs(root string) error {
 	return nil
 }
 
-// Only the small catalog is compacted, with an exclusive storage lease. Raw
-// history and detail never require an all-history copy or compaction pass.
-func compactState(root string, p StoragePolicy) error {
+type CatalogCompactionStatus struct {
+	At                   time.Time `json:"at"`
+	State                string    `json:"state"`
+	Strategy             string    `json:"strategy"`
+	Attempts             int       `json:"attempts"`
+	InitialError         string    `json:"initial_error,omitempty"`
+	RetryError           string    `json:"retry_error,omitempty"`
+	StateBudgetBytes     int64     `json:"state_budget_bytes"`
+	WorkspaceBudgetBytes int64     `json:"workspace_budget_bytes"`
+	RequiredBytes        int64     `json:"required_bytes,omitempty"`
+	OriginalBytes        int64     `json:"original_bytes"`
+	CompactedBytes       int64     `json:"compacted_bytes,omitempty"`
+}
+
+type catalogWorkspaceError struct {
+	required int64
+	budget   int64
+}
+
+func (e *catalogWorkspaceError) Error() string {
+	return fmt.Sprintf("insufficient observation state capacity for catalog compaction: need %d bytes, workspace budget %d bytes", e.required, e.budget)
+}
+
+// Only the small catalog is compacted, with the caller's exclusive storage
+// lease. The normal attempt stays within the state reservation. A capacity
+// refusal can borrow unused detail/summary reservations for its temporary copy;
+// archive writers retain their entire reservation and the final catalog must
+// still fit StateBudget. No stored evidence is evicted to make the retry fit.
+func compactState(root string, p StoragePolicy) (*CatalogCompactionStatus, error) {
 	path := filepath.Join(root, "state.db")
 	info, err := os.Stat(path)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if info.Size() < p.StateBudget()/2 {
-		return nil
+		return nil, nil
+	}
+	status := &CatalogCompactionStatus{State: "failed", Strategy: "state_reservation", Attempts: 1,
+		StateBudgetBytes: p.StateBudget(), WorkspaceBudgetBytes: p.StateBudget(), OriginalBytes: storageCharge(info.Size())}
+	n, err := compactStateAttempt(root, p.StateBudget(), p.StateBudget())
+	if err == nil {
+		status.State, status.CompactedBytes = "compacted", n
+		return status, nil
+	}
+	status.InitialError = err.Error()
+	var capacity *catalogWorkspaceError
+	if !errors.As(err, &capacity) {
+		return status, err
+	}
+	status.RequiredBytes = capacity.required
+	detail, lookupErr := storageBytes(filepath.Join(root, "details"))
+	if lookupErr != nil {
+		status.RetryError = lookupErr.Error()
+		return status, errors.Join(err, lookupErr)
+	}
+	summary, lookupErr := storageBytes(filepath.Join(root, "summaries"))
+	if lookupErr != nil {
+		status.RetryError = lookupErr.Error()
+		return status, errors.Join(err, lookupErr)
+	}
+	// Other catalog writers are excluded by lockStore. The archive can keep
+	// growing to its full independent reservation during the retry.
+	workspace := p.StateBudget() + p.DetailBudget() + p.SummaryBudget() - detail - summary
+	status.WorkspaceBudgetBytes = workspace
+	if workspace <= p.StateBudget() || workspace < capacity.required {
+		status.RetryError = fmt.Sprintf("catalog compaction retry lacks unused tier capacity: need %d bytes, available %d bytes", capacity.required, workspace)
+		return status, errors.Join(err, errors.New(status.RetryError))
+	}
+	status.Strategy, status.Attempts = "unused_detail_summary_capacity", 2
+	n, retryErr := compactStateAttempt(root, p.StateBudget(), workspace)
+	if retryErr != nil {
+		status.RetryError = retryErr.Error()
+		return status, errors.Join(err, fmt.Errorf("catalog compaction retry: %w", retryErr))
+	}
+	status.State, status.CompactedBytes = "recovered", n
+	return status, nil
+}
+
+func compactStateAttempt(root string, finalBudget, workspaceBudget int64) (int64, error) {
+	path := filepath.Join(root, "state.db")
+	info, err := os.Stat(path)
+	if err != nil {
+		return 0, err
 	}
 	source, err := bolt.Open(path, 0600, &bolt.Options{ReadOnly: true})
 	if err != nil {
-		return err
+		return 0, err
 	}
 	defer source.Close()
 	var logical int64
 	if err := source.View(func(tx *bolt.Tx) error { logical = logicalStateBytes(tx); return nil }); err != nil {
-		return err
+		return 0, err
 	}
 	// Compact fills leaf pages. A single bounded catalog transaction avoids
 	// intermediate COW generations; allow branch pages and the final epoch.
-	if storageCharge(info.Size())+logical+logical/2+128<<10 > p.StateBudget() {
-		return errors.New("insufficient observation state capacity for catalog compaction")
+	required := storageCharge(info.Size()) + logical + logical/2 + 128<<10
+	if required > workspaceBudget {
+		return 0, &catalogWorkspaceError{required: required, budget: workspaceBudget}
 	}
 	pending := filepath.Join(root, ".state-compact.db")
 	if err := os.Remove(pending); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return err
+		return 0, err
 	}
 	defer os.Remove(pending)
 	dest, err := bolt.Open(pending, 0600, nil)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	dest.AllocSize = 4096
 	if err := bolt.Compact(dest, source, 0); err != nil {
 		dest.Close()
-		return err
+		return 0, err
 	}
 	err = dest.Update(func(tx *bolt.Tx) error {
 		if err := tx.DeleteBucket(rewardChangeBucket); err != nil {
@@ -646,17 +728,21 @@ func compactState(root string, p StoragePolicy) error {
 	})
 	err = errors.Join(err, dest.Close())
 	if err != nil {
-		return err
+		return 0, err
 	}
 	newInfo, err := os.Stat(pending)
 	if err != nil {
-		return err
+		return 0, err
 	}
-	if storageCharge(info.Size())+storageCharge(newInfo.Size())+64<<10 > p.StateBudget() {
-		return errors.New("observation state compaction exceeds capacity")
+	compacted := storageCharge(newInfo.Size())
+	if compacted > finalBudget {
+		return 0, errors.New("compacted observation catalog exceeds state capacity")
+	}
+	if needed := storageCharge(info.Size()) + compacted + 64<<10; needed > workspaceBudget {
+		return 0, &catalogWorkspaceError{required: needed, budget: workspaceBudget}
 	}
 	if err := os.Rename(pending, path); err != nil {
-		return err
+		return 0, err
 	}
-	return syncStorageDir(root)
+	return compacted, syncStorageDir(root)
 }

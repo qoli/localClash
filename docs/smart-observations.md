@@ -18,7 +18,13 @@ localClash 的獨立 `logs collect` 訂閱 Mihomo controller debug 日誌；同�
 64 MiB 預算分配為明細 24 MiB、壓縮摘要 32 MiB、狀態與索引 4 MiB、採集緩衝及其
 metadata 4 MiB；寫入預留索引／交易空間。容量不足時保留已提交資料並報錯，不提早刪除
 仍有效的計分證據，也不靜默縮短一天摘要。明細和摘要整段刪檔釋放磁碟；只有小型
-catalog 在必要時縮檔，縮檔暫存也在狀態預算內。`storage-status.json` 記錄最近清理時間、
+catalog 在必要時縮檔，先嘗試在狀態預算內完成。若新舊 catalog 並存所需空間不足，
+會在獨占觀測寫入鎖期間，借用明細與摘要區尚未使用的配額重試一次；不借用 archive
+保留空間、不提高總上限，也不提早刪除有效資料。新 catalog 仍須符合原本的狀態上限，
+成功後才原子替換；空間仍不足或替換前發生 I/O 錯誤時保留原 catalog 並明確報錯。
+`catalog-compaction-status.json` 保存最後一次壓縮的原始錯誤、所需／可用空間、
+策略、嘗試次數與最終結果，後續不需壓縮的輪詢不會抹去它；重試成功為
+`state: recovered`。`storage-status.json` 記錄最近清理時間、
 各層用量和單調遞增的來源時間淘汰水位；重啟、重讀、匯入都不能復活水位之前的資料。
 
 第一次 `logs collect` 自動唯讀遷移舊 `observations.db`：逐分鐘轉換最近一天、只留下
