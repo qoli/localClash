@@ -37,6 +37,7 @@ import (
 	"localclash/internal/rules"
 	"localclash/internal/runtimeprofile"
 	"localclash/internal/subscriptions"
+	"localclash/internal/testutil"
 
 	"gopkg.in/yaml.v3"
 )
@@ -1093,6 +1094,7 @@ func TestApplyTemplateTransactionRestoresPriorIntentAndRegistryWhenCapabilityRef
 }
 
 func TestApplyTemplateTransactionMigratesOldIntentWithoutG204Material(t *testing.T) {
+	testutil.OpenWrtLAN(t, testutil.LANStatus)
 	var unavailable atomic.Bool
 	dir := t.TempDir()
 	runtimeRoot := filepath.Join(dir, ".runtime")

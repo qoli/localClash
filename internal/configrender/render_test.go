@@ -18,6 +18,7 @@ import (
 	"localclash/internal/rules"
 	"localclash/internal/runtimeprofile"
 	"localclash/internal/smartpolicy"
+	"localclash/internal/testutil"
 
 	"gopkg.in/yaml.v3"
 )
@@ -549,7 +550,7 @@ enabled_packs: []
 		t.Fatalf("CN DNS policy = %#v, want mainland DoH resolvers %#v", policy["geosite:cn"], want)
 	}
 	for _, key := range []string{"*", "geosite:private"} {
-		if got := policy[key].([]any); len(got) != 1 || got[0] != "192.168.6.1#DIRECT" {
+		if got := policy[key].([]any); len(got) != 1 || got[0] != "192.168.101.1#DIRECT" {
 			t.Fatalf("DNS policy[%q] = %#v, want router DNS through builtin DIRECT", key, got)
 		}
 	}
@@ -1121,6 +1122,7 @@ type renderFixturePaths struct {
 
 func writeRenderFixture(t *testing.T) renderFixturePaths {
 	t.Helper()
+	testutil.OpenWrtLAN(t, testutil.LANStatus)
 	dir := t.TempDir()
 	paths := renderFixturePaths{
 		dir:              dir,

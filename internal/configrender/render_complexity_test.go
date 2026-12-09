@@ -5,9 +5,11 @@ import (
 	"testing"
 
 	rulespkg "localclash/internal/rules"
+	"localclash/internal/testutil"
 )
 
 func TestRenderEmitsSelectionComplexityCounters(t *testing.T) {
+	testutil.OpenWrtLAN(t, testutil.LANStatus)
 	dir := t.TempDir()
 	source := map[string]any{
 		"proxies": []any{

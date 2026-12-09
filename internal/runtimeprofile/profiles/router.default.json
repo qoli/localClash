@@ -1,5 +1,5 @@
 {
-  "description": "Router transparent proxy profile with clean DIRECT DNS over DNSProxy, encrypted DNS, explicit CIDR-filtered fallback, and Apple CDN ECS /0 policies.",
+  "description": "Router transparent proxy profile with live LAN gateway DNS, clean DIRECT DNS over DNSProxy, encrypted DNS, explicit CIDR-filtered fallback, and Apple CDN ECS /0 policies.",
   "mihomo": {
     "mixed-port": 7893,
     "redir-port": 7892,
@@ -73,7 +73,7 @@
       "fallback-lazy-query": false,
       "nameserver-policy": {
         "*": [
-          "192.168.6.1#DIRECT"
+          "${LAN_IPV4}#DIRECT"
         ],
         "geosite:apple-tvplus": [
           "https://8.8.8.8/dns-query#DNSProxy&ecs=0.0.0.0/0&ecs-override=true"
@@ -88,7 +88,7 @@
           "https://8.8.8.8/dns-query#DNSProxy&ecs=0.0.0.0/0&ecs-override=true"
         ],
         "geosite:private": [
-          "192.168.6.1#DIRECT"
+          "${LAN_IPV4}#DIRECT"
         ],
         "geosite:gfw": [
           "https://1.1.1.1/dns-query#DNSProxy",

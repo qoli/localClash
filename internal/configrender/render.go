@@ -127,6 +127,16 @@ func Render(opts Options) (Result, error) {
 	}
 	finish(nil, map[string]any{"runtime_mode": runtimeFile.Mode, "core": runtimeFile.Core})
 
+	if profile.Path == "builtin:"+runtimeprofile.ModeRouter {
+		finish = stage("resolve_router_lan_dns", map[string]any{"source": "ubus network.interface.lan status"})
+		nameservers, err := resolveRouterLANDNS(profile)
+		if err != nil {
+			finish(err, nil)
+			return Result{}, err
+		}
+		finish(nil, map[string]any{"nameservers": nameservers})
+	}
+
 	finish = stage("read_proxies", nil)
 	proxies, err := readProxies(source)
 	if err != nil {

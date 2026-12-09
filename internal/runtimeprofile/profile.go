@@ -28,6 +28,9 @@ const (
 	RuntimeSourceBuiltin = "builtin"
 	RuntimeSourceUser    = "user"
 
+	// Expanded from live OpenWrt LAN state by config rendering, never by Mihomo.
+	LANGatewayDNSPlaceholder = "${LAN_IPV4}#DIRECT"
+
 	ManagedMetaCoreName  = "lc-mihomo-meta"
 	ManagedSmartCoreName = "lc-mihomo-smart"
 )

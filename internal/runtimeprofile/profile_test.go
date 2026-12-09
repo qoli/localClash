@@ -155,7 +155,7 @@ func TestDefaultRouterProfileMatchesRouterReferencePreferences(t *testing.T) {
 	}
 	policy := dns["nameserver-policy"].(map[string]any)
 	for _, key := range []string{"*", "geosite:private"} {
-		if want := []any{"192.168.6.1#DIRECT"}; !reflect.DeepEqual(policy[key], want) {
+		if want := []any{LANGatewayDNSPlaceholder}; !reflect.DeepEqual(policy[key], want) {
 			t.Fatalf("router DNS policy[%q] = %#v, want %#v", key, policy[key], want)
 		}
 	}
