@@ -20,10 +20,13 @@ import (
 
 func runLogs(args []string) error {
 	if len(args) == 0 {
-		return errors.New("logs requires collect, observe, observations, rewards or import-report")
+		return errors.New("logs requires collect, storage, observe, observations, rewards, reward-policy or import-report")
 	}
 	if args[0] == "collect" {
 		return runLogCollector(args[1:])
+	}
+	if args[0] == "reward-policy" {
+		return runRewardPolicy(args[1:])
 	}
 	if args[0] == "storage" {
 		return runLogStorage(args[1:])
@@ -203,6 +206,32 @@ func runLogCollector(args []string) error {
 	<-publisherDone
 	_, flushErr := smartobserve.Collect(*observations, *dir, time.Now())
 	return errors.Join(first, second, flushErr)
+}
+
+func runRewardPolicy(args []string) error {
+	fs := flag.NewFlagSet("logs reward-policy", flag.ContinueOnError)
+	var requested *bool
+	fs.Func("applied", "persist the Smart reward switch (true or false)", func(input string) error {
+		if input != "true" && input != "false" {
+			return errors.New("applied must be true or false")
+		}
+		value := input == "true"
+		requested = &value
+		return nil
+	})
+	_ = fs.Bool("json", true, "print JSON")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if fs.NArg() != 0 {
+		return errors.New("logs reward-policy does not accept positional arguments")
+	}
+	home := logDefaultPath(".runtime/mihomo")
+	result, err := smartobserve.ExternalRewardPolicy(context.Background(), home, filepath.Join(home, "config.yaml"), requested)
+	if err != nil {
+		return err
+	}
+	return json.NewEncoder(os.Stdout).Encode(result)
 }
 
 func runLogStorage(args []string) error {

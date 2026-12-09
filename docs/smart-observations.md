@@ -232,6 +232,16 @@ localclash logs collect --config .runtime/mihomo/config.yaml --external-rewards 
 舊樣本缺少欄位（空字串）時仍可查詢原資料及速率，但新模型標為 `scope_unknown`，不發布正向加分。
 DIRECT／REJECT／INNER 不作代理節點獎勵。新資料庫索引採相容新增，不改舊事件／cursor 格式。
 
+LuCI「进阶 → Smart 选路」管理持久開關，預設啟用。Core 將選擇保存在受管 Mihomo 工作目錄的
+`smart-external-rewards-applied.json`。Mihomo 在啟動、配置重載和開關操作時讀取它。
+停用後，新連線略過外部加分及輪試，採集與快照發布可以繼續。控制器離線時仍可保存設定，
+LuCI 會顯示尚未確認生效。舊版 Smart 缺少開關介面時，頁面會提示更新。
+
+`localclash logs reward-policy --json` 回報持久設定 `configured`、核心讀回的 `applied`
+與快照版本。核心無法讀回時 `applied` 為 null。對支援開關的 Smart，控制器摘要的
+`applied` 表示開關，`snapshot_mode` 表示收到的快照類型，`none` 表示尚未收到。
+單筆選路回執的 `applied` 表示該次選路有使用外部加分。
+
 採集器預設 `--external-rewards apply`。明確設定 `observe` 可發布只觀察的 v2 快照，`off` 停止發布，先前證據依原始期限失效。舊核心僅支援 v2 時，apply 發布狀態為 unsupported，採集繼續。
 完整採集交易提交後，每輪（預設 30 秒）通知獨立發布器。發布器首次僅讀近期限的時間索引，
 之後按交易變更索引讀新增或補齊的批次，在記憶體重算仍有效的證據；不週期掃描完整歷史資料庫。
@@ -253,7 +263,7 @@ GET 回傳 runtime、配置身份、支援模型、現行模式、revision、撤
 模型與服務分類只由 LocalClash 計算。
 
 核心在取用時計算已發布分數剩餘衰減並檢查原證據期限，發布停止也不會永久保留舊加分。
-observe 模式的 `applied` 為 false；不覆寫原生學習權重，不改地區優先序、候選、winner 或既有串流。
+observe 快照只提供觀測資料，對應連線回執的 `applied` 為 false。
 `[SmartExternalReward]` 紀錄實際完整 tracker 鏈對上的分數與資格，`winner_recheck` 明示
 `not_executed_observe_mode`，不能解讀為已發生重評或已修復 winner 黏住。
 

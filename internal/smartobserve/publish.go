@@ -47,7 +47,18 @@ func decodeRewardStatus(response mihomoapi.Response) (smartexternal.Status, erro
 	if err = json.Unmarshal(data, &status); err != nil {
 		return status, errors.New("invalid external reward controller response")
 	}
-	if status.SchemaVersion != 1 || !((status.Model == smartexternal.Model && status.Mode == "observe" && !status.Applied) || (status.Model == smartexternal.RelativeModel && status.Mode == "apply" && status.Applied)) || status.RuntimeID == "" || status.ConfigurationID == "" || status.CoreVersion == "" {
+	// Older Smart versions derive applied directly from the snapshot. With a
+	// persistent switch the acknowledgement identifies its payload separately.
+	validMode := (status.Model == smartexternal.Model && status.Mode == "observe") || (status.Model == smartexternal.RelativeModel && status.Mode == "apply")
+	switch status.SnapshotMode {
+	case "":
+		validMode = validMode && status.Applied == (status.Mode == "apply")
+	case "none":
+		validMode = validMode && status.Revision == 0
+	default:
+		validMode = validMode && status.SnapshotMode == status.Mode
+	}
+	if status.SchemaVersion != 1 || !validMode || status.RuntimeID == "" || status.ConfigurationID == "" || status.CoreVersion == "" {
 		return status, errors.New("controller returned an incompatible external reward contract")
 	}
 	return status, nil

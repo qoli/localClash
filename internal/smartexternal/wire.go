@@ -71,6 +71,7 @@ type EvaluatedEntry struct {
 }
 
 type Status struct {
+	SnapshotMode  string `json:"snapshot_mode,omitempty"`
 	SchemaVersion int    `json:"schema_version"`
 	Model         string `json:"model"`
 	Mode          string `json:"mode"`
