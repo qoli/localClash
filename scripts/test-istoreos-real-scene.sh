@@ -53,11 +53,14 @@ if grep 'router-test' "$trace" | grep -Eq 'UserKnownHostsFile|StrictHostKeyCheck
 	printf 'router SSH unexpectedly used disposable-VM trust options\n' >&2
 	exit 1
 fi
-grep 'guest-test' "$trace" | grep -Fq "UserKnownHostsFile=$tmp_dir/known_hosts"
-grep 'guest-test' "$trace" | grep -Fq 'StrictHostKeyChecking=accept-new'
-grep 'guest-test' "$trace" | grep -Fq 'subscription set --input "$input" --json >/dev/null 2>&1'
-grep 'guest-test' "$trace" | grep -Fq 'subscription refresh --json >/dev/null 2>&1'
-grep 'guest-test' "$trace" | grep -Fq 'subscription status --json > "$status" 2>/dev/null'
+# grep -q can close an upstream pipe early; with pipefail that reports SIGPIPE
+# instead of the assertion result once the SSH command trace fills the pipe.
+grep 'guest-test' "$trace" > "$tmp_dir/guest.trace"
+grep -Fq "UserKnownHostsFile=$tmp_dir/known_hosts" "$tmp_dir/guest.trace"
+grep -Fq 'StrictHostKeyChecking=accept-new' "$tmp_dir/guest.trace"
+grep -Fq 'subscription set --input "$input" --json >/dev/null 2>&1' "$tmp_dir/guest.trace"
+grep -Fq 'subscription refresh --json >/dev/null 2>&1' "$tmp_dir/guest.trace"
+grep -Fq 'subscription status --json > "$status" 2>/dev/null' "$tmp_dir/guest.trace"
 
 output="$(PATH="$tmp_dir/bin:$PATH" "$repo_root/scripts/istoreos-real-scene.sh" assert-update-ready)"
 printf '%s\n' "$output" | grep -Fq 'runtime=running takeover=effective dns_path=mihomo'

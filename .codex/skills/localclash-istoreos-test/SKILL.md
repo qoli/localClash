@@ -58,17 +58,40 @@ LuCI、rpcd、Mihomo、dnsmasq、procd、fw4、nft、iproute 或產品 helper。
 
 ## QEMU 環境
 
-只保留 `.runtime/istoreos-qemu` 這一台持久 iStoreOS 路由器 VM，透過正式 LuCI／rpcd／Core
-入口操作。[VM 腳本](../../../scripts/istoreos-test-env.sh)固定管理這份環境；不建立每輪 clone、
+只保留 iMac 5K 上這一台持久 iStoreOS 路由器 VM，透過正式 LuCI／rpcd／Core
+入口操作。宿主沿用 Wi-Fi SSH alias `imac-monterey`，遠端專案根目錄為
+`/Users/imac/localClash-test`，VM 磁碟在該處 `.runtime/istoreos-qemu`。
+[VM 腳本](../../../scripts/istoreos-test-env.sh)從 Mac Studio 透過 SSH 管理這份環境；
+[宿主腳本](../../../scripts/istoreos-qemu-host.sh)在 iMac 執行 QEMU。
+宿主執行檔與加速器設定在遠端 `.runtime/istoreos-qemu.env`；以 `status` 和實際程序核對。
+Intel iMac 採 HVF、`Haswell,+invtsc,-hypervisor`、2 vCPU／2048 MiB，並沿用
+UTM 5.0.9 的 interrupt-remapping IOMMU（不啟用 DMA translation）及 memory lock 預設。
+目前 CLI runtime 依賴 iMac 的 `~/Applications/UTM.app`，由
+[準備腳本](../../../scripts/istoreos-setup-qemu.sh)建立獨立命令列入口；該 App 是執行依賴，
+不屬於可清理的下載或暫存。VM 不需要開啟 UTM GUI。
+遠端連線或轉發失敗須明確報錯，不自動在 Mac Studio 建立或啟動另一台 VM。
+不建立每輪 clone、
 第二台 router、LAN client 或 WAN endpoint VM，也不另存整份 VM 磁碟作快照或驗收證據。
 共用 VM 的測試依序執行，避免另一項測試的重置、安裝或停止破壞目前現場。
 
-管理 LAN 固定為 `192.168.101.1/24`，host 的 LuCI／SSH 入口為 `127.0.0.1:18089`／`12223`。
+管理 LAN 固定為 `192.168.101.1/24`，Mac Studio 的 LuCI／SSH 入口仍為
+`127.0.0.1:18089`／`12223`，透過 VM 腳本管理的 SSH tunnel 連至 iMac loopback。
+`start`／`wait` 會接通轉發；只需恢復管理連線時使用 `tunnel`。
+MCP／Controller／VNC 同樣只經 loopback 轉發。管理轉發不提供 LAN client、DNS 或 UDP 的資料面。
+DNS 專用的 UDP／TCP `15353` 只綁定 iMac loopback，轉發至 guest LAN 的 `53`；
+可由 iMac 原生 client 驗證 guest DNS 回應，不能據此宣稱完整 LAN 透明接管已驗收。
+iMac 原生 guest SSH 使用宿主 `.runtime/istoreos-qemu/id_ed25519` 的專用管理金鑰，
+配合同目錄 `known_hosts`，連 `root@127.0.0.1:12223`；private key 只留 iMac，權限 `0600`。
+原生顯式代理 oracle 可由這條 SSH 在 iMac loopback 建立轉發，目的埠從受測 Mihomo
+實際 listener 核對。不要繞經 Mac Studio 的雙重反向轉發作為最終 native 資料面。
+guest reset 後需重新完成管理授權與 VM 專用 host-key 信任，再執行正向驗收。
 重置後若回到韌體預設的 `192.168.100.1`，由 VM serial console 將 `network.lan.ipaddr`
 設為 `192.168.101.1`，提交 UCI 並 reload network，再執行 VM 腳本的 `wait`。
 
 涉及路由、DNS 或接管時，使用已打通的非透明代理 WAN；外部 client 與受控 endpoint 使用
-host 上的原生程序或既有實體設備，確認真實 TCP、UDP、DNS 或應用請求確實經過受測 VM，
+iMac 上的原生程序（由 VM 腳本 `host-exec` 執行）或既有實體設備。
+VM 內 `10.0.2.2` 及 `192.168.101.2` 的宿主端現在是 iMac，不能把 Mac Studio
+的 loopback 服務當成同一個 endpoint。確認真實 TCP、UDP、DNS 或應用請求確實經過受測 VM，
 並在 endpoint 或回應端核對結果。若現有單 VM 拓撲不能提供所需的獨立資料面 oracle，
 該項記為 `NOT_RUN`，不以 guest 內自測取代，也不自行增加 VM。
 
@@ -106,7 +129,8 @@ scripts/istoreos-real-scene.sh assert-update-ready
 workspace。重置前先保存必要的原始證據、版本與 hash 到該輪驗收目錄；保留報告及日誌，
 不為每次 attempt 留存可開機磁碟。測後停止共用 VM、清理該輪暫存資料並記錄留下的產品
 狀態，保留 VM 供下輪使用；不修改正式路由器訂閱，也不把秘密寫入版控證據。
-guest SSH 使用 `.runtime/istoreos-qemu/known_hosts` 的 VM 專用信任記錄；reset 只移除這份記錄，
+Mac Studio 的 guest SSH 使用本機 `.runtime/istoreos-qemu/known_hosts` 的 VM 專用信任記錄；
+reset 只移除 VM 專用記錄，
 不得修改使用者的全域 `known_hosts`。正式路由器 SSH 仍使用使用者既有的嚴格信任設定。
 
 網路功能在正常、停止、恢復及所選故障轉移後都要重新跑相同資料面 oracle。內部狀態、
@@ -138,7 +162,14 @@ log、counter、packet capture 只用於解釋外部成功或失敗。若外部 
 - ERROR：測試基礎設施無法提供原計畫所需條件，且沒有取得產品結果。
 - NOT_RUN：必要 oracle 或狀態轉移未執行。
 
-原始證據及本輪報告放在 `.runtime/istoreos-acceptance/<run-id>/`。
+原始證據及本輪報告全部放在 iMac 的
+`/Users/imac/localClash-test/.runtime/istoreos-acceptance/<run-id>/`。
+Mac Studio 空間緊張，不在本機建立驗收目錄、暫存下載、截圖或先落盤再上傳。
+從本機執行的命令可將 stdout/stderr 直接串流至 VM 腳本的 `evidence <run-id> <相對檔名>`；
+追加使用 `evidence-append`，讀回使用 `evidence-cat`，定位使用 `evidence-path`。
+保留來源命令的退出碼（shell pipeline 啟用 `pipefail`）。需下載、產生檔案或執行 native
+oracle 時優先使用 `host-exec` 在 iMac 直接完成，截圖亦直接串流至遠端證據入口。
+宿主軟體、加速器、網路拓撲與受測版本都記在該輪證據中。
 沿用歷史結果前核對入口、版本、斷言與原始證據，缺證據的範圍標為未驗證。
 發布摘要（沿用 G99 名稱）列出候選、實測與沿用契約、首次失敗、修復回驗、NOT_RUN、
 剩餘風險及證據入口。CI、建置、資產校驗及 mock 測試永遠不能替代 QEMU 功能驗收；

@@ -93,12 +93,20 @@ For iStoreOS test planning or release acceptance, start with
 Select tests by change impact. Keep results with the evidence for the versions
 actually tested.
 
-QEMU acceptance uses one persistent iStoreOS router at `.runtime/istoreos-qemu`,
-managed by `scripts/istoreos-test-env.sh`. Reuse it and run tests sequentially;
+QEMU acceptance uses one persistent iStoreOS router on the iMac 5K, reached
+through the existing `imac-monterey` SSH alias. Its runtime is
+`/Users/imac/localClash-test/.runtime/istoreos-qemu`, managed from this checkout
+by `scripts/istoreos-test-env.sh`; the host implementation is
+`scripts/istoreos-qemu-host.sh`. Reuse it and run tests sequentially;
 do not create per-run VM clones, disk snapshots, LAN client VMs or WAN endpoint
-VMs. Keep reports and logs in the per-run acceptance directories. Use native
-host processes or existing physical devices for external oracles; mark a
-contract `NOT_RUN` when the single-router topology cannot exercise it.
+VMs. Store all new acceptance reports, logs, downloads and screenshots on the
+iMac under `/Users/imac/localClash-test/.runtime/istoreos-acceptance/<run-id>/`,
+using the script's `evidence`, `evidence-append` or `host-exec` commands. Do not
+stage acceptance files on Mac Studio. Local `.runtime/istoreos-qemu` contains
+only connection metadata, including guest SSH trust and the management tunnel.
+Use native iMac host processes or existing physical devices for external
+oracles; mark a contract `NOT_RUN` when the single-router topology cannot
+exercise it. Management SSH forwards do not provide a LAN or UDP data path.
 
 ## Durable Policy Constraints
 
