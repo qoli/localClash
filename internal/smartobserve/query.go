@@ -46,6 +46,7 @@ type Summary struct {
 }
 
 type Result struct {
+	ShadowQuality            ShadowQuality      `json:"shadow_quality"`
 	SchemaVersion            int                `json:"schema_version"`
 	GeneratedAt              time.Time          `json:"generated_at"`
 	LastPoll                 *Poll              `json:"last_poll"`
@@ -193,6 +194,11 @@ func Query(dir string, filter Filter, now time.Time) (Result, error) {
 		if err := queryServiceTraffic(s, dir, filter, now, &result); err != nil {
 			return err
 		}
+		shadow, err := queryShadowQuality(s, dir, filter, now)
+		if err != nil {
+			return err
+		}
+		result.ShadowQuality = shadow
 		if err := s.visitStatus(func(e Event) error {
 			end := e.At
 			if e.RangeEnd != nil {

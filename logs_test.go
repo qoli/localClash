@@ -28,6 +28,22 @@ func TestLogObservationFlagsDoNotBootstrapRuntime(t *testing.T) {
 	}
 }
 
+func TestShadowReplayCLIRejectsMissingClocksWithoutBootstrap(t *testing.T) {
+	workdir := filepath.Join(t.TempDir(), "uninitialized")
+	t.Setenv("LOCALCLASH_WORKDIR", workdir)
+	for _, args := range [][]string{
+		{"logs", "replay-quality"},
+		{"logs", "replay-quality", "--archive-dir", t.TempDir(), "--since", "2026-12-10T08:00:00Z", "--until", "2026-12-10T08:00:00Z"},
+	} {
+		if err := run(args); err == nil {
+			t.Fatal("invalid shadow replay accepted")
+		}
+	}
+	if _, err := os.Stat(workdir); !os.IsNotExist(err) {
+		t.Fatal("shadow replay bootstrapped runtime")
+	}
+}
+
 func TestLogStorageCLIReadAndPersistWithoutStartingRuntime(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "observations")
 	if err := runLogs([]string{"storage", "--output-dir", dir, "--json"}); err != nil {

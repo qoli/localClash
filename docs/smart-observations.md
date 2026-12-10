@@ -386,3 +386,133 @@ localclash logs replay-rewards --archive-dir /path/to/offline-archive-copy \
 零優勢對手或同齡證據使兩式必然同分，不能把這類重複快照當成比較公式優劣的樣本。
 只有正式稽核能關聯普通新請求，並取得後續獨立交付或同工作量任務結果後，
 才評估選路效益；不足時保持現行評分，累積下一輪觀測。
+
+## Host 角色、交付實績與影子負分
+
+`logs observations` 的 `shadow_quality` 是既有保留日誌的查詢視圖，不寫入 Smart。
+它固定標示 `mode: shadow_only`、`publishes_to_smart: false`，沒有另外的 applied 開關。
+現行 `relative_bandwidth_v1`、publisher 的 PUT、持久 applied 設定及選路不變。
+查詢只讀角色／需求旁表，不替收集器新增背景程序或提高保留配額。
+
+角色表預設使用狹義候選提示：GitHub release/source archives、Python 套件資產、
+`googlevideo.com` 媒體分段及 `static.figma.com` 啟動資產。命中只表示候選用途，
+不能推定每個請求都需要大量資料，也不直接加分或扣分。未知 Host 的實際大量交付仍保留。
+可在觀測目錄放入 `host-roles.json`；此檔**完整取代**內建提示，不與內建規則隱式合併。
+`rules: []` 明確表示全部未知，無效設定會報錯。角色與服務映射各自保留版本／SHA：
+
+```json
+{
+  "schema_version": 1,
+  "version": "my-observation-roles-v1",
+  "rules": [
+    {"id":"release-assets","host":"release-assets.githubusercontent.com","match":"exact","role":"artifact_download","reason":"候選發布資產；實際物件大小另行核對"},
+    {"id":"youtube-media","host":"googlevideo.com","match":"suffix","role":"media_segment","reason":"候選媒體分段；段間等待不是失敗"},
+    {"id":"figma-assets","host":"static.figma.com","match":"exact","role":"startup_asset","reason":"候選啟動資產；保留短時間大量交付"}
+  ]
+}
+```
+
+支援 `artifact_download`、`media_segment`、`startup_asset`、`control`、`mixed`、`unknown`。
+比對優先採較長的 Host，相同 Host 的 exact 優先於 suffix。完整網域邊界匹配，
+不支援任意正規表示式或 URL/path，不由這份表修改分流。
+
+交付視圖依來源 IP、服務、角色、TCP/UDP、地址家族、完整有序鏈、runtime／配置／版本分開。
+同一 tick 的相同範圍多 Host／連線先加 bytes，實測 duration 只計一次；不同角色不混成同一任務。
+並列 1、5、10 個連續 producer ticks 的實際 bytes／duration／bytes-per-second，這些是
+觀測尺度，不是經過校準的速度門檻。保留零下載窗，不補未知窗口，也不跨已知 gap。
+短資產只有一兩個窗口時，較長尺度為未知，不能因很快結束便視為低品質。
+
+每個尺度保留 `historical_best`、按原始交付時間衰減的 `fresh_best`、原始 event IDs、
+Host、批次完整後的可用時間與新鮮度。沿用現行兩分鐘半衰、五分鐘到期作為影子基準；
+年齡保守地從該示範最早的正下載 tick 起算，與固定觀測窗尾分開；
+尾端零流量或少量心跳不能延長原高吞吐的證據期限。已收到的同範圍撤銷可令舊實績失去 fresh 資格，
+歷史原文仍保留；重新驗證不使撤銷前的舊實績復活，必須有新的交付。
+`second_disjoint_producer_demo` 只表示非重疊窗口及不相交的 producer 範圍，
+不能當作第二個獨立應用任務；任一正下載 cell 缺 producer 身分時保持未知。
+不同採樣相位可能讓同一個 7,225-byte 傳輸呈現一窗 7,225 或兩窗 4,215＋3,010，
+因此不能把這種每秒峰值差異直接解釋成出口容量差距。
+
+需求旁表 `delivery-demands.json` 由應用、端點或可核對的操作者觀測提供，
+本功能不從加密流量猜測 task、Content-Length、Range、快取或剩餘需求，也不主動發起測速。
+`expected_basis` 可以是 `application`、`endpoint`、`operator_goal`；
+`demand_basis`、`deadline_demand_basis` 與 `path_basis` 需要 `application`、`endpoint` 或 `operator_observation`，
+均須附 `reference`。設定一個交付目標本身不等於證明當時存在需求。
+以下是**外部證據輸入格式示例**，不是已採集的真實任務：
+
+```json
+{
+  "schema_version": 1,
+  "records": [{
+    "schema_version": 1,
+    "reporter": "application-monitor",
+    "task_id": "download-42",
+    "scope": {
+      "runtime_id": "observed-runtime-id",
+      "configuration_id": "observed-configuration-id",
+      "core_version": "observed-smart-version",
+      "source_ip": "192.0.2.10",
+      "service": "githubusercontent.com",
+      "network": "tcp",
+      "address_family": "ipv4",
+      "chains": ["observed-exit", "observed-exit-group", "observed-service-group"]
+    },
+    "host": "release-assets.githubusercontent.com",
+    "started_at": "2026-12-10T17:00:00+08:00",
+    "deadline": "2026-12-10T17:02:00+08:00",
+    "observed_at": "2026-12-10T17:02:01+08:00",
+    "received_at": "2026-12-10T17:02:02+08:00",
+    "expected_content_bytes": 100000000,
+    "expected_basis": {"kind":"endpoint","reference":"object-42-size"},
+    "demand_basis": {"kind":"application","reference":"download-42-not-paused-or-cancelled"},
+    "deadline_demand_basis": {"kind":"application","reference":"download-42-still-needs-content-at-deadline"},
+    "demand_at_deadline": "confirmed_active",
+    "content_bytes_by_deadline": 20000000,
+    "progress_basis": {"kind":"application_content","reference":"download-42-deduplicated-progress"},
+    "path_attribution": "single_path_confirmed",
+    "path_basis": {"kind":"application","reference":"download-42-path"}
+  }]
+}
+```
+
+`progress_basis` 可為 `application_content`、`endpoint_content`、`verified_content`；
+router tracker bytes、重試或重複 Range 的累計量不能替代去重內容進度。
+只有有依據的原始需求／內容目標、同單位的期限前進度與附帶該次依據的期限需求，才計算
+`outcome_deficit_fraction = max(0, expected - delivered) / expected`。
+已核對提前完成的任務，即使期限時已不需資料，也是真實的零缺口觀測；
+取消、暫停或只知道 `not_required` 不等於成功。
+影子負分為缺口比例的負值，再依**原期限**衰減；這是交付缺口單位，不是 Smart 權重。
+目前 Smart 非負獎勵接口沒有承接這些負值。
+
+保留 reporter＋source IP＋task ID 的所有可見原始回報；同任務更新不重複扣分，
+不能改動既知目標、deadline、已確認的期限進度及已證歸屬。後續回報可只補
+`completed_at`、`final_content_bytes`、`retry_count`，原期限欠交付仍保留，
+晚收或晚完成也不延長負面證據期限。跨鏈重試而不能歸屬時用
+`path_attribution: unknown`，任務結果仍可知，但不替最後一條鏈記負分。
+回報 references 使用不含憑據的證據 ID，資料檔透過完整 JSON 原子替換更新。
+
+`penalties` 分別列出可判定、目標達成、欠交付、未知、過期的任務數。
+`fresh_mean_shadow_penalty_fraction` 是仍有效且可判定的**實際觀測任務數**作分母，
+不除以新鮮度總和，避免單一失敗的衰減被約掉；新任務成功可以改善近期均值。
+沒有有效任務時為 null，未知或過期任務不填健康的零，也不虛構完整失敗率。
+成功證據較早到期可能使均值變負，變分原因會標出分母因到期改變，不能稱為新劣化。
+
+```sh
+localclash logs observations --output-dir /path/to/observations --events --json
+localclash logs replay-quality --archive-dir /path/to/immutable-archive-copy \
+  --inputs-dir /path/to/copied-inputs \
+  --since 2026-12-10T16:35:00+08:00 --until 2026-12-10T16:54:00+08:00 --events --json
+```
+
+回放以 30 秒 receipt clock 加上最終 until 評估點產生影子 frames；輸入嚴格
+`received_at < until`，每個 frame 只能看到當時已收到且 source time 未來合法的完整批次。
+流量批次以來源窗口或事件時間落入 `[since−5分30秒, until)` 選取，再納入該批次所有已收到的 parts，
+不按 receipt 下界切斷批次；超出此來源回看範圍才晚到的舊批次不冒充區間實績。
+採集 gap 依 receipt 使用相同回看下界與排他的 until，保留原始 count 與事件 ID。
+開始前仍有效的實績與任務有 lookback 標示，從不同時間起算不會憑空清空舊證據。
+查詢期間的交付實績不因新鮮度到期而移除；相同範圍的最後一幀與觀測查詢保留相同歷史最佳值。
+`changes` 保存新證據、晚到／改選實績、衰減、撤銷、到期、任務完成及分母變動原因。
+`recorded_relative_reference` 僅是原有記錄式回放，與新影子量綱不同，不相加；
+來源、服務與協定過濾只影響新影子輸出，該參照仍涵蓋完整指定時段。
+`candidate_winner_changes` 保持 null。沒有新日誌仍不能證明恢復。
+命令不寫入資料庫／游標／政策、不 bootstrap、不連 controller、不改 applied。
+回放使用指定目錄的角色、服務與需求證據版本，不能宣稱是歷史上實際使用的角色設定。

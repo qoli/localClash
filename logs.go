@@ -21,7 +21,7 @@ import (
 
 func runLogs(args []string) error {
 	if len(args) == 0 {
-		return errors.New("logs requires collect, export, storage, observe, observations, rewards, replay-rewards, reward-policy or import-report")
+		return errors.New("logs requires collect, export, storage, observe, observations, rewards, replay-rewards, replay-quality, reward-policy or import-report")
 	}
 	if args[0] == "export" {
 		return runLogExport(args[1:])
@@ -39,6 +39,37 @@ func runLogs(args []string) error {
 	dir := fs.String("output-dir", logDefaultPath(".runtime/observations/smart"), "persistent Smart observation directory")
 	_ = fs.Bool("json", true, "print JSON")
 	switch args[0] {
+	case "replay-quality":
+		archive := fs.String("archive-dir", "", "read-only offline archive copy")
+		inputs := fs.String("inputs-dir", "", "read-only host-roles.json, delivery-demands.json and services.json directory")
+		since := fs.String("since", "", "inclusive receipt-clock replay start RFC3339")
+		until := fs.String("until", "", "exclusive input end RFC3339 (also the final shadow evaluation clock)")
+		frames := fs.Bool("events", false, "include each shadow evaluation frame and change reasons")
+		source := fs.String("source-ip", "", "exact observed source IP")
+		service := fs.String("service", "", "exact service")
+		network := fs.String("network", "", "exact network")
+		if err := fs.Parse(args[1:]); err != nil {
+			return err
+		}
+		if fs.NArg() != 0 || *archive == "" || *since == "" || *until == "" {
+			return errors.New("logs replay-quality requires --archive-dir, --since and --until")
+		}
+		start, err := time.Parse(time.RFC3339Nano, *since)
+		if err != nil {
+			return err
+		}
+		end, err := time.Parse(time.RFC3339Nano, *until)
+		if err != nil {
+			return err
+		}
+		if *inputs == "" {
+			*inputs = *dir
+		}
+		result, err := smartobserve.ReplayQuality(*archive, *inputs, smartobserve.ShadowReplayOptions{Since: start, Until: end, IncludeFrames: *frames, Filter: smartobserve.Filter{SourceIP: *source, Service: *service, Network: *network}})
+		if err != nil {
+			return err
+		}
+		return json.NewEncoder(os.Stdout).Encode(result)
 	case "replay-rewards":
 		archive := fs.String("archive-dir", "", "offline archive copy containing mihomo-*.jsonl")
 		since := fs.String("since", "", "inclusive replay clock RFC3339")
