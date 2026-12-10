@@ -14,13 +14,17 @@ import (
 	"time"
 
 	"localclash/internal/logarchive"
+	"localclash/internal/logbundle"
 	"localclash/internal/smartobserve"
 	"localclash/internal/workspace"
 )
 
 func runLogs(args []string) error {
 	if len(args) == 0 {
-		return errors.New("logs requires collect, storage, observe, observations, rewards, replay-rewards, reward-policy or import-report")
+		return errors.New("logs requires collect, export, storage, observe, observations, rewards, replay-rewards, reward-policy or import-report")
+	}
+	if args[0] == "export" {
+		return runLogExport(args[1:])
 	}
 	if args[0] == "collect" {
 		return runLogCollector(args[1:])
@@ -158,6 +162,29 @@ func runLogs(args []string) error {
 	default:
 		return fmt.Errorf("unknown logs command %q", args[0])
 	}
+}
+
+func runLogExport(args []string) error {
+	fs := flag.NewFlagSet("logs export", flag.ContinueOnError)
+	window := fs.Duration("window", logbundle.MaxWindow, "retained log window, at most 12h")
+	platform := fs.String("diagnostics-dir", "", "LuCI-collected platform diagnostics directory")
+	check := fs.Bool("check", false, "report ZIP export capability without reading runtime data")
+	_ = fs.Bool("json", true, "print capability as JSON (export itself is ZIP)")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if fs.NArg() != 0 {
+		return errors.New("logs export does not accept positional arguments")
+	}
+	if *window <= 0 || *window > logbundle.MaxWindow {
+		return errors.New("log export window must be positive and at most 12h")
+	}
+	if *check {
+		return json.NewEncoder(os.Stdout).Encode(map[string]any{"schema_version": 1, "format": "zip", "max_window_seconds": int(logbundle.MaxWindow.Seconds())})
+	}
+	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer cancel()
+	return logbundle.Write(ctx, os.Stdout, logbundle.Options{WorkDir: logDefaultPath("."), DiagnosticsDir: *platform, Window: *window, Now: time.Now(), Version: version})
 }
 
 func runLogCollector(args []string) error {

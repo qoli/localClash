@@ -80,3 +80,19 @@ func TestExternalRewardCLIRejectsInvalidModeBeforeStartingCollection(t *testing.
 		}
 	}
 }
+
+func TestLogExportCLIValidatesWindowAndChecksWithoutBootstrap(t *testing.T) {
+	workdir := filepath.Join(t.TempDir(), "uninitialized")
+	t.Setenv("LOCALCLASH_WORKDIR", workdir)
+	for _, value := range []string{"0", "-1h", "12h1s", "24h"} {
+		if err := run([]string{"logs", "export", "--window", value}); err == nil || !strings.Contains(err.Error(), "at most 12h") {
+			t.Fatalf("invalid window %s accepted: %v", value, err)
+		}
+	}
+	if err := run([]string{"logs", "export", "--check", "--json"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(workdir); !os.IsNotExist(err) {
+		t.Fatal("capability check bootstrapped runtime")
+	}
+}
