@@ -2845,7 +2845,11 @@ func (s *Server) callRunRuntimeSync(ctx context.Context, args json.RawMessage) (
 			in.Config = s.state.Paths.GeneratedConfig
 		}
 		if in.Core == "" {
-			in.Core = normalizeMCPStateCorePath(s.state, s.state.Paths.CorePath)
+			corePath, err := s.selectedCorePath()
+			if err != nil {
+				return toolResult{}, err
+			}
+			in.Core = corePath
 		}
 		if in.RuntimeDir == "" {
 			in.RuntimeDir = s.state.Paths.MihomoRuntimeDir
@@ -2912,7 +2916,11 @@ func (s *Server) callRestartRuntimeSync(ctx context.Context, args json.RawMessag
 			in.RuntimeDir = s.state.Paths.MihomoRuntimeDir
 		}
 		if in.Core == "" {
-			in.Core = normalizeMCPStateCorePath(s.state, s.state.Paths.CorePath)
+			corePath, err := s.selectedCorePath()
+			if err != nil {
+				return toolResult{}, err
+			}
+			in.Core = corePath
 		}
 		if in.Config == s.state.Paths.GeneratedConfig {
 			if err := s.ensureRunnableConfig(in.Config); err != nil {
@@ -3672,6 +3680,22 @@ func workspacePath(root, path string) string {
 	return filepath.Join(root, path)
 }
 
+// Resolve selection per operation: LuCI or another CLI can update the profile
+// while this MCP server remains running.
+func (s *Server) selectedCorePath() (string, error) {
+	if s.state == nil {
+		return "", nil
+	}
+	if strings.TrimSpace(s.state.Paths.RuntimeProfilePath) == "" {
+		return normalizeMCPStateCorePath(s.state, s.state.Paths.CorePath), nil
+	}
+	corePath, err := runtimeprofile.ReadCorePath(s.state.Paths.RuntimeProfilePath)
+	if err != nil {
+		return "", err
+	}
+	return normalizeMCPStateCorePath(s.state, corePath), nil
+}
+
 func normalizeMCPStateCorePath(state *appinit.RuntimeState, corePath string) string {
 	corePath = strings.TrimSpace(corePath)
 	if corePath == "" || filepath.IsAbs(corePath) || state == nil {
@@ -3758,11 +3782,17 @@ func configConfigureNextActions(status runtimeprofile.Status, effectiveSubscript
 	}
 	actions := []string{
 		"call config_render to rebuild .runtime/mihomo/config.yaml from durable localClash state",
-		"call runtime_status to inspect whether Mihomo is already running",
-		"call restart_runtime after user confirmation if Mihomo is already running and should load the updated generated config",
-		"call run_runtime after user confirmation if Mihomo is not running",
+		"call runtime_status to inspect the actual running core and core_switch_pending independently of the selected core",
 	}
-	return actions
+	if status.Mode == runtimeprofile.ModeRouter {
+		actions = append(actions, "when core_switch_pending is true, apply the selected core through LuCI's runtime restart after user confirmation to preserve OpenWrt network takeover")
+	} else {
+		actions = append(actions, "when core_switch_pending is true, call restart_runtime with strategy=process_restart after user confirmation; hot_reload cannot switch core binaries")
+	}
+	return append(actions,
+		"when no core switch is pending, call restart_runtime after user confirmation if Mihomo is already running and should load the updated generated config",
+		"call run_runtime after user confirmation only if Mihomo is not running",
+	)
 }
 
 func (s *Server) callRuntimeProfileStatus(args json.RawMessage) (toolResult, error) {
@@ -3795,7 +3825,11 @@ func (s *Server) callRuntimeStatus(args json.RawMessage) (toolResult, error) {
 	}{}
 	if s.state != nil {
 		if in.Core == "" {
-			in.Core = s.state.Paths.CorePath
+			corePath, err := s.selectedCorePath()
+			if err != nil {
+				return toolResult{}, err
+			}
+			in.Core = corePath
 		}
 		if in.Config == "" {
 			in.Config = s.state.Paths.GeneratedConfig
@@ -3820,9 +3854,13 @@ func (s *Server) callRuntimeFacts(ctx context.Context, args json.RawMessage) (to
 	if s.state == nil {
 		return toolResult{}, errors.New("runtime_facts requires initialized server state")
 	}
+	corePath, err := s.selectedCorePath()
+	if err != nil {
+		return toolResult{}, err
+	}
 	facts, err := runtimefacts.Read(ctx, runtimefacts.Options{
 		RuntimeProfile: s.state.Paths.RuntimeProfilePath,
-		CorePath:       s.state.Paths.CorePath,
+		CorePath:       corePath,
 		ConfigPath:     s.state.Paths.GeneratedConfig,
 		RuntimeDir:     s.state.Paths.MihomoRuntimeDir,
 	})

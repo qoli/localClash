@@ -169,12 +169,12 @@ func StatusFor(path string) (Status, error) {
 	if file.Mode == ModeRouter {
 		status.NextActions = []string{
 			"call config_render when .runtime/mihomo/config.yaml is missing or stale",
-			"call run_runtime after user confirmation to start Mihomo",
+			"inspect runtime_status; apply a pending core selection through LuCI's runtime restart to preserve network takeover; start only when stopped, after user confirmation",
 		}
 	} else {
 		status.NextActions = []string{
 			"call config_render when .runtime/mihomo/config.yaml is missing or stale",
-			"call run_runtime after user confirmation to start Mihomo",
+			"inspect runtime_status; use restart_runtime with strategy=process_restart for core_switch_pending, or run_runtime only when stopped, after user confirmation",
 		}
 	}
 	return status, nil
@@ -287,6 +287,19 @@ func activeProfile(runtimePath string, file File) (Profile, string, error) {
 
 func ActiveCorePath(path string) (string, error) {
 	file, _, err := Load(path)
+	if err != nil {
+		return "", err
+	}
+	return ActiveCorePathFromFile(file), nil
+}
+
+// ReadCorePath reads durable selection without creating a missing profile.
+func ReadCorePath(path string) (string, error) {
+	data, err := os.ReadFile(normalizePath(path))
+	if err != nil {
+		return "", err
+	}
+	file, err := parseFile(data)
 	if err != nil {
 		return "", err
 	}

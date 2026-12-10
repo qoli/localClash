@@ -31,6 +31,7 @@ type Facts struct {
 	SchemaVersion   int    `json:"schema_version"`
 	ProfileMode     string `json:"profile_mode"`
 	RuntimeRunning  bool   `json:"runtime_running"`
+	CorePending     bool   `json:"core_switch_pending"`
 	PID             int    `json:"pid,omitempty"`
 	ControllerReady bool   `json:"controller_ready"`
 	ControllerError string `json:"controller_error,omitempty"`
@@ -86,6 +87,7 @@ func Read(ctx context.Context, opts Options) (Facts, error) {
 		SchemaVersion:  SchemaVersion,
 		ProfileMode:    file.Mode,
 		RuntimeRunning: runtime.Running,
+		CorePending:    runtime.CoreSwitchPending,
 		PID:            runtime.PID,
 		ConfigSHA256:   configSHA256,
 	}

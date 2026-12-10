@@ -32,6 +32,9 @@ type StatusOptions struct {
 
 type StatusResult struct {
 	Running            bool     `json:"running"`
+	SelectedCore       string   `json:"selected_core,omitempty"`
+	RunningCore        string   `json:"running_core,omitempty"`
+	CoreSwitchPending  bool     `json:"core_switch_pending"`
 	PID                int      `json:"pid,omitempty"`
 	PIDs               []int    `json:"pids,omitempty"`
 	ProcessNames       []string `json:"process_names,omitempty"`
@@ -136,15 +139,24 @@ func Status(opts StatusOptions) StatusResult {
 		Config:     normalized.ConfigPath,
 		LogFile:    normalized.LogPath,
 	}
+	if strings.TrimSpace(opts.CorePath) != "" {
+		result.SelectedCore = managedCoreFlavor(normalized.CorePath)
+	}
 	endpoints := readRuntimeConfigEndpoints(normalized.ConfigPath)
 	result.ExternalController = endpoints.ExternalController
 	result.ExternalUIURL = externalUIURL(result.ExternalController, endpoints.ExternalUI)
 
 	processes := findManagedRuntimeProcesses()
 	if identityScoped {
+		if result.SelectedCore == "" {
+			return result
+		}
 		matched := make([]runtimeProcess, 0, len(processes))
 		for _, process := range processes {
-			if _, err := InspectManagedRuntimeProcess(process.PID, normalized.CorePath, normalized.ConfigPath, normalized.WorkDir); err == nil {
+			// Selection is desired state. The other managed flavor in this same
+			// workspace can remain active until an explicit process restart.
+			corePath := filepath.Join(filepath.Dir(normalized.CorePath), process.Name)
+			if _, err := InspectManagedRuntimeProcess(process.PID, corePath, normalized.ConfigPath, normalized.WorkDir); err == nil {
 				matched = append(matched, process)
 			}
 		}
@@ -159,7 +171,22 @@ func Status(opts StatusOptions) StatusResult {
 		result.ProcessNames = appendUniqueStrings(result.ProcessNames, process.Name)
 	}
 	result.PID = processes[0].PID
+	result.RunningCore = managedCoreFlavor(processes[0].Name)
+	if identityScoped {
+		result.CoreSwitchPending = result.RunningCore != result.SelectedCore
+	}
 	return result
+}
+
+func managedCoreFlavor(path string) string {
+	switch filepath.Base(path) {
+	case runtimeprofile.ManagedMetaCoreName:
+		return runtimeprofile.CoreMeta
+	case runtimeprofile.ManagedSmartCoreName:
+		return runtimeprofile.CoreSmart
+	default:
+		return ""
+	}
 }
 
 func Restart(ctx context.Context, opts RestartOptions) (RestartResult, error) {
@@ -389,6 +416,31 @@ func hotReloadLocked(ctx context.Context, opts RestartOptions, runOpts Options, 
 		result.Timings.TotalMS = elapsedMS(totalStarted)
 		return result, nil
 	}
+	statusStarted := time.Now()
+	stage(RestartStageEvent{Stage: "status", Event: "started"})
+	status := Status(StatusOptions{
+		CorePath:   runOpts.CorePath,
+		ConfigPath: runOpts.ConfigPath,
+		WorkDir:    runOpts.WorkDir,
+		LogPath:    runOpts.LogPath,
+	})
+	result.Status = status
+	result.Timings.StatusMS = elapsedMS(statusStarted)
+	if status.CoreSwitchPending {
+		result.Error = fmt.Sprintf("selected core %s differs from running core %s; core switching requires strategy=process_restart", status.SelectedCore, status.RunningCore)
+		result.NextActions = []string{"call restart_runtime with strategy=process_restart after authorization to activate the selected core"}
+		result.Timings.TotalMS = elapsedMS(totalStarted)
+		stage(RestartStageEvent{Stage: "status", Event: "error", DurationMS: result.Timings.StatusMS, Error: result.Error})
+		return result, nil
+	}
+	if !status.Running {
+		result.Error = "runtime is not running; hot_reload requires an active Mihomo controller"
+		result.Timings.TotalMS = elapsedMS(totalStarted)
+		stage(RestartStageEvent{Stage: "status", Event: "error", DurationMS: result.Timings.StatusMS, Error: result.Error})
+		return result, nil
+	}
+	stage(RestartStageEvent{Stage: "status", Event: "done", DurationMS: result.Timings.StatusMS, PID: status.PID})
+
 	hashStarted := time.Now()
 	stage(RestartStageEvent{Stage: "hash_check", Event: "started"})
 	expected := strings.TrimSpace(opts.ConfigSHA256)
@@ -416,24 +468,6 @@ func hotReloadLocked(ctx context.Context, opts RestartOptions, runOpts Options, 
 	}
 	result.ConfigSHA256 = actual
 	stage(RestartStageEvent{Stage: "hash_check", Event: "done", DurationMS: elapsedMS(hashStarted)})
-
-	statusStarted := time.Now()
-	stage(RestartStageEvent{Stage: "status", Event: "started"})
-	status := Status(StatusOptions{
-		CorePath:   runOpts.CorePath,
-		ConfigPath: runOpts.ConfigPath,
-		WorkDir:    runOpts.WorkDir,
-		LogPath:    runOpts.LogPath,
-	})
-	result.Status = status
-	result.Timings.StatusMS = elapsedMS(statusStarted)
-	if !status.Running {
-		result.Error = "runtime is not running; hot_reload requires an active Mihomo controller"
-		result.Timings.TotalMS = elapsedMS(totalStarted)
-		stage(RestartStageEvent{Stage: "status", Event: "error", DurationMS: result.Timings.StatusMS, Error: result.Error})
-		return result, nil
-	}
-	stage(RestartStageEvent{Stage: "status", Event: "done", DurationMS: result.Timings.StatusMS, PID: status.PID})
 
 	reloadStarted := time.Now()
 	stage(RestartStageEvent{Stage: "hot_reload", Event: "started"})

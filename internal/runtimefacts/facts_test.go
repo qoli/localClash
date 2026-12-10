@@ -41,6 +41,9 @@ tun:
 	if facts.SchemaVersion != 1 || facts.ProfileMode != "router" {
 		t.Fatalf("identity facts = %+v", facts)
 	}
+	if facts.CorePending {
+		t.Fatalf("stopped selection facts = %+v", facts)
+	}
 	if facts.DNSPort != 7874 || facts.RedirPort != 7892 || facts.TProxyPort != 7895 {
 		t.Fatalf("ports = %+v", facts)
 	}

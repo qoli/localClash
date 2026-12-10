@@ -97,6 +97,10 @@ func TestStatusIgnoresManagedNameWithDifferentRuntimeIdentity(t *testing.T) {
 	if result.Running || result.PID != 0 {
 		t.Fatalf("status = %+v, want different runtime identity ignored", result)
 	}
+	result = Status(StatusOptions{CorePath: filepath.Join(dir, "lc-mihomo-smart"), ConfigPath: config, WorkDir: workDir})
+	if result.Running || result.CoreSwitchPending {
+		t.Fatalf("a pending selection must not adopt another workspace's core: %+v", result)
+	}
 }
 
 func TestStatusSkipsConfigTestProcess(t *testing.T) {
