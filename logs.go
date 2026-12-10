@@ -245,10 +245,13 @@ func runLogCollector(args []string) error {
 	if err := os.MkdirAll(*dir, 0700); err != nil {
 		return err
 	}
-	if err := smartobserve.PrepareStorage(*observations, time.Now()); err != nil {
+	if err := smartobserve.RetryStorageOperation(ctx, *observations, "startup", *interval, func(now time.Time, _ bool) error {
+		if err := smartobserve.PrepareStorage(*observations, now); err != nil {
+			return err
+		}
+		_, err := smartobserve.MaintainStorage(*observations, now)
 		return err
-	}
-	if _, err := smartobserve.MaintainStorage(*observations, time.Now()); err != nil {
+	}); err != nil {
 		return err
 	}
 	ctx, stop := context.WithCancel(ctx)
@@ -257,8 +260,7 @@ func runLogCollector(args []string) error {
 	wake := make(chan struct{}, 1)
 	go func() {
 		results <- logarchive.RunWithStorageSource(ctx, *config, *dir, func(path string) error {
-			_, err := smartobserve.CollectSegment(*observations, path, time.Now())
-			return err
+			return smartobserve.CollectSegmentWithRetry(ctx, *observations, path, *interval)
 		}, func() (logarchive.StoragePolicy, error) {
 			p, err := smartobserve.ReadStoragePolicy(*observations)
 			window := smartobserve.DetailWindow

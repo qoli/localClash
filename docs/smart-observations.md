@@ -3,8 +3,9 @@
 localClash 的獨立 `logs collect` 訂閱 Mihomo controller debug 日誌；同一程序每
 30 秒處理新增記錄及清理過期資料。預設保留 10 分鐘計分明細及一天分鐘摘要，
 整體容量上限 **64 MiB**。採集器的 `--external-rewards` 預設為 apply，使用下文的
-相對帶寬模型發布選路快照；收集與清理不改 YAML、不重啟 Mihomo。儲存失敗會明確
-停止收集程序，既有 runtime 繼續運作，已發布加分沿用原本到期語意。
+相對帶寬模型發布選路快照；收集與清理不改 YAML、不重啟 Mihomo。容量不足會在
+收集程序內維護並重試，其他儲存／格式錯誤仍明確停止；既有 runtime 繼續運作，
+已發布加分沿用原本到期語意，未成功入庫的資料不會冒充新快照。
 
 `storage-layout.json` 版本 2 指向 `bounded/state.db` 小型游標／片段目錄、
 `bounded/details/*.db` 不可變分鐘明細片段（事件內容壓縮，索引維持原始時間），以及
@@ -27,6 +28,16 @@ catalog 在必要時縮檔，先嘗試在狀態預算內完成。若新舊 catal
 `state: recovered`。`storage-status.json` 記錄最近清理時間、
 各層用量和單調遞增的來源時間淘汰水位；重啟、重讀、匯入都不能復活水位之前的資料。
 
+常駐採集另外涵蓋啟動、週期入庫及封存刪除前回呼的容量拒絕。失敗交易先退回、
+保留來源／游標，立即維護一次並重試；仍不足時依既有觀測間隔等待後再試，
+不把程序交給 procd 反覆啟停至停止重試。維護只回收未提交片段及正常到期資料，
+不提高配額、不刪除仍有效的證據。`storage-retry-startup.json`、
+`storage-retry-ingestion.json`、`storage-retry-retirement.json` 分別保存初次／最近錯誤、
+嘗試次數、下次重試時間，以及 `retrying`、`waiting_capacity`、`recovered`、`failed`
+或 `cancelled` 狀態；一般成功輪詢不抹除上次恢復記錄。非容量的 I/O、資料損壞、
+無法保存重試診斷等錯誤不會被當成可重試容量問題。停止程序可取消等待；
+尚未入庫成功的封存不會因此刪除。單次 `logs observe --once` 仍明確回傳容量失敗。
+
 第一次 `logs collect` 自動唯讀遷移舊 `observations.db`：逐分鐘轉換最近一天、只留下
 10 分鐘明細，提交新格式後才刪舊庫。遷移中斷或容量不足時舊庫保留，可重試；既有舊庫
 在切換前仍佔其原有空間，遷移暫存受新模式預算約束，不複製整份舊庫。
@@ -47,8 +58,10 @@ debug 資訊，沿用既有秘密遮蔽與結構化 JSON 序列化；不保證 p
 再移除額外 raw 片段。即使關閉時採集器未運行，下次啟動也會清理；已清理的 raw 無法復原。
 
 收集器使用有界佇列背壓，佇列滿時等待寫入，不在本機直接丟棄已接收的記錄；同批收到的
-記錄一起寫入，正常停止會先停止來源、排清佇列，再完成最後入庫。儲存失敗仍明確終止
-收集器，不宣稱已持久化尚未成功寫出的資料。Mihomo 上游串流仍沒有序號或重播保證，
+記錄一起寫入，正常停止會先停止來源、排清佇列，再完成最後入庫。觀測入庫等待容量時，
+raw 採集仍可繼續；若 archive 淘汰本身也等待入庫，則保留來源並背壓等待。
+非容量的儲存失敗仍明確終止收集器，不宣稱已持久化尚未成功寫出的資料。
+Mihomo 上游串流仍沒有序號或重播保證，
 背壓不能證明上游從未漏送。
 
 整合的 `logs collect` 在容量／時間淘汰（包含啟動時整理）前，會先交易入庫即將刪除的
@@ -63,6 +76,11 @@ LuCI 的 `service_ensure`／`service_start` 及 Core 的路由器部署腳本會
 它把原始 archive 保存至 `<workdir>/.runtime/observations/archive`，外部表仍在
 `<workdir>/.runtime/observations/smart`；查詢的 `last_poll.archive_dir` 可讀回來源。
 這個整合入口需要支援 `logs collect --observations-dir` 的 Core。
+收集器 instance 明確使用 `respawn 3600 5 0`：若 I/O 或其他錯誤仍令收集程序退出，
+procd 每 5 秒重新啟動這個 instance，重開檔案、資料庫與日誌串流，不因六次失敗而永久停採。
+這層恢復不根據錯誤文字判斷根因，也不把重新啟動當成資料已恢復；錯誤仍輸出到系統日誌，
+必須以新封存及已提交觀測核對。其他 instance 的監護設定與 Mihomo 不變；
+使用者主動停止服務時仍停止，不自動重新啟用。
 
 觀測資料應放在可承載所選模式的持久分區。可在收集器尚未啟動且目錄不存在時，將
 `<workdir>/.runtime/observations` 明確連到該分區的專用目錄；`archive` 與 `smart`

@@ -53,6 +53,31 @@ func CollectSegment(dir, path string, now time.Time) (int, error) {
 	return collectSegments(dir, filepath.Dir(path), []string{path}, now)
 }
 
+// A capacity refusal must keep the archive segment in place. Recovery runs
+// outside the failed transaction/segment lease and never advances its cursor
+// before the same source has committed successfully.
+func CollectSegmentWithRetry(ctx context.Context, dir, path string, interval time.Duration) error {
+	return RetryStorageOperation(ctx, dir, "retirement", interval, func(now time.Time, retry bool) error {
+		if retry {
+			if err := maintainObservationStorage(dir, now); err != nil {
+				return err
+			}
+		}
+		_, err := CollectSegment(dir, path, now)
+		return err
+	})
+}
+
+func maintainObservationStorage(dir string, now time.Time) error {
+	if _, err := os.Stat(filepath.Join(dir, "storage-layout.json")); errors.Is(err, os.ErrNotExist) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	_, err := MaintainStorage(dir, now)
+	return err
+}
+
 func hasObservationStore(dir string) bool {
 	for _, name := range []string{"observations.db", "storage-layout.json"} {
 		if _, err := os.Stat(filepath.Join(dir, name)); err == nil {
@@ -221,23 +246,27 @@ func RunWithPollHook(ctx context.Context, dir, archiveDir string, interval time.
 	if interval <= 0 {
 		return errors.New("observation interval must be positive")
 	}
-	maintain := func(now time.Time) error {
-		if _, err := os.Stat(filepath.Join(dir, "storage-layout.json")); errors.Is(err, os.ErrNotExist) {
-			return nil
-		} else if err != nil {
+	poll := func() error {
+		err := RetryStorageOperation(ctx, dir, "ingestion", interval, func(now time.Time, _ bool) error {
+			if err := maintainObservationStorage(dir, now); err != nil {
+				return err
+			}
+			_, err := Collect(dir, archiveDir, now)
+			return err
+		})
+		if err != nil {
 			return err
 		}
-		_, err := MaintainStorage(dir, now)
-		return err
+		if afterPoll != nil {
+			afterPoll()
+		}
+		return nil
 	}
-	if err := maintain(time.Now()); err != nil {
+	if err := poll(); err != nil {
+		if ctx.Err() != nil && errors.Is(err, ctx.Err()) {
+			return nil
+		}
 		return err
-	}
-	if _, err := Collect(dir, archiveDir, time.Now()); err != nil {
-		return err
-	}
-	if afterPoll != nil {
-		afterPoll()
 	}
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
@@ -245,15 +274,12 @@ func RunWithPollHook(ctx context.Context, dir, archiveDir string, interval time.
 		select {
 		case <-ctx.Done():
 			return nil
-		case now := <-ticker.C:
-			if err := maintain(now); err != nil {
+		case <-ticker.C:
+			if err := poll(); err != nil {
+				if ctx.Err() != nil && errors.Is(err, ctx.Err()) {
+					return nil
+				}
 				return err
-			}
-			if _, err := Collect(dir, archiveDir, now); err != nil {
-				return err
-			}
-			if afterPoll != nil {
-				afterPoll()
 			}
 		}
 	}

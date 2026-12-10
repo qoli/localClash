@@ -139,7 +139,7 @@ func withManagedRoot(root string, p StoragePolicy, write bool, fn func(*store) e
 				delta = 0
 			}
 			if storageCharge(info.Size())+delta*3+128<<10 > p.StateBudget() {
-				return errors.New("observation state capacity exhausted; ingestion cursor was not committed")
+				return capacityError("observation state capacity exhausted; ingestion cursor was not committed")
 			}
 		}
 		return nil
@@ -307,7 +307,7 @@ func (s *store) writeDetail(minute time.Time, events []Event, payload int64) (st
 	// Reserve COW/index/metadata headroom before opening a new immutable DB.
 	// Each file contains at most one source-sized chunk, not an entire history.
 	if used+payload*3+64<<10 > s.managed.policy.DetailBudget() {
-		return "", errors.New("observation detail capacity exhausted; active evidence was preserved")
+		return "", capacityError("observation detail capacity exhausted; active evidence was preserved")
 	}
 	f, err := os.CreateTemp(dir, minute.Format("20060102T1504Z")+"-*.db")
 	if err != nil {
@@ -325,7 +325,7 @@ func (s *store) writeDetail(minute time.Time, events []Event, payload int64) (st
 		var nowUsed int64
 		nowUsed, err = storageBytes(dir)
 		if err == nil && nowUsed > s.managed.policy.DetailBudget() {
-			err = errors.New("observation detail capacity exhausted")
+			err = capacityError("observation detail capacity exhausted")
 		}
 	}
 	if err != nil {
@@ -580,7 +580,7 @@ func maintainRoot(dir, root string, p StoragePolicy, now time.Time, status *Stor
 	}
 	status.StateBytes = storageCharge(info.Size())
 	if status.StateBytes > p.StateBudget() {
-		return errors.New("observation state capacity exhausted")
+		return capacityError("observation state capacity exhausted")
 	}
 	return nil
 }
@@ -670,7 +670,7 @@ func compactState(root string, p StoragePolicy) (*CatalogCompactionStatus, error
 	status.WorkspaceBudgetBytes = workspace
 	if workspace <= p.StateBudget() || workspace < capacity.required {
 		status.RetryError = fmt.Sprintf("catalog compaction retry lacks unused tier capacity: need %d bytes, available %d bytes", capacity.required, workspace)
-		return status, errors.Join(err, errors.New(status.RetryError))
+		return status, errors.Join(err, capacityError(status.RetryError))
 	}
 	status.Strategy, status.Attempts = "unused_detail_summary_capacity", 2
 	n, retryErr := compactStateAttempt(root, p.StateBudget(), workspace)
@@ -736,7 +736,7 @@ func compactStateAttempt(root string, finalBudget, workspaceBudget int64) (int64
 	}
 	compacted := storageCharge(newInfo.Size())
 	if compacted > finalBudget {
-		return 0, errors.New("compacted observation catalog exceeds state capacity")
+		return 0, capacityError("compacted observation catalog exceeds state capacity")
 	}
 	if needed := storageCharge(info.Size()) + compacted + 64<<10; needed > workspaceBudget {
 		return 0, &catalogWorkspaceError{required: needed, budget: workspaceBudget}

@@ -10,7 +10,7 @@ start_service() {
 		--config /root/localclash/.runtime/mihomo/config.yaml \
 		--output-dir /root/localclash/.runtime/logs/mihomo-history \
 		--observations-dir /root/localclash/.runtime/observations/smart
-	procd_set_param respawn 3600 5 5
+	procd_set_param respawn 3600 5 0
 	procd_set_param stdout 1
 	procd_set_param stderr 1
 	procd_close_instance
