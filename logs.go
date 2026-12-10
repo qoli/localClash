@@ -20,7 +20,7 @@ import (
 
 func runLogs(args []string) error {
 	if len(args) == 0 {
-		return errors.New("logs requires collect, storage, observe, observations, rewards, reward-policy or import-report")
+		return errors.New("logs requires collect, storage, observe, observations, rewards, replay-rewards, reward-policy or import-report")
 	}
 	if args[0] == "collect" {
 		return runLogCollector(args[1:])
@@ -35,6 +35,39 @@ func runLogs(args []string) error {
 	dir := fs.String("output-dir", logDefaultPath(".runtime/observations/smart"), "persistent Smart observation directory")
 	_ = fs.Bool("json", true, "print JSON")
 	switch args[0] {
+	case "replay-rewards":
+		archive := fs.String("archive-dir", "", "offline archive copy containing mihomo-*.jsonl")
+		since := fs.String("since", "", "inclusive replay clock RFC3339")
+		until := fs.String("until", "", "exclusive replay clock RFC3339")
+		reconstruct := fs.Bool("reconstruct", false, "explicitly reconstruct receipt-clock snapshots when historical decision evidence is unavailable")
+		rows := fs.Bool("events", false, "include each complete decision and its comparisons")
+		if err := fs.Parse(args[1:]); err != nil {
+			return err
+		}
+		if fs.NArg() != 0 || *archive == "" {
+			return errors.New("logs replay-rewards requires --archive-dir PATH")
+		}
+		options := smartobserve.ReplayOptions{Reconstruct: *reconstruct, IncludeRows: *rows}
+		for _, v := range []struct {
+			raw string
+			at  *time.Time
+		}{{*since, &options.Since}, {*until, &options.Until}} {
+			if v.raw != "" {
+				at, err := time.Parse(time.RFC3339Nano, v.raw)
+				if err != nil {
+					return err
+				}
+				*v.at = at
+			}
+		}
+		if !options.Until.IsZero() && !options.Since.IsZero() && !options.Until.After(options.Since) {
+			return errors.New("until must be after since")
+		}
+		result, err := smartobserve.ReplayRewards(*archive, *dir, options)
+		if err != nil {
+			return err
+		}
+		return json.NewEncoder(os.Stdout).Encode(result)
 	case "observe":
 		archive := fs.String("archive-dir", logDefaultPath(".runtime/observations/archive"), "read-only Mihomo log archive")
 		interval := fs.Duration("interval", logarchive.SweepInterval, "archive polling interval")
@@ -163,8 +196,9 @@ func runLogCollector(args []string) error {
 	ctx, stop := context.WithCancel(ctx)
 	defer stop()
 	results := make(chan error, 2)
+	wake := make(chan struct{}, 1)
 	go func() {
-		results <- logarchive.RunWithStorage(ctx, *config, *dir, func(path string) error {
+		results <- logarchive.RunWithStorageSource(ctx, *config, *dir, func(path string) error {
 			_, err := smartobserve.CollectSegment(*observations, path, time.Now())
 			return err
 		}, func() (logarchive.StoragePolicy, error) {
@@ -174,22 +208,34 @@ func runLogCollector(args []string) error {
 				window = logarchive.Window
 			}
 			return logarchive.StoragePolicy{Budget: p.ArchiveBudget() - 64<<10, Window: window, KeepRaw: p.DeveloperRaw}, err
-		}, smartobserve.IsObservation)
-	}()
-	wake := make(chan struct{}, 1)
-	publisherDone := make(chan struct{})
-	if *externalRewards != "off" {
-		go func() {
-			defer close(publisherDone)
+		}, smartobserve.IsObservation, func(ctx context.Context, emit func(logarchive.Record)) {
+			if *externalRewards == "off" {
+				return
+			}
 			smartobserve.RunRewardPublisher(ctx, *observations, *config, *externalRewards, wake, func(status smartobserve.PublishStatus) {
 				if status.Error != "" {
 					fmt.Fprintf(os.Stderr, "external rewards (%s): %s\n", status.State, status.Error)
 				}
+				if status.Manifest != nil {
+					data, err := json.Marshal(status.Manifest)
+					if err != nil {
+						fmt.Fprintf(os.Stderr, "external reward snapshot log: %v\n", err)
+					} else {
+						emit(logarchive.Record{ReceivedAt: time.Now().UTC(), Kind: "log", Level: "info", Message: smartobserve.DecisionManifestPrefix + string(data)})
+					}
+				}
+				for _, decision := range status.Decisions {
+					data, err := json.Marshal(decision)
+					if err != nil {
+						fmt.Fprintf(os.Stderr, "external reward decision log: %v\n", err)
+						continue
+					}
+					emit(logarchive.Record{ReceivedAt: time.Now().UTC(), Kind: "log", Level: "info",
+						Message: smartobserve.DecisionPrefix + string(data)})
+				}
 			})
-		}()
-	} else {
-		close(publisherDone)
-	}
+		})
+	}()
 	go func() {
 		results <- smartobserve.RunWithPollHook(ctx, *observations, *dir, *interval, func() {
 			if *externalRewards != "off" {
@@ -203,7 +249,6 @@ func runLogCollector(args []string) error {
 	first := <-results
 	stop()
 	second := <-results
-	<-publisherDone
 	_, flushErr := smartobserve.Collect(*observations, *dir, time.Now())
 	return errors.Join(first, second, flushErr)
 }

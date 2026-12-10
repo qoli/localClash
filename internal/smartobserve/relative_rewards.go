@@ -12,13 +12,27 @@ import (
 // wholly newer download-producing connections can start another independent
 // observation. Older producers lack these ordinals and remain neutral.
 type RelativeComparison struct {
-	PeerChain []string   `json:"peer_chain"`
-	Metric    string     `json:"metric"`
-	OwnRates  [2]float64 `json:"own_mb_per_second"`
-	PeerRates [2]float64 `json:"peer_mb_per_second"`
+	OwnFirstFlow  [2]uint64    `json:"own_first_download_flow"`
+	PeerFirstFlow [2]uint64    `json:"peer_first_download_flow"`
+	OwnStart      [2]time.Time `json:"own_episode_start"`
+	PeerStart     [2]time.Time `json:"peer_episode_start"`
+	PeerChain     []string     `json:"peer_chain"`
+	Metric        string       `json:"metric"`
+	OwnRates      [2]float64   `json:"own_mb_per_second"`
+	PeerRates     [2]float64   `json:"peer_mb_per_second"`
+	Comparable    bool         `json:"comparable"`
+	Reason        string       `json:"reason,omitempty"`
+	OwnAt         [2]time.Time `json:"own_sample_at"`
+	PeerAt        [2]time.Time `json:"peer_sample_at"`
+	OwnFlow       [2]uint64    `json:"own_download_flow"`
+	PeerFlow      [2]uint64    `json:"peer_download_flow"`
+	SampleIDs     [4]string    `json:"sample_ids"`
+	EvidenceAt    time.Time    `json:"evidence_at,omitzero"`
+	RawAdvantage  float64      `json:"raw_advantage"`
 }
 
 type transferEpisode struct {
+	lowerFlow                        uint64
 	first, last, peakAt, sustainedAt time.Time
 	upperFlow                        uint64
 	bytes                            int64
@@ -48,10 +62,11 @@ func recentEpisodes(p *adviceProfile, now time.Time) []transferEpisode {
 	}
 	for i, w := range windows {
 		if len(episodes) == 0 || minFuture[i] > episodes[len(episodes)-1].upperFlow {
-			episodes = append(episodes, transferEpisode{first: w.Start})
+			episodes = append(episodes, transferEpisode{first: w.Start, lowerFlow: w.FirstFlow})
 			consecutive = nil
 		}
 		e := &episodes[len(episodes)-1]
+		e.lowerFlow = min(e.lowerFlow, w.FirstFlow)
 		if w.LastFlow > e.upperFlow {
 			e.upperFlow = w.LastFlow
 		}
@@ -151,6 +166,7 @@ func relativeRewards(rows []AdviceRow, profiles map[string]*adviceProfile, now t
 	for i := range out {
 		r := &out[i]
 		r.RawPoints, r.Points = 0, 0
+		r.Comparisons = nil
 		if r.Eligibility != "eligible" || len(r.Chains) < 2 {
 			continue
 		}
@@ -191,6 +207,7 @@ func relativeRewards(rows []AdviceRow, profiles map[string]*adviceProfile, now t
 		for _, a := range group {
 			r := &out[a.index]
 			var peer *sample
+			traced := map[string]bool{}
 			adv := 1.
 			var evidenceAt time.Time
 			for j := range group {
@@ -199,6 +216,11 @@ func relativeRewards(rows []AdviceRow, profiles map[string]*adviceProfile, now t
 					continue
 				}
 				v, at, comparable := relativeAdvantage(a.episodes, b.episodes)
+				traceKey := digest(out[b.index].Chains)
+				if !traced[traceKey] {
+					r.Comparisons = append(r.Comparisons, explainRelativeComparison(out[b.index].Chains, a.episodes, b.episodes, v, at, comparable))
+					traced[traceKey] = true
+				}
 				if comparable && v < adv {
 					evidenceAt = at
 					adv = v
@@ -208,19 +230,8 @@ func relativeRewards(rows []AdviceRow, profiles map[string]*adviceProfile, now t
 			if peer == nil || adv <= 0 {
 				continue
 			}
-			c := &RelativeComparison{PeerChain: out[peer.index].Chains, Metric: "burst"}
-			for i := 0; i < 2; i++ {
-				c.OwnRates[i] = a.episodes[i].peak
-				c.PeerRates[i] = peer.episodes[i].peak
-			}
-			if a.episodes[0].sustained > 0 {
-				c.Metric = "sustained"
-				for i := 0; i < 2; i++ {
-					c.OwnRates[i] = a.episodes[i].sustained
-					c.PeerRates[i] = peer.episodes[i].sustained
-				}
-			}
-			r.Comparison = c
+			detail := explainRelativeComparison(out[peer.index].Chains, a.episodes, peer.episodes, adv, evidenceAt, true)
+			r.Comparison = &detail
 			r.RawPoints = adv
 			r.EvidenceStart = a.episodes[0].first
 			r.EvidenceAt = evidenceAt

@@ -14,6 +14,7 @@ const ExternalRewardPrefix = "[SmartExternalReward] "
 var externalRevocationBucket = []byte("external_reward_revocations")
 
 type ExternalRewardObservation struct {
+	DecisionEvidence    *RewardDecision                    `json:"decision_evidence,omitempty"`
 	SelectionComparison *smartexternal.SelectionComparison `json:"selection_comparison,omitempty"`
 	Revision            uint64                             `json:"revision"`
 	EntryID             string                             `json:"entry_id"`

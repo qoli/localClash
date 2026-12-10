@@ -42,6 +42,74 @@ func records(t *testing.T, dir string) []Record {
 	return out
 }
 
+func TestLocalDecisionSourceDrainsAndRedactsWithoutControllerMutation(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/logs" {
+			t.Errorf("unexpected controller mutation: %s %s", r.Method, r.URL.Path)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		w.(http.Flusher).Flush()
+		<-r.Context().Done()
+	}))
+	defer server.Close()
+	dir := t.TempDir()
+	config := filepath.Join(t.TempDir(), "config.yaml")
+	if err := os.WriteFile(config, []byte("external-controller: "+strings.TrimPrefix(server.URL, "http://")+"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	emitted := make(chan struct{})
+	done := make(chan error, 1)
+	go func() {
+		done <- RunWithStorageSource(ctx, config, dir, nil, func() (StoragePolicy, error) {
+			return StoragePolicy{Budget: Budget, Window: Window, KeepRaw: false}, nil
+		}, func(s string) bool { return strings.HasPrefix(s, "[LocalClashRewardDecision] ") },
+			func(ctx context.Context, emit func(Record)) {
+				for i := 0; i < 2048; i++ {
+					data, _ := json.Marshal(map[string]any{"index": i, "password": "should-not-be-retained", "value": "a quoted \" sample"})
+					emit(Record{ReceivedAt: time.Now().UTC(), Kind: "log", Message: "[LocalClashRewardDecision] " + string(data)})
+				}
+				close(emitted)
+				<-ctx.Done()
+			})
+	}()
+	select {
+	case <-emitted:
+	case err := <-done:
+		t.Fatalf("collector exited before source completed: %v", err)
+	case <-time.After(10 * time.Second):
+		t.Fatal("local source stalled")
+	}
+	cancel()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("collector did not drain at shutdown")
+	}
+	seen := map[int]bool{}
+	for _, r := range records(t, dir) {
+		if !strings.HasPrefix(r.Message, "[LocalClashRewardDecision] ") {
+			continue
+		}
+		var value map[string]any
+		if err := json.Unmarshal([]byte(strings.TrimPrefix(r.Message, "[LocalClashRewardDecision] ")), &value); err != nil {
+			t.Fatal(err)
+		}
+		if value["password"] != "<redacted>" || value["value"] != "a quoted \" sample" {
+			t.Fatalf("unsafe structured redaction: %+v", value)
+		}
+		seen[int(value["index"].(float64))] = true
+	}
+	if len(seen) != 2048 {
+		t.Fatalf("accepted local decisions were lost: %d", len(seen))
+	}
+}
+
 func TestSliding48HoursNotCalendarDays(t *testing.T) {
 	dir := t.TempDir()
 	now := time.Date(2026, 9, 3, 0, 30, 0, 0, time.UTC)

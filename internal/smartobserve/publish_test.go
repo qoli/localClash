@@ -3,8 +3,11 @@ package smartobserve
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -13,6 +16,64 @@ import (
 	"localclash/internal/mihomoapi"
 	"localclash/internal/smartexternal"
 )
+
+func TestDecisionLogOnlyAfterAckPreservesSavedApplyAndWirePayload(t *testing.T) {
+	now := timestamp(t, "2026-12-10T07:00:00+08:00")
+	batches, events := decisionInputs(t, now)
+	_, want := decisionAdvice(now, batches)
+	dir, home := t.TempDir(), t.TempDir()
+	putStoredEvents(t, dir, events...)
+	policy := filepath.Join(home, rewardPolicyFile)
+	if err := os.WriteFile(policy, []byte("true\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	desired, _ := json.Marshal(want)
+	controller := smartexternal.Status{SchemaVersion: 1, Model: smartexternal.RelativeModel, Mode: "apply", Applied: true,
+		Identity: want.Identity, SupportedModels: []string{smartexternal.RelativeModel}}
+	reject := false
+	puts := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != smartexternal.Path {
+			t.Errorf("unexpected policy/API mutation: %s", r.URL.Path)
+		}
+		if r.Method == http.MethodPut {
+			puts++
+			body, err := io.ReadAll(r.Body)
+			if err != nil {
+				t.Error(err)
+			}
+			if puts == 1 && string(body) != string(desired) {
+				t.Errorf("audit changed accepted snapshot payload:\n%s\n%s", body, desired)
+			}
+			if strings.Contains(string(body), `"comparisons"`) || strings.Contains(string(body), `"change"`) {
+				t.Error("local audit leaked into controller contract")
+			}
+			if !reject {
+				controller.Revision++
+			}
+		} else if r.Method != http.MethodGet {
+			t.Error("unexpected request method")
+		}
+		_ = json.NewEncoder(w).Encode(controller)
+	}))
+	defer server.Close()
+	client, _ := mihomoapi.New(server.URL, "")
+	publisher := RewardPublisher{Mode: "observe", PolicyHome: home}
+	status := publisher.Publish(context.Background(), client, dir, now)
+	if status.State != "published" || !status.Applied || len(status.Decisions) != 6 || status.Manifest == nil ||
+		status.Manifest.SnapshotAppliedAtAck == nil || !*status.Manifest.SnapshotAppliedAtAck {
+		t.Fatalf("missing accepted decision trace or apply changed: %+v", status)
+	}
+	reject = true
+	status = publisher.Publish(context.Background(), client, dir, now.Add(time.Second))
+	if status.State == "published" || len(status.Decisions) != 0 || status.Manifest != nil || publisher.decisions.revision != 1 {
+		t.Fatal("rejected revision produced a committed audit/history")
+	}
+	after, _ := os.ReadFile(policy)
+	if string(after) != "true\n" {
+		t.Fatal("logging changed saved applied")
+	}
+}
 
 func TestExternalRewardPublisherReadbackAndControllerReplacement(t *testing.T) {
 	dir := t.TempDir()

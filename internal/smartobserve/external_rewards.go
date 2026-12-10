@@ -37,7 +37,8 @@ type AdviceResult struct {
 }
 
 type AdviceRow struct {
-	Comparison *RelativeComparison `json:"comparison,omitempty"`
+	Comparison  *RelativeComparison  `json:"comparison,omitempty"`
+	Comparisons []RelativeComparison `json:"comparisons,omitempty"`
 	smartexternal.Identity
 	smartexternal.Entry
 	Eligibility string          `json:"eligibility"`

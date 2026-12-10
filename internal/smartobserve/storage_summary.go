@@ -120,7 +120,7 @@ func foldSegments(dir, root string, catalog *store, segments []detailSegment, no
 		r.EventCounts[e.Event]++
 		// Repeated routine windows and raw rotations need counts, not another
 		// copy of each full flow. Signals/selection receipts retain examples.
-		if (e.Event == "throughput_signal" || e.Event == "no_reply" || e.Event == "cooldown" || strings.HasPrefix(e.Event, "external_reward_") || e.Event == "gap") && !strings.HasPrefix(reason, "capacity_evicted_segments") {
+		if (e.Decision != nil || e.Manifest != nil || e.Event == "throughput_signal" || e.Event == "no_reply" || e.Event == "cooldown" || strings.HasPrefix(e.Event, "external_reward_") || e.Event == "gap") && !strings.HasPrefix(reason, "capacity_evicted_segments") {
 			copy := e
 			if r.FirstEvidence == nil || e.At.Before(r.FirstEvidence.At) {
 				r.FirstEvidence = &copy

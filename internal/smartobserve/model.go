@@ -26,6 +26,7 @@ const ThroughputPrefix = "[SmartThroughput] "
 // Event keeps occurrence and receipt separate. Empty identity/version and nil
 // counters mean unknown, never a successful attempt or a zero measurement.
 type Event struct {
+	Manifest        *DecisionManifest          `json:"reward_snapshot,omitempty"`
 	SchemaVersion   int                        `json:"schema_version"`
 	ID              string                     `json:"id"`
 	Event           string                     `json:"event"`
@@ -36,6 +37,7 @@ type Event struct {
 	RuntimeID       string                     `json:"runtime_id,omitempty"`
 	ConfigurationID string                     `json:"configuration_id,omitempty"`
 	ExternalReward  *ExternalRewardObservation `json:"external_reward,omitempty"`
+	Decision        *DecisionRecord            `json:"reward_decision,omitempty"`
 	Revocation      *smartexternal.Revocation  `json:"revocation,omitempty"`
 	CoreVersion     string                     `json:"core_version,omitempty"`
 	ConfigSHA256    string                     `json:"config_sha256,omitempty"`
@@ -112,7 +114,7 @@ var logTime = regexp.MustCompile(`(?:^|\s)time=("[^"]+"|[^ ]+)`)
 var logMessage = regexp.MustCompile(`(?:^|\s)msg=("(?:[^"\\]|\\.)*")`)
 
 func IsObservation(message string) bool {
-	return strings.Contains(message, Prefix) || strings.Contains(message, ThroughputPrefix) || strings.Contains(message, TrafficPrefix) || strings.Contains(message, ExternalRewardPrefix) || strings.Contains(message, "[SmartMonitor]")
+	return strings.Contains(message, Prefix) || strings.Contains(message, ThroughputPrefix) || strings.Contains(message, TrafficPrefix) || strings.Contains(message, ExternalRewardPrefix) || strings.Contains(message, DecisionPrefix) || strings.Contains(message, DecisionManifestPrefix) || strings.Contains(message, "[SmartMonitor]")
 }
 
 // Parse accepts controller payloads and logrus text. The controller's legacy
@@ -139,6 +141,12 @@ func Parse(message string, received time.Time, source, version string) (*Event, 
 			return nil, err
 		}
 		message = decoded
+	}
+	if i := strings.Index(message, DecisionManifestPrefix); i >= 0 {
+		return parseDecisionManifest(message[i+len(DecisionManifestPrefix):], received, source)
+	}
+	if i := strings.Index(message, DecisionPrefix); i >= 0 {
+		return parseDecision(message[i+len(DecisionPrefix):], received, source)
 	}
 	if i := strings.Index(message, ExternalRewardPrefix); i >= 0 {
 		return parseExternalReward(message[i+len(ExternalRewardPrefix):], received, source)

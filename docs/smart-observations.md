@@ -306,3 +306,83 @@ Smart 在 apply 快照有效期間，依來源、服務、協定、地址家族�
 新版 `external_reward_selected` 的 `selection_comparison` 可逐筆核對加分影響。`unweighted_first` 與 `weighted_first` 使用同一批合資格候選與相同的同分順序，`rank_changed` 表示加分改變了分數排名第一名。`preferred_node` 為這次優先撥號的出口，`chains[0]` 為成功建立通道的出口，`trial` 標出輪試。
 
 對一般加分成功的回執，若同次原生快取可直接沿用且快取範圍一致，`native_preference_change` 以 `changed` 或 `unchanged` 表示相對於 `cached_node` 的首選變化。`unknown` 表示缺少可沿用的原生首選，例如快取過期或這次加分推進了快取世代。當時原生競速的實際勝者無法由排名推定。輪試及首選撥號後改走其他出口記為 `not_applicable`。統計普通加分的影響時，應同時列出已知變更、相同及未知筆數。舊回執缺少整個比較欄位，歸入未知。
+
+## 決策證據與離線公式比較
+
+Core 在 apply 快照取得 controller 正確身份與 revision 確認後，產生獨立的
+`[LocalClashRewardDecision]` JSON。每個 entry／對手各為一個 part，記錄來源、服務、
+協定、地址家族、完整鏈、對手鏈、雙方各兩段實測 MB/s、四個樣本時間、
+下載連線序號與樣本雜湊，以及可比性與不比較原因。`decision_id`、`part_index`、
+`part_count` 可檢查缺片；同一條鏈的多個 host 不重複算作多個對手。
+`in_snapshot` 區分實際發佈條目與未合資格的診斷列。未確認或拒收的快照不記為已發布。
+這些欄位不加入 Mihomo PUT payload，生效的相對公式、倍率、輪試與持久 applied 開關維持原樣。
+只為有比較證據的條目及退出比較的狀態轉移保存逐項紀錄；沒有對手的零分診斷列不逐輪複製。
+發布狀態的 `decision_entries_without_comparisons` 記錄該輪未輸出的列數。
+
+`change.reasons` 記錄時間衰減、交付證據更新、新獨立交付、比較集合改變、
+比較證據到期、資格改變及同範圍撤銷等輸入變化。四段最舊時間可能屬於本出口，
+不直接把到期歸因到對手。新獨立交付須新段的起始 producer 序號晚於先前最新段的
+完整 producer 範圍，並有較後的段起點；同段加入連線不算另一段，另分本出口與對手。
+重啟或其他發布者推進 revision 後，
+前一比較歷史明示未知。`increase_without_new_independent_delivery` 只在有足夠前後資料時標記；
+同一連線也可能交付新資料，這項標記不單獨證明錯誤或應用變慢。對手到期造成的分數回升，
+不能當成新增高帶寬實績。
+
+決策紀錄與 controller 日誌共用有界佇列、結構化遮蔽、正常停止排空與既有保留配額。
+一般模式的明細仍只保留約 10 分鐘；一天分鐘摘要保存首末代表，不能還原每組完整比較。
+需要較長時間完整回放時，使用原有開發者日誌模式的 archive，或及時保存離線副本，
+不由此功能自動開啟開發者模式或提高容量上限。
+`logs observations --events` 對實際 selected 回執以 runtime／配置／版本、
+revision／entry_id 精確關聯 `external_reward.decision_evidence`；缺片、舊版無紀錄或身份不合時保留未知。
+只有實際在該快照內、時間不晚於回執的 entry 才能關聯；fallback 回執關聯的是成功建立通道的
+出口，不是失敗首選的證據。
+
+每次採集器 publisher 確認 ACK 後另有一則 `[LocalClashRewardSnapshot]`，
+包含 identity／base revision／revision／AsOf、accepted entry 數、預期完整決策與 part 數、
+決策 ID 集合雜湊、實際快照內有稽核的 entry 數及刻意略過的當期中性 entry 數。
+零比較也記摘要，能發現整個 entry 的全部 parts 遺失；不把退出狀態或未發佈診斷列混入 accepted entries 分解。
+`snapshot_applied_at_ack` 僅表示 ACK 回應的快照狀態，與持久開關及單筆請求 `applied` 各自獨立；
+舊資料或假設重建沒有 ACK 時為 null。`publication_basis` 明列確認發佈或重建。
+摘要本身遺失、UI／其他 publisher 推進 revision 等情況仍是未知覆蓋，不能由未見摘要推斷零決策。
+
+```sh
+localclash logs observations --events --service figma.com --json
+localclash logs replay-rewards --archive-dir /path/to/offline-archive-copy --events --json
+```
+
+離線命令在每份紀錄的原始快照時間，比較現行「先取最小原始優勢再衰減」與候選
+「每個對手先衰減再取最小有效優勢」，從四段速率重算；候選結果只在輸出中顯示。
+`current_matches_logged`、`reconstruction_mismatches` 可檢查是否重現原分，
+並列出完整／缺片紀錄數、多對手決策數、變分筆數及最大差值。
+顯式重建的 `skipped_uncompared_entries` 另計沒有比較而省略的診斷列；它不是漏收的請求數，
+原始 recorded 日誌無法推知此數時為 null。
+`observed_current_rank_changed` 只描述原回執；缺完整原生候選權重及資格，
+其中只計普通 `relative_advantage`；`observed_rank_changed_all` 另外包含輪試／fallback。
+`candidate_winner_changes` 為 null，不能把變分、排名翻轉或離線試算當作應用效益。
+回放回讀起點之前一個 lifetime，供區間內請求關聯仍有效的舊快照；
+`lookback_only` 列不混入區間內快照的變分計數。`complete_audit_snapshots`／
+`incomplete_audit_snapshots` 以實際見到的摘要對帳，沒有摘要的完整 entry 另列，
+不能宣稱整個觀測期間的所有發布都已覆蓋。
+
+舊封存沒有決策證據時，預設只回報缺口，不自動換算。明確要求重建時才使用：
+
+```sh
+localclash logs replay-rewards --archive-dir /path/to/offline-archive-copy \
+  --output-dir /path/to/service-mapping-dir \
+  --reconstruct --since 2026-12-09T13:05:00+08:00 --until 2026-12-09T14:00:00+08:00 \
+  --events --json
+```
+
+`--reconstruct` 必須指定採集時段，以 since 起每 30 秒建立假設快照，只使用該時點已收到、
+完整且來源窗口未來時間合法的 TrafficSample 批次與已收到的撤銷。輸出
+`input_mode: reconstructed_30s_receipt_clock`；原發布時鐘、入庫 cut、當時 controller 身份及
+服務映射若無紀錄，不能聲稱已重建真實歷史決策。服務分類使用所指定目錄的 services.json，
+沒有檔案時沿用可註冊網域分類。命令只讀離線副本，不啟動 bootstrap、
+不寫資料庫／游標／政策、不連 controller，不改 applied 或選路。
+
+評估改公式時，先對同 scope／同樣本識別碼去重（不含 host／revision／快照時鐘），
+再分出「至少兩個可比對手」「所有原始優勢為正」「各組證據年齡不同」以及
+「決定最小值的對手與分數確實改變」的證據組。去重不等於統計獨立。
+零優勢對手或同齡證據使兩式必然同分，不能把這類重複快照當成比較公式優劣的樣本。
+只有正式稽核能關聯普通新請求，並取得後續獨立交付或同工作量任務結果後，
+才評估選路效益；不足時保持現行評分，累積下一輪觀測。

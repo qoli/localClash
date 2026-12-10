@@ -1,6 +1,7 @@
 package smartobserve
 
 import (
+	"localclash/internal/smartexternal"
 	"sort"
 	"strings"
 	"time"
@@ -78,6 +79,27 @@ func Query(dir string, filter Filter, now time.Time) (Result, error) {
 		"a reported full chain is scoped to its runtime and is not a configuration fingerprint; do not transfer rewards between changed node configurations",
 		"positive source duration sums source-window durations, not wall time or proven saturation; future sample times and incomplete batches receive no bonus")
 	err = withStore(dir, false, func(s *store) error {
+		var auditParts []DecisionRecord
+		since := filter.Since
+		if !since.IsZero() {
+			since = since.Add(-smartexternal.Lifetime)
+		}
+		if filter.IncludeEvents {
+			if err := s.visit(since, filter.Until, func(e Event) error {
+				if e.Decision != nil {
+					auditParts = append(auditParts, *e.Decision)
+				}
+				return nil
+			}); err != nil {
+				return err
+			}
+		}
+		audits, _ := assembleDecisions(auditParts)
+		decisions := map[string]*RewardDecision{}
+		for i := range audits {
+			d := &audits[i]
+			decisions[decisionKey(d.Identity, d.Revision, d.EntryID)] = d
+		}
 		if err := queryMinuteSummaries(s, dir, filter, now, &result); err != nil {
 			return err
 		}
@@ -85,6 +107,22 @@ func Query(dir string, filter Filter, now time.Time) (Result, error) {
 		rows := map[string]*Summary{}
 		flows := map[string]map[string]map[string]time.Time{}
 		visitErr := s.visit(filter.Since, filter.Until, func(e Event) error {
+			if e.ExternalReward != nil && e.Event == "external_reward_selected" {
+				id := smartexternal.Identity{RuntimeID: e.RuntimeID, ConfigurationID: e.ConfigurationID, CoreVersion: e.CoreVersion}
+				e.ExternalReward.DecisionEvidence = decisions[decisionKey(id, e.ExternalReward.Revision, e.ExternalReward.EntryID)]
+				if d := e.ExternalReward.DecisionEvidence; d != nil {
+					if !d.InSnapshot {
+						e.ExternalReward.DecisionEvidence = nil
+						e.Missing = append(e.Missing, "entry_not_in_snapshot")
+					} else if d.At.After(e.At) {
+						e.ExternalReward.DecisionEvidence = nil
+						e.Missing = append(e.Missing, "decision_clock_after_selection")
+					}
+				}
+				if e.ExternalReward.DecisionEvidence == nil && filter.IncludeEvents {
+					e.Missing = append(e.Missing, "reward_decision_evidence")
+				}
+			}
 			if e.Traffic != nil {
 				return nil
 			}
@@ -100,14 +138,21 @@ func Query(dir string, filter Filter, now time.Time) (Result, error) {
 			if filter.Group != "" && e.Group != filter.Group || filter.Node != "" && e.Node != filter.Node || filter.Target != "" && e.Target != filter.Target && e.Destination != filter.Target || filter.Network != "" && e.Network != filter.Network || filter.CoreVersion != "" && e.CoreVersion != filter.CoreVersion {
 				return nil
 			}
-			if filter.SourceIP != "" && e.SourceIP != filter.SourceIP || filter.Service != "" {
+			service := ""
+			if e.Decision != nil {
+				service = e.Decision.Service
+			}
+			if e.ExternalReward != nil && e.ExternalReward.DecisionEvidence != nil {
+				service = e.ExternalReward.DecisionEvidence.Service
+			}
+			if filter.SourceIP != "" && e.SourceIP != filter.SourceIP || filter.Service != "" && service != filter.Service {
 				return nil
 			}
 			if filter.IncludeEvents {
 				result.Events = append(result.Events, e)
 			}
 			// External advice observations are not UDP attempts or throughput phases.
-			if e.ExternalReward != nil {
+			if e.ExternalReward != nil || e.Decision != nil || e.Manifest != nil {
 				return nil
 			}
 			key := digest([]string{e.Group, e.Node, e.NodeFingerprint, e.CoreVersion, e.Target, e.Destination, e.Network, e.AddressFamily})

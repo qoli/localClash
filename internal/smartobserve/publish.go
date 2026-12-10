@@ -16,17 +16,20 @@ import (
 )
 
 type PublishStatus struct {
-	Model         string                 `json:"model"`
-	Mode          string                 `json:"mode"`
-	Applied       bool                   `json:"applied"`
-	At            time.Time              `json:"at"`
-	State         string                 `json:"state"`
-	Identity      smartexternal.Identity `json:"identity"`
-	Revision      uint64                 `json:"accepted_revision"`
-	Entries       int                    `json:"published_entries"`
-	LoadedBatches int                    `json:"loaded_batches"`
-	LastSuccess   *time.Time             `json:"last_success,omitempty"`
-	Error         string                 `json:"error,omitempty"`
+	Manifest                          *DecisionManifest      `json:"-"`
+	DecisionEntriesWithoutComparisons int                    `json:"decision_entries_without_comparisons,omitempty"`
+	Decisions                         []DecisionRecord       `json:"-"`
+	Model                             string                 `json:"model"`
+	Mode                              string                 `json:"mode"`
+	Applied                           bool                   `json:"applied"`
+	At                                time.Time              `json:"at"`
+	State                             string                 `json:"state"`
+	Identity                          smartexternal.Identity `json:"identity"`
+	Revision                          uint64                 `json:"accepted_revision"`
+	Entries                           int                    `json:"published_entries"`
+	LoadedBatches                     int                    `json:"loaded_batches"`
+	LastSuccess                       *time.Time             `json:"last_success,omitempty"`
+	Error                             string                 `json:"error,omitempty"`
 }
 
 type RewardPublisher struct {
@@ -34,6 +37,7 @@ type RewardPublisher struct {
 	PolicyHome  string
 	Engine      AdviceEngine
 	lastSuccess *time.Time
+	decisions   decisionHistory
 }
 
 func decodeRewardStatus(response mihomoapi.Response) (smartexternal.Status, error) {
@@ -160,6 +164,10 @@ func (p *RewardPublisher) publish(ctx context.Context, client *mihomoapi.Client,
 	out.Revision = ack.Revision
 	out.Entries = len(snapshot.Entries)
 	out.LoadedBatches = advice.LoadedBatches
+	out.Decisions = p.decisions.record(advice, snapshot)
+	out.DecisionEntriesWithoutComparisons = p.decisions.withoutComparisons
+	manifest := makeDecisionManifest(advice, snapshot, out.Decisions, &out.Applied, "controller_acknowledged_snapshot")
+	out.Manifest = &manifest
 	return out
 }
 

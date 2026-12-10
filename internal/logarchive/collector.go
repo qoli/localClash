@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"localclash/internal/mihomoapi"
@@ -25,7 +26,7 @@ var authSecret = regexp.MustCompile(`(?i)(authorization[=: ]+)(?:(?:bearer|basic
 var urlCredentials = regexp.MustCompile(`(?i)(https?://)[^\s/@]+@`)
 
 func redact(s string) string {
-	for _, prefix := range []string{"[SmartObservation] ", "[SmartThroughput] ", "[TrafficSample] "} {
+	for _, prefix := range []string{"[SmartObservation] ", "[SmartThroughput] ", "[TrafficSample] ", "[LocalClashRewardDecision] ", "[LocalClashRewardSnapshot] "} {
 		if i := strings.Index(s, prefix); i >= 0 {
 			var value any
 			if json.Unmarshal([]byte(s[i+len(prefix):]), &value) == nil {
@@ -94,7 +95,23 @@ type StoragePolicy struct {
 // RunWithStorage uses the Core-owned persisted policy, refreshed on the
 // existing sweep. Mode changes do not restart MCP or the Mihomo runtime.
 func RunWithStorage(ctx context.Context, config, dir string, beforeRemove func(string) error, policy func() (StoragePolicy, error), observation func(string) bool) error {
-	return runPolicyCollector(ctx, dir, beforeRemove, func(ctx context.Context, emit func(Record)) { collect(ctx, config, emit) }, policy, observation)
+	return RunWithStorageSource(ctx, config, dir, beforeRemove, policy, observation, nil)
+}
+
+// Local observations share the archive's queue, redaction, retention and
+// shutdown drain. They never travel through the Mihomo controller PUT.
+func RunWithStorageSource(ctx context.Context, config, dir string, beforeRemove func(string) error, policy func() (StoragePolicy, error), observation func(string) bool, local func(context.Context, func(Record))) error {
+	return runPolicyCollector(ctx, dir, beforeRemove, func(ctx context.Context, emit func(Record)) {
+		if local == nil {
+			collect(ctx, config, emit)
+			return
+		}
+		var sources sync.WaitGroup
+		sources.Add(1)
+		go func() { defer sources.Done(); collect(ctx, config, emit) }()
+		local(ctx, func(r Record) { r.Message = redact(r.Message); emit(r) })
+		sources.Wait()
+	}, policy, observation)
 }
 
 func runCollector(ctx context.Context, dir string, beforeRemove func(string) error, source func(context.Context, func(Record))) (result error) {
