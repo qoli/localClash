@@ -28,7 +28,7 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-const DefaultUserAgent = "clash-verge/v1.5.1"
+const DefaultUserAgent = "mihomo/1.19.34"
 const sourceIDPrefix = "S-"
 const sourceIDHashLength = 8
 const maxSourceDisplayIndex = 99

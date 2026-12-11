@@ -23,6 +23,7 @@ import (
 	"localclash/internal/rules"
 	"localclash/internal/runtimeprofile"
 	"localclash/internal/subdownload"
+	"localclash/internal/subscriptions"
 	"localclash/internal/updatehttp"
 )
 
@@ -93,7 +94,7 @@ Flags for core download:
 Flags for subscription download:
   --url string          subscription URL
   --output string       output file path (default subscription.gob)
-  --user-agent string   subscription User-Agent (default "clash-verge/v1.5.1")
+  --user-agent string   subscription User-Agent (default "` + subscriptions.DefaultUserAgent + `")
   --force              overwrite output if it exists
 
 Flags for dashboard download:
@@ -346,7 +347,7 @@ func runSubscriptionDownload(args []string) error {
 	opts := subdownload.Options{}
 	fs.StringVar(&opts.URL, "url", "", "subscription URL")
 	fs.StringVar(&opts.OutputPath, "output", "subscription.gob", "output file path")
-	fs.StringVar(&opts.UserAgent, "user-agent", "clash-verge/v1.5.1", "subscription User-Agent")
+	fs.StringVar(&opts.UserAgent, "user-agent", subscriptions.DefaultUserAgent, "subscription User-Agent")
 	fs.BoolVar(&opts.Force, "force", false, "overwrite output if it exists")
 
 	if err := fs.Parse(args); err != nil {

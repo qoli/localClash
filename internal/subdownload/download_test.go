@@ -7,9 +7,11 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"localclash/internal/subscriptions"
 )
 
-func TestDownloadUsesClashUserAgent(t *testing.T) {
+func TestDownloadUsesDefaultUserAgent(t *testing.T) {
 	var gotUA string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		gotUA = r.UserAgent()
@@ -22,13 +24,12 @@ func TestDownloadUsesClashUserAgent(t *testing.T) {
 	result, err := Download(context.Background(), Options{
 		URL:        server.URL,
 		OutputPath: output,
-		UserAgent:  "clash-verge/v1.5.1",
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if gotUA != "clash-verge/v1.5.1" {
-		t.Fatalf("User-Agent = %q, want clash-verge/v1.5.1", gotUA)
+	if gotUA != subscriptions.DefaultUserAgent {
+		t.Fatalf("User-Agent = %q, want %q", gotUA, subscriptions.DefaultUserAgent)
 	}
 	if result.BytesWritten == 0 {
 		t.Fatal("expected non-empty download")

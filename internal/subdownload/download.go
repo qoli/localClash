@@ -13,6 +13,8 @@ import (
 	"path/filepath"
 	"strings"
 
+	"localclash/internal/subscriptions"
+
 	"gopkg.in/yaml.v3"
 )
 
@@ -70,7 +72,7 @@ func normalizeOptions(opts Options) Options {
 		opts.OutputPath = "subscription.gob"
 	}
 	if opts.UserAgent == "" {
-		opts.UserAgent = "clash-verge/v1.5.1"
+		opts.UserAgent = subscriptions.DefaultUserAgent
 	}
 	return opts
 }
