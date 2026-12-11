@@ -14,6 +14,9 @@ const (
 	SummaryWindow                = 24 * time.Hour
 	DefaultStorageBudget   int64 = 64 << 20
 	DeveloperStorageBudget int64 = 15 << 30
+	// Developer mode reserves up to 1 GiB for indexed observations, rather
+	// than leaving them at the normal 64 MiB while only raw logs can grow.
+	DeveloperObservationBudget int64 = 1 << 30
 )
 
 // StoragePolicy belongs to Core. LuCI only changes DeveloperRaw through the
@@ -58,9 +61,17 @@ func (p StoragePolicy) Budget() int64 {
 	}
 	return p.NormalBudget
 }
-func (p StoragePolicy) StateBudget() int64   { return p.NormalBudget / 16 }
-func (p StoragePolicy) DetailBudget() int64  { return p.NormalBudget * 3 / 8 }
-func (p StoragePolicy) SummaryBudget() int64 { return p.NormalBudget / 2 }
+func (p StoragePolicy) observationBudget() int64 {
+	if !p.DeveloperRaw {
+		return p.NormalBudget
+	}
+	// Scale small explicit policies as well, while avoiding multiplication
+	// overflow and keeping the production catalog small enough to compact.
+	return min(p.NormalBudget, DeveloperObservationBudget/16) * 16
+}
+func (p StoragePolicy) StateBudget() int64   { return p.observationBudget() / 16 }
+func (p StoragePolicy) DetailBudget() int64  { return p.observationBudget() * 3 / 8 }
+func (p StoragePolicy) SummaryBudget() int64 { return p.observationBudget() / 2 }
 func (p StoragePolicy) ArchiveBudget() int64 {
 	return p.Budget() - p.StateBudget() - p.DetailBudget() - p.SummaryBudget()
 }

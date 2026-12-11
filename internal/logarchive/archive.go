@@ -56,6 +56,10 @@ func openObservedArchive(dir string, now time.Time, beforeRemove func(string) er
 }
 
 func openPolicyArchive(dir string, now time.Time, beforeRemove func(string) error, budget int64, window time.Duration) (*archive, error) {
+	return openRetainingPolicyArchive(dir, now, beforeRemove, budget, window, false)
+}
+
+func openRetainingPolicyArchive(dir string, now time.Time, beforeRemove func(string) error, budget int64, window time.Duration, preserveExisting bool) (*archive, error) {
 	if strings.TrimSpace(dir) == "" {
 		return nil, errors.New("log archive directory is required")
 	}
@@ -112,6 +116,11 @@ func openPolicyArchive(dir string, now time.Time, beforeRemove func(string) erro
 	sort.Slice(a.segments, func(i, j int) bool { return a.segments[i].path < a.segments[j].path })
 	if err := a.prune(now); err != nil {
 		return nil, err
+	}
+	// A new Core can repartition the total budget. Do not destroy existing
+	// unexpired raw evidence merely because its new reservation is smaller.
+	if preserveExisting && a.used() > a.budget {
+		return nil, fmt.Errorf("existing raw archive exceeds its reservation: used %d bytes, budget %d bytes; source files preserved", a.used(), a.budget)
 	}
 	for a.used() > a.budget {
 		if err := a.removeFirst(); err != nil {

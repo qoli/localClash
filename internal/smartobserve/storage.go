@@ -30,17 +30,21 @@ type detailSegment struct {
 }
 
 type StorageStatus struct {
-	SchemaVersion     int                      `json:"schema_version"`
-	DeveloperRaw      bool                     `json:"developer_raw"`
-	BudgetBytes       int64                    `json:"budget_bytes"`
-	DetailWindow      string                   `json:"detail_window"`
-	SummaryWindow     string                   `json:"summary_window"`
-	DetailBytes       int64                    `json:"detail_bytes"`
-	SummaryBytes      int64                    `json:"summary_bytes"`
-	StateBytes        int64                    `json:"state_bytes"`
-	RetiredBefore     time.Time                `json:"retired_before"`
-	MaintainedAt      time.Time                `json:"maintained_at"`
-	CatalogCompaction *CatalogCompactionStatus `json:"catalog_compaction,omitempty"`
+	SchemaVersion      int                      `json:"schema_version"`
+	DeveloperRaw       bool                     `json:"developer_raw"`
+	BudgetBytes        int64                    `json:"budget_bytes"`
+	StateBudgetBytes   int64                    `json:"state_budget_bytes"`
+	DetailBudgetBytes  int64                    `json:"detail_budget_bytes"`
+	SummaryBudgetBytes int64                    `json:"summary_budget_bytes"`
+	ArchiveBudgetBytes int64                    `json:"archive_budget_bytes"`
+	DetailWindow       string                   `json:"detail_window"`
+	SummaryWindow      string                   `json:"summary_window"`
+	DetailBytes        int64                    `json:"detail_bytes"`
+	SummaryBytes       int64                    `json:"summary_bytes"`
+	StateBytes         int64                    `json:"state_bytes"`
+	RetiredBefore      time.Time                `json:"retired_before"`
+	MaintainedAt       time.Time                `json:"maintained_at"`
+	CatalogCompaction  *CatalogCompactionStatus `json:"catalog_compaction,omitempty"`
 }
 
 func readLayout(dir string) error {
@@ -375,46 +379,18 @@ func MaintainStorage(dir string, now time.Time) (StorageStatus, error) {
 	return status, err
 }
 
+// Caller holds dir's exclusive store lease across every catalog transaction,
+// file removal and compaction; root can also be an unpublished migration stage.
 func maintainRoot(dir, root string, p StoragePolicy, now time.Time, status *StorageStatus) error {
+	// Retire expired summary catalog entries in their own committed
+	// transaction. A later rollup can fail without undoing this reclamation.
+	// Readers hold the same store lease, so no reader can observe a catalog
+	// entry whose file is being removed.
+	if err := expireSummaries(root, p, now); err != nil {
+		return err
+	}
 	var retired []detailSegment
-	var expiredSummaries []string
 	err := withManagedRoot(root, p, true, func(s *store) error {
-		var removeSummaries [][]byte
-		liveSummaries := map[string]bool{}
-		if err := s.tx.Bucket(summaryBucket).ForEach(func(k, data []byte) error {
-			var seg summarySegment
-			if err := json.Unmarshal(data, &seg); err != nil {
-				return err
-			}
-			liveSummaries[seg.File] = true
-			if !seg.End.After(now.Add(-SummaryWindow)) {
-				removeSummaries = append(removeSummaries, bytes.Clone(k))
-				expiredSummaries = append(expiredSummaries, seg.File)
-			}
-			return nil
-		}); err != nil {
-			return err
-		}
-		for _, key := range removeSummaries {
-			if err := s.tx.Bucket(summaryBucket).Delete(key); err != nil {
-				return err
-			}
-		}
-		files, err := filepath.Glob(filepath.Join(root, "summaries", "*", "*.json.gz"))
-		if err != nil {
-			return err
-		}
-		for _, path := range files {
-			rel, err := filepath.Rel(root, path)
-			if err != nil {
-				return err
-			}
-			if !liveSummaries[rel] {
-				if err := os.Remove(path); err != nil {
-					return err
-				}
-			}
-		}
 		groups := map[string][]detailSegment{}
 		live := map[string]bool{}
 		protected := map[string]bool{}
@@ -445,7 +421,7 @@ func maintainRoot(dir, root string, p StoragePolicy, now time.Time, status *Stor
 			}
 		}
 		// Unpublished chunks left by a failed transaction have no live IDs.
-		files, err = filepath.Glob(filepath.Join(root, "details", "*.db"))
+		files, err := filepath.Glob(filepath.Join(root, "details", "*.db"))
 		if err != nil {
 			return err
 		}
@@ -552,11 +528,6 @@ func maintainRoot(dir, root string, p StoragePolicy, now time.Time, status *Stor
 			return err
 		}
 	}
-	for _, file := range expiredSummaries {
-		if err := os.Remove(filepath.Join(root, file)); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return err
-		}
-	}
 	if err := removeEmptySummaryDirs(root); err != nil {
 		return err
 	}
@@ -565,6 +536,7 @@ func maintainRoot(dir, root string, p StoragePolicy, now time.Time, status *Stor
 		return err
 	}
 	status.SchemaVersion, status.DeveloperRaw, status.BudgetBytes = 1, p.DeveloperRaw, p.Budget()
+	status.StateBudgetBytes, status.DetailBudgetBytes, status.SummaryBudgetBytes, status.ArchiveBudgetBytes = p.StateBudget(), p.DetailBudget(), p.SummaryBudget(), p.ArchiveBudget()
 	status.DetailWindow, status.SummaryWindow, status.MaintainedAt = DetailWindow.String(), SummaryWindow.String(), now
 	status.DetailBytes, err = storageBytes(filepath.Join(root, "details"))
 	if err != nil {
@@ -583,6 +555,55 @@ func maintainRoot(dir, root string, p StoragePolicy, now time.Time, status *Stor
 		return capacityError("observation state capacity exhausted")
 	}
 	return nil
+}
+
+// Expiration commits before unlinking. If unlinking fails or the process stops,
+// the next maintenance pass removes the unreferenced file; no published row is
+// lost. Unexpired files stay referenced and never become quota victims. Caller
+// must keep the outer exclusive store lease through catalog commit and unlink.
+func expireSummaries(root string, p StoragePolicy, now time.Time) error {
+	live := map[string]bool{}
+	if err := withManagedRoot(root, p, true, func(s *store) error {
+		var expired [][]byte
+		if err := s.tx.Bucket(summaryBucket).ForEach(func(k, data []byte) error {
+			var seg summarySegment
+			if err := json.Unmarshal(data, &seg); err != nil {
+				return err
+			}
+			if !seg.End.After(now.Add(-SummaryWindow)) {
+				expired = append(expired, bytes.Clone(k))
+			} else {
+				live[seg.File] = true
+			}
+			return nil
+		}); err != nil {
+			return err
+		}
+		for _, key := range expired {
+			if err := s.tx.Bucket(summaryBucket).Delete(key); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		return err
+	}
+	files, err := filepath.Glob(filepath.Join(root, "summaries", "*", "*.json.gz"))
+	if err != nil {
+		return err
+	}
+	for _, path := range files {
+		rel, err := filepath.Rel(root, path)
+		if err != nil {
+			return err
+		}
+		if !live[rel] {
+			if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+				return err
+			}
+		}
+	}
+	return removeEmptySummaryDirs(root)
 }
 
 func removeEmptySummaryDirs(root string) error {

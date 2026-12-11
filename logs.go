@@ -363,7 +363,7 @@ func runLogStorage(args []string) error {
 			return err
 		}
 	}
-	return json.NewEncoder(os.Stdout).Encode(map[string]any{"schema_version": 1, "developer_raw": p.DeveloperRaw, "budget_bytes": p.Budget(), "normal_budget_bytes": p.NormalBudget, "detail_window": smartobserve.DetailWindow.String(), "summary_window": smartobserve.SummaryWindow.String(), "policy_refresh_interval": logarchive.SweepInterval.String()})
+	return json.NewEncoder(os.Stdout).Encode(map[string]any{"schema_version": 1, "developer_raw": p.DeveloperRaw, "budget_bytes": p.Budget(), "normal_budget_bytes": p.NormalBudget, "state_budget_bytes": p.StateBudget(), "detail_budget_bytes": p.DetailBudget(), "summary_budget_bytes": p.SummaryBudget(), "archive_budget_bytes": p.ArchiveBudget(), "detail_window": smartobserve.DetailWindow.String(), "summary_window": smartobserve.SummaryWindow.String(), "policy_refresh_interval": logarchive.SweepInterval.String()})
 }
 
 func logDefaultPath(relative string) string {

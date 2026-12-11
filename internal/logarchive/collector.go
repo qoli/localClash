@@ -149,7 +149,7 @@ func runPolicyCollector(ctx context.Context, dir string, beforeRemove func(strin
 			return err
 		}
 	}
-	a, err := openPolicyArchive(dir, time.Now(), beforeRemove, policy.Budget, policy.Window)
+	a, err := openRetainingPolicyArchive(dir, time.Now(), beforeRemove, policy.Budget, policy.Window, readPolicy != nil && policy.KeepRaw)
 	if err != nil {
 		return err
 	}
@@ -253,6 +253,9 @@ func runPolicyCollector(ctx context.Context, dir string, beforeRemove func(strin
 func (a *archive) applyStoragePolicy(previousRaw bool, next StoragePolicy) error {
 	if next.Budget < segmentLimit || next.Window <= 0 {
 		return errors.New("invalid archive storage policy")
+	}
+	if previousRaw && next.KeepRaw && next.Budget < a.budget && a.used() > next.Budget {
+		return fmt.Errorf("raw archive reservation decreased: used %d bytes, requested budget %d bytes; source files preserved", a.used(), next.Budget)
 	}
 	if previousRaw && !next.KeepRaw {
 		for len(a.segments) > 0 {

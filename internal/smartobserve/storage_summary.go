@@ -223,8 +223,9 @@ func foldSegments(dir, root string, catalog *store, segments []detailSegment, no
 		return err
 	}
 	// Atomic replacement's temporary file is part of this reservation too.
-	if used+storageCharge(int64(compressed.Len())) > catalog.managed.policy.SummaryBudget() {
-		return capacityError("observation summary capacity exhausted; source detail was preserved")
+	reserved := storageCharge(int64(compressed.Len()))
+	if used+reserved > catalog.managed.policy.SummaryBudget() {
+		return capacityError(fmt.Sprintf("observation summary capacity exhausted; source detail was preserved (used %d bytes, new file reservation %d bytes, budget %d bytes)", used, reserved, catalog.managed.policy.SummaryBudget()))
 	}
 	if err := writeStorageBytes(path, compressed.Bytes()); err != nil {
 		return err
