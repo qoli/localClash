@@ -248,11 +248,11 @@ localclash logs collect --config .runtime/mihomo/config.yaml --external-rewards 
 不足十窗或中間缺批時，只保留單窗證據，持續項為 null；不以零填缺口。
 取仍有效且未被撤銷的最強證據，不按日誌數累加。證據於原始窗口結束後 **5 分鐘**到期；
 小流量、心跳、查詢、快取命中與補到的舊 part 都不能延長原期限。這些是已選定的起始模型參數，
-不是已證實的最佳預測模型。來源 IP 仍不是永久裝置識別；服務、協定與完整鏈的實績不跨範圍轉移。
+不是已證實的最佳預測模型。來源 IP 仍不是永久裝置識別；上述服務、協定與完整鏈的取證統計彼此隔離，apply 出口權重的取用另見下節。
 
 新核心的 TrafficSample 增加 `configuration_id` 及地址家族。配置重載或 provider 節點輸入替換
 建立新配置世代，既有 tracker 保留進入路由時的世代；不能只靠同名節點沿用舊分。
-遠端 DNS 的目的地地址家族若不可得，新核心明示 `unknown`，只在同樣未知的精確範圍給分，不移轉到 IPv4／IPv6；這項量測限制保留於 missing。
+遠端 DNS 的目的地地址家族若不可得，核心明示 `unknown`；這項取證量測限制保留於 missing，出口取分不要求新請求具有相同地址家族。
 舊樣本缺少欄位（空字串）時仍可查詢原資料及速率，但新模型標為 `scope_unknown`，不發布正向加分。
 DIRECT／REJECT／INNER 不作代理節點獎勵。新資料庫索引採相容新增，不改舊事件／cursor 格式。
 
@@ -311,13 +311,23 @@ observe 快照只提供觀測資料，對應連線回執的 `applied` 為 false�
 
 ## 參與選路的相對帶寬加分
 
+Host 是裁判出口品質的取證依據，出口權重不要求請求 Host 與取證 Host 相同。
+沿用既有權重 API、relative_bandwidth_v1 與 JSON 格式；來源、Host、地址家族及
+完整鏈繼續保留在證據中，供評分與精確撤銷。新連線在原分流合資格的候選中按出口
+及協定取分，不匹配評分的 Host、來源、地址家族或上層網站群組；不同 Host 的多份
+證據取該出口當下最佳有效分，不累加，不刷新原時效。下述評分公式維持原樣。
+
+LocalClash 將請求與取證分開顯示：selected 回執的 destination／source_ip 屬本次請求，
+關聯 decision_evidence 的 Hosts／來源與速率屬評分證據。跨 Host 使用權重時，服務
+篩選依本次請求的 Host，不把證據服務改成請求服務。
+
 `logs rewards` 的 `relative_rows` 按同一來源、服務、協定、地址家族及同一組上層代理鏈比較不同末端出口。每個出口取最近兩段由不同連線交付的下載。TrafficSample 的 first_download_flow、last_download_flow 是程序內遞增序號，只計實際交付下行的連線。同一連線跨窗口只算一份樣本。多工應用的下載操作可能與連線邊界不同。
 
 四段下載均有連續十個正下行窗口時，比較各段最近十窗實收速率。短下載比較各段峰值，四段的傳輸量須在兩倍範圍內。慢側最快值為 B、快側最慢值為 A，只有 A 大於 B 才給原始加分 (A−B)/(A+B)。若有多個可比出口，使用最小優勢。這是交付實績的比較，需求受限仍可能影響量測。
 
 有效加分採兩分鐘半衰期，從比較所用最舊速率樣本起計，五分鐘到期。當兩者區間重疊或新樣本顯示優勢消失，下一份快照撤回舊加分。核心已確認的同範圍劣化立即停用該證據。外部得分只乘在合資格候選的原生權重上，倍率為 1 + 有效加分；試用與加分選擇只服務當次新請求。
 
-Smart 在 apply 快照有效期間，依來源、服務、協定、地址家族及上層鏈計數。沒有下載樣本的服務也可試用，每十個新請求給一個健康替代出口優先撥號的機會。已有一份獨立下載的候選可取得一次確認，其他機會依試用次序輪替。已手動固定的 Smart 群組維持人工選擇。TCP 首選失敗或使用一半剩餘撥號時間後開放原生候選，UDP 沿用封包通道候選重試。`external_reward_selected` 記錄成功建立通道的出口與 alternative_trial、relative_advantage 或 preferred_dial_fallback，實際交付量由 TrafficSample 核對。debug 日誌的 `Relative request` 帶有該範圍的新請求序號與快照 revision，`Relative trial` 和 `Relative trial choice` 可核對輪試當時的合資格出口數、原出口與替代出口。
+Smart 在 apply 快照有效期間，依 Smart 群組及協定計數，換 Host／裝置／上層網站群組不重置輪試預算。沒有下載樣本的服務也可試用，每十個新請求給一個健康替代出口優先撥號的機會。已有一份獨立下載的候選可取得一次確認，其他機會依試用次序輪替。已手動固定的 Smart 群組維持人工選擇。TCP 首選失敗或使用一半剩餘撥號時間後開放原生候選，UDP 沿用封包通道候選重試。`external_reward_selected` 記錄成功建立通道的出口與 alternative_trial、relative_advantage 或 preferred_dial_fallback，實際交付量由 TrafficSample 核對。debug 日誌的 `Relative request` 帶有該範圍的新請求序號與快照 revision，`Relative trial` 和 `Relative trial choice` 可核對輪試當時的合資格出口數、原出口與替代出口。
 
 預設自動選擇的地區倍率自香港起依序為 1.05、1.04、1.03、1.02、1.01、1.00。模板以 policy-priority-sort-only 告知 Smart 僅用地區做排序，其他含顯式分層偏好的群組使用自己的設定。
 

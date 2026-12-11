@@ -299,3 +299,50 @@ func TestOfflineReplayRecordedAndReconstructedClocks(t *testing.T) {
 		}
 	}
 }
+
+func TestExitWeightReceiptKeepsRequestHostSeparateFromJudgeHost(t *testing.T) {
+	dir := t.TempDir()
+	now := time.Now().UTC()
+	batches, _ := decisionInputs(t, now)
+	advice, snapshot := decisionAdvice(now, batches)
+	records := new(decisionHistory).record(advice, snapshot)
+	entryID := ""
+	for _, r := range records {
+		message, err := decisionMessage(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		e, err := Parse(message, now, "test", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		putStoredEvents(t, dir, *e)
+		if r.InSnapshot && r.Chains[0] == "A" {
+			entryID = r.EntryID
+		}
+	}
+	if entryID == "" {
+		t.Fatal("missing existing scored exit")
+	}
+	raw := map[string]any{"schema_version": 1, "event": "external_reward_selected", "at": now.Add(time.Second), "runtime_id": snapshot.RuntimeID, "configuration_id": snapshot.ConfigurationID, "core_version": snapshot.CoreVersion, "revision": snapshot.Revision, "entry_id": entryID, "source_ip": "192.0.2.99", "destination": "raw.githubusercontent.com", "network": "tcp", "applied": true, "chains": []string{"A", "smart", "github"}}
+	data, _ := json.Marshal(raw)
+	e, err := Parse(ExternalRewardPrefix+string(data), now.Add(time.Second), "test", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	putStoredEvents(t, dir, *e)
+	if err := os.WriteFile(filepath.Join(dir, "services.json"), []byte(`[{"name":"github-raw","domains":["raw.githubusercontent.com"]}]`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	q, err := Query(dir, Filter{Since: now.Add(time.Second), Service: "github-raw", IncludeEvents: true}, now.Add(2*time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(q.Events) != 1 || q.Events[0].Destination != "raw.githubusercontent.com" || q.Events[0].ExternalReward == nil || q.Events[0].ExternalReward.DecisionEvidence == nil {
+		t.Fatal(q.Events)
+	}
+	proof := q.Events[0].ExternalReward.DecisionEvidence
+	if proof.Service != "figma.com" || !reflect.DeepEqual(proof.Hosts, []string{"www.figma.com"}) || proof.SourceIP != "192.0.2.10" {
+		t.Fatal("judge evidence was rewritten as the request", proof)
+	}
+}

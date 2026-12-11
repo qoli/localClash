@@ -2,6 +2,7 @@ package smartobserve
 
 import (
 	"localclash/internal/smartexternal"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -107,6 +108,7 @@ func Query(dir string, filter Filter, now time.Time) (Result, error) {
 		result.LastPoll = s.lastPoll
 		rows := map[string]*Summary{}
 		flows := map[string]map[string]map[string]time.Time{}
+		var requestServices *serviceResolver
 		visitErr := s.visit(filter.Since, filter.Until, func(e Event) error {
 			if e.ExternalReward != nil && e.Event == "external_reward_selected" {
 				id := smartexternal.Identity{RuntimeID: e.RuntimeID, ConfigurationID: e.ConfigurationID, CoreVersion: e.CoreVersion}
@@ -144,7 +146,20 @@ func Query(dir string, filter Filter, now time.Time) (Result, error) {
 				service = e.Decision.Service
 			}
 			if e.ExternalReward != nil && e.ExternalReward.DecisionEvidence != nil {
-				service = e.ExternalReward.DecisionEvidence.Service
+				d := e.ExternalReward.DecisionEvidence
+				service = d.Service
+				// A Host used to score this exit is evidence, not the service
+				// requested by a later connection that consumes its weight.
+				if !slices.Contains(d.Hosts, e.Destination) {
+					if requestServices == nil {
+						resolver, err := loadServiceResolver(dir)
+						if err != nil {
+							return err
+						}
+						requestServices = &resolver
+					}
+					service, _ = requestServices.resolve(e.Destination)
+				}
 			}
 			if filter.SourceIP != "" && e.SourceIP != filter.SourceIP || filter.Service != "" && service != filter.Service {
 				return nil
