@@ -14,27 +14,28 @@ import (
 // ShadowQuality has no controller representation. Physical delivery rates and
 // task deficit fractions have different units and are deliberately not added.
 type ShadowQuality struct {
-	SchemaVersion    int              `json:"schema_version"`
-	Model            string           `json:"model"`
-	Mode             string           `json:"mode"`
-	PublishesToSmart bool             `json:"publishes_to_smart"`
-	AsOf             time.Time        `json:"as_of"`
-	ReportSince      time.Time        `json:"report_since,omitzero"`
-	ReportUntil      time.Time        `json:"report_until,omitzero"`
-	HostRoleVersion  string           `json:"host_role_version"`
-	HostRoleSHA256   string           `json:"host_role_sha256"`
-	HostRoleSource   string           `json:"host_role_source"`
-	ServiceMapSHA256 string           `json:"service_map_sha256,omitempty"`
-	DemandSHA256     string           `json:"demand_evidence_sha256,omitempty"`
-	Delivery         []ShadowDelivery `json:"delivery"`
-	Tasks            []ShadowTask     `json:"tasks"`
-	Penalties        []ShadowPenalty  `json:"penalties"`
-	TrafficGaps      []TrafficGap     `json:"traffic_gaps"`
-	ArchiveGaps      []Event          `json:"archive_gaps,omitempty"`
-	Withdrawals      []Event          `json:"withdrawal_evidence,omitempty"`
-	Unattributed     int              `json:"unattributed_traffic_parts"`
-	Changes          []ShadowChange   `json:"changes,omitempty"`
-	Limitations      []string         `json:"limitations"`
+	SchemaVersion     int               `json:"schema_version"`
+	Model             string            `json:"model"`
+	Mode              string            `json:"mode"`
+	PublishesToSmart  bool              `json:"publishes_to_smart"`
+	AsOf              time.Time         `json:"as_of"`
+	ReportSince       time.Time         `json:"report_since,omitzero"`
+	ReportUntil       time.Time         `json:"report_until,omitzero"`
+	HostRoleVersion   string            `json:"host_role_version"`
+	HostRoleSHA256    string            `json:"host_role_sha256"`
+	HostRoleSource    string            `json:"host_role_source"`
+	ServiceMapSHA256  string            `json:"service_map_sha256,omitempty"`
+	DemandSHA256      string            `json:"demand_evidence_sha256,omitempty"`
+	Delivery          []ShadowDelivery  `json:"delivery"`
+	Tasks             []ShadowTask      `json:"tasks"`
+	Penalties         []ShadowPenalty   `json:"penalties"`
+	TrafficGaps       []TrafficGap      `json:"traffic_gaps"`
+	ArchiveGaps       []Event           `json:"archive_gaps,omitempty"`
+	Withdrawals       []Event           `json:"withdrawal_evidence,omitempty"`
+	Unattributed      int               `json:"unattributed_traffic_parts"`
+	Changes           []ShadowChange    `json:"changes,omitempty"`
+	CapabilityScoring CapabilityScoring `json:"capability_scoring"`
+	Limitations       []string          `json:"limitations"`
 }
 
 type DeliveryProof struct {
@@ -63,6 +64,7 @@ type DeliveryProof struct {
 }
 
 type DeliveryCurve struct {
+	candidates             []DeliveryProof
 	Ticks                  int            `json:"ticks"`
 	State                  string         `json:"state"`
 	ObservedRollingWindows int            `json:"observed_rolling_windows"`
@@ -261,7 +263,7 @@ func buildShadowQuality(events, gaps, withdrawals []Event, in shadowInputs, filt
 			}
 			role := in.roles.match(e.Destination)
 			scope := DeliveryScope{Identity: smartexternal.Identity{RuntimeID: t.RuntimeID, ConfigurationID: t.ConfigurationID, CoreVersion: e.CoreVersion}, SourceIP: e.SourceIP, Service: service, Network: e.Network, AddressFamily: e.AddressFamily, Chains: append([]string(nil), t.Chains...)}
-			id := digest([]any{scope, role.Role, in.roleHash, in.resolver.hash})
+			id := digest([]any{scope, role.Role, role.ScoringRoles, in.roleHash, in.resolver.hash})
 			p := profiles[id]
 			if p == nil {
 				p = &shadowProfile{row: ShadowDelivery{ID: id, DeliveryScope: scope, SourceKind: sourceKind(e.SourceIP), Role: role.Role, Hosts: []HostRoleMatch{}, Curves: []DeliveryCurve{}, Reasons: []string{"candidate_host_role_does_not_establish_demand", "delivery_is_not_available_capacity"}}, windows: map[uint64]*shadowWindow{}, hosts: map[string]HostRoleMatch{}}
@@ -329,6 +331,15 @@ func buildShadowQuality(events, gaps, withdrawals []Event, in shadowInputs, filt
 	}
 	tasks, penalties, err := shadowTasks(in, filter, now)
 	out.Tasks, out.Penalties = tasks, penalties
+	if err != nil {
+		return out, err
+	}
+	out.CapabilityScoring, err = buildCapabilityScoring(out, in, filter, now)
+	for i := range out.Delivery {
+		for j := range out.Delivery[i].Curves {
+			out.Delivery[i].Curves[j].candidates = nil
+		}
+	}
 	return out, err
 }
 
@@ -404,6 +415,7 @@ func shadowDeliveryCurve(windows []*shadowWindow, ticks int, filter Filter, now 
 	if len(proofs) == 0 {
 		return c
 	}
+	c.candidates = proofs
 	c.State = "observed_no_fresh_positive_delivery"
 	sort.Slice(proofs, func(i, j int) bool {
 		if proofs[i].BytesPerSecond != proofs[j].BytesPerSecond {

@@ -41,7 +41,7 @@ func runLogs(args []string) error {
 	switch args[0] {
 	case "replay-quality":
 		archive := fs.String("archive-dir", "", "read-only offline archive copy")
-		inputs := fs.String("inputs-dir", "", "read-only host-roles.json, delivery-demands.json and services.json directory")
+		inputs := fs.String("inputs-dir", "", "read-only host-roles.json, delivery-demands.json, response-evidence.json and services.json directory")
 		since := fs.String("since", "", "inclusive receipt-clock replay start RFC3339")
 		until := fs.String("until", "", "exclusive input end RFC3339 (also the final shadow evaluation clock)")
 		frames := fs.Bool("events", false, "include each shadow evaluation frame and change reasons")

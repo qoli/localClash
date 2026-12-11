@@ -15,13 +15,15 @@ import (
 	"localclash/internal/smartexternal"
 )
 
-// Host roles describe candidate workloads, not routing intent or proof of demand.
+// Role is the legacy workload hint. ScoringRoles describes capabilities, not
+// routing intent, consumer-host eligibility or proof of outstanding demand.
 type HostRoleRule struct {
-	ID     string `json:"id"`
-	Host   string `json:"host"`
-	Match  string `json:"match"`
-	Role   string `json:"role"`
-	Reason string `json:"reason"`
+	ID           string        `json:"id"`
+	Host         string        `json:"host"`
+	Match        string        `json:"match"`
+	Role         string        `json:"role"`
+	Reason       string        `json:"reason"`
+	ScoringRoles []ScoringRole `json:"scoring_roles"`
 }
 
 type HostRolePolicy struct {
@@ -31,22 +33,43 @@ type HostRolePolicy struct {
 }
 
 type HostRoleMatch struct {
-	Host    string `json:"host"`
-	Role    string `json:"role"`
-	Basis   string `json:"basis"`
-	RuleID  string `json:"rule_id,omitempty"`
-	Pattern string `json:"pattern,omitempty"`
-	Reason  string `json:"reason"`
+	Host         string        `json:"host"`
+	Role         string        `json:"role"`
+	Basis        string        `json:"basis"`
+	RuleID       string        `json:"rule_id,omitempty"`
+	Pattern      string        `json:"pattern,omitempty"`
+	Reason       string        `json:"reason"`
+	ScoringRoles []ScoringRole `json:"scoring_roles"`
 }
 
 func defaultHostRoles() HostRolePolicy {
-	return HostRolePolicy{SchemaVersion: 1, Version: "candidate-host-roles-v1", Rules: []HostRoleRule{
-		{"github-release-assets", "release-assets.githubusercontent.com", "exact", "artifact_download", "candidate software asset host; each request's size and demand remain unknown"},
-		{"github-source-archive", "codeload.github.com", "exact", "artifact_download", "candidate source archive host; a host match does not prove a bulk request"},
-		{"python-artifacts", "files.pythonhosted.org", "exact", "artifact_download", "candidate package asset host; actual delivered bytes determine the evidence"},
-		{"youtube-media", "googlevideo.com", "suffix", "media_segment", "candidate media delivery; segment gaps are not evidence of a stall"},
-		{"figma-static-assets", "static.figma.com", "exact", "startup_asset", "candidate startup asset host; short large bursts are retained"},
-	}}
+	p := HostRolePolicy{SchemaVersion: 1, Version: "capability-host-hints-v2", Rules: []HostRoleRule{}}
+	add := func(id, host, match, workload string, role ScoringRole, reason string) {
+		p.Rules = append(p.Rules, HostRoleRule{ID: id, Host: host, Match: match, Role: workload, Reason: reason, ScoringRoles: []ScoringRole{role}})
+	}
+	for _, r := range []struct{ id, host, workload string }{
+		{"github-release-assets", "release-assets.githubusercontent.com", "artifact_download"},
+		{"github-source-archive", "codeload.github.com", "artifact_download"},
+		{"python-artifacts", "files.pythonhosted.org", "artifact_download"},
+		{"apple-updates", "updates.cdn-apple.com", "artifact_download"},
+		{"apple-developer-downloads", "download.developer.apple.com", "artifact_download"},
+		{"figma-static-assets", "static.figma.com", "startup_asset"},
+		{"figma-file-assets", "s3-alpha.figma.com", "startup_asset"},
+		{"apple-artwork", "is1-ssl.mzstatic.com", "startup_asset"},
+		{"apple-tv-media", "vod-ap-aoc.tv.apple.com", "media_segment"},
+		{"imdb-media", "imdb-video.media-imdb.com", "media_segment"},
+	} {
+		add(r.id, r.host, "exact", r.workload, ScoreBandwidth, "candidate delivery host; actual bytes and duration establish bandwidth evidence, host alone never establishes pending demand")
+	}
+	add("youtube-media", "googlevideo.com", "suffix", "media_segment", ScoreBandwidth, "candidate media delivery; segment gaps are not evidence of a stall")
+	for _, host := range []string{"ws.chatgpt.com", "gateway.discord.gg", "wss-primary.slack.com", "wss-backup.slack.com", "wss-mobile.slack.com", "controlplane.tailscale.com", "imap.gmail.com"} {
+		add(host, host, "exact", "control", ScoreStability, "candidate ongoing communication; only matched expected replies across intervals establish stability, idle time does not")
+	}
+	add("apple-push", "push.apple.com", "suffix", "control", ScoreStability, "candidate push transport; connection age or unsolicited traffic cannot establish expected replies")
+	for _, host := range []string{"api.github.com", "idmsa.apple.com", "gsa.apple.com"} {
+		add(host, host, "exact", "control", ScoreResponsiveness, "candidate response workload; requires matched comparable requests and a healthy network-timing reference")
+	}
+	return p
 }
 
 func observationHost(raw string) (string, error) {
@@ -81,6 +104,20 @@ func validateHostRoles(p *HostRolePolicy) error {
 			return fmt.Errorf("unsupported host role %q", r.Role)
 		}
 		key := r.Match + "/" + r.Host
+		if r.ScoringRoles == nil {
+			// Backward-compatible interpretation of old workload-only tables.
+			r.ScoringRoles = []ScoringRole{}
+			if r.Role == "artifact_download" || r.Role == "media_segment" || r.Role == "startup_asset" {
+				r.ScoringRoles = []ScoringRole{ScoreBandwidth}
+			}
+		}
+		seenRoles := map[ScoringRole]bool{}
+		for _, role := range r.ScoringRoles {
+			if !validScoringRole(role) || seenRoles[role] {
+				return fmt.Errorf("invalid or duplicate scoring role %q", role)
+			}
+			seenRoles[role] = true
+		}
 		if patterns[key] {
 			return fmt.Errorf("duplicate host role pattern %s", key)
 		}
@@ -91,14 +128,14 @@ func validateHostRoles(p *HostRolePolicy) error {
 
 func (p HostRolePolicy) match(raw string) HostRoleMatch {
 	host := strings.ToLower(strings.TrimSuffix(raw, "."))
-	out := HostRoleMatch{Host: host, Role: "unknown", Basis: "unclassified", Reason: "host alone does not establish workload or application demand"}
+	out := HostRoleMatch{Host: host, Role: "unknown", Basis: "unclassified", ScoringRoles: []ScoringRole{}, Reason: "host alone does not establish workload or application demand"}
 	best, exact := -1, false
 	for _, r := range p.Rules {
 		matches := host == r.Host || r.Match == "suffix" && strings.HasSuffix(host, "."+r.Host)
 		isExact := r.Match == "exact"
 		if matches && (len(r.Host) > best || len(r.Host) == best && isExact && !exact) {
 			best, exact = len(r.Host), isExact
-			out = HostRoleMatch{Host: host, Role: r.Role, Basis: "candidate_host_hint", RuleID: r.ID, Pattern: r.Match + ":" + r.Host, Reason: r.Reason}
+			out = HostRoleMatch{Host: host, Role: r.Role, Basis: "candidate_host_hint", RuleID: r.ID, Pattern: r.Match + ":" + r.Host, Reason: r.Reason, ScoringRoles: r.ScoringRoles}
 		}
 	}
 	return out
@@ -214,12 +251,14 @@ type deliveryDemandFile struct {
 }
 
 type shadowInputs struct {
-	roles      HostRolePolicy
-	roleHash   string
-	roleSource string
-	demands    []DeliveryDemand
-	demandHash string
-	resolver   serviceResolver
+	roles        HostRolePolicy
+	roleHash     string
+	roleSource   string
+	demands      []DeliveryDemand
+	demandHash   string
+	resolver     serviceResolver
+	responses    []ResponseEvidence
+	responseHash string
 }
 
 func decodeShadowInput(raw []byte, out any) error {
@@ -252,6 +291,10 @@ func loadShadowInputs(dir string) (shadowInputs, error) {
 	}
 	in.roleHash = digest(in.roles)
 	in.resolver, err = loadServiceResolver(dir)
+	if err != nil {
+		return in, err
+	}
+	in.responses, in.responseHash, err = loadResponseEvidence(dir)
 	if err != nil {
 		return in, err
 	}

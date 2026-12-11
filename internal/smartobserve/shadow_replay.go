@@ -12,11 +12,13 @@ import (
 )
 
 type ShadowChange struct {
-	ID            string   `json:"id"`
-	Kind          string   `json:"kind"`
-	Reasons       []string `json:"reasons"`
-	Removed       bool     `json:"removed,omitempty"`
-	WithdrawalIDs []string `json:"withdrawal_evidence_ids,omitempty"`
+	ID             string   `json:"id"`
+	Kind           string   `json:"kind"`
+	Reasons        []string `json:"reasons"`
+	Removed        bool     `json:"removed,omitempty"`
+	WithdrawalIDs  []string `json:"withdrawal_evidence_ids,omitempty"`
+	PreviousPoints *float64 `json:"previous_points,omitempty"`
+	CurrentPoints  *float64 `json:"current_points,omitempty"`
 }
 
 type ShadowReplayOptions struct {
@@ -27,19 +29,20 @@ type ShadowReplayOptions struct {
 }
 
 type ShadowReplay struct {
-	SchemaVersion          int             `json:"schema_version"`
-	Mode                   string          `json:"mode"`
-	SnapshotBasis          string          `json:"snapshot_basis"`
-	Since                  time.Time       `json:"since"`
-	Until                  time.Time       `json:"until"`
-	TrafficParts           int             `json:"unique_traffic_parts"`
-	ArchiveGaps            int             `json:"archive_gap_records"`
-	SnapshotCount          int             `json:"shadow_snapshot_count"`
-	Last                   ShadowQuality   `json:"last"`
-	Frames                 []ShadowQuality `json:"frames,omitempty"`
-	RecordedReference      ReplayResult    `json:"recorded_relative_reference"`
-	CandidateWinnerChanges *int            `json:"candidate_winner_changes"`
-	Limitations            []string        `json:"limitations"`
+	SchemaVersion          int                        `json:"schema_version"`
+	Mode                   string                     `json:"mode"`
+	SnapshotBasis          string                     `json:"snapshot_basis"`
+	Since                  time.Time                  `json:"since"`
+	Until                  time.Time                  `json:"until"`
+	TrafficParts           int                        `json:"unique_traffic_parts"`
+	ArchiveGaps            int                        `json:"archive_gap_records"`
+	SnapshotCount          int                        `json:"shadow_snapshot_count"`
+	Last                   ShadowQuality              `json:"last"`
+	Frames                 []ShadowQuality            `json:"frames,omitempty"`
+	RecordedReference      ReplayResult               `json:"recorded_relative_reference"`
+	ScoreComparison        CapabilityReplayComparison `json:"capability_score_comparison"`
+	CandidateWinnerChanges *int                       `json:"candidate_winner_changes"`
+	Limitations            []string                   `json:"limitations"`
 }
 
 // ReplayQuality evaluates new observations on an explicit receipt clock. It
@@ -132,7 +135,15 @@ func ReplayQuality(archive, inputsDir string, options ShadowReplayOptions) (Shad
 			tick = options.Until
 		}
 	}
-	out.RecordedReference, err = ReplayRewards(archive, inputsDir, ReplayOptions{Since: options.Since, Until: options.Until})
+	out.RecordedReference, err = ReplayRewards(archive, inputsDir, ReplayOptions{Since: options.Since, Until: options.Until, IncludeRows: true})
+	if err != nil {
+		return out, err
+	}
+	out.ScoreComparison, err = compareCapabilityReplay(events, gaps, withdrawals, in, filter, out.RecordedReference.Rows, options.IncludeFrames)
+	if !options.IncludeFrames {
+		out.RecordedReference.Rows = nil
+		out.RecordedReference.AuditSnapshots = nil
+	}
 	return out, err
 }
 
@@ -183,6 +194,7 @@ type shadowHistory struct {
 	delivery  map[string]ShadowDelivery
 	tasks     map[string]ShadowTask
 	penalties map[string]ShadowPenalty
+	scores    map[string]CapabilityScore
 }
 
 func proofID(p *DeliveryProof) string {
@@ -194,6 +206,56 @@ func proofID(p *DeliveryProof) string {
 
 func (h *shadowHistory) update(frame ShadowQuality) []ShadowChange {
 	changes := []ShadowChange{}
+	scores := map[string]CapabilityScore{}
+	for _, row := range frame.CapabilityScoring.Rows {
+		scores[row.ID] = row
+		old, ok := h.scores[row.ID]
+		if ok && old.NetPoints == row.NetPoints && digest(old.Evidence) == digest(row.Evidence) {
+			continue
+		}
+		change := ShadowChange{ID: row.ID, Kind: "capability_score", CurrentPoints: &row.NetPoints, Reasons: []string{}}
+		if !ok {
+			change.Reasons = append(change.Reasons, "first_capability_assessment")
+		} else {
+			change.PreviousPoints = &old.NetPoints
+			before, after := []string{}, []string{}
+			for _, v := range old.Roles {
+				before = append(before, v.SelectedEvidenceIDs...)
+			}
+			for _, v := range row.Roles {
+				after = append(after, v.SelectedEvidenceIDs...)
+			}
+			if digest(before) != digest(after) {
+				change.Reasons = append(change.Reasons, "qualified_evidence_selection_changed")
+			} else if old.NetPoints != row.NetPoints {
+				change.Reasons = append(change.Reasons, "freshness_decay")
+			}
+			if row.EvidenceConsidered != old.EvidenceConsidered {
+				change.Reasons = append(change.Reasons, "evidence_arrived_or_left_retained_input")
+			}
+		}
+		for _, p := range row.Evidence {
+			if len(p.InvalidatedBy) > 0 {
+				change.Reasons = append(change.Reasons, "confirmed_degradation_invalidated_old_proof")
+				change.WithdrawalIDs = append(change.WithdrawalIDs, p.InvalidatedBy...)
+			}
+			if p.State == "expired" {
+				change.Reasons = append(change.Reasons, "role_evidence_expired")
+			}
+		}
+		if len(change.Reasons) == 0 {
+			change.Reasons = append(change.Reasons, "evidence_freshness_or_qualification_changed")
+		}
+		change.Reasons = sortedUnique(change.Reasons)
+		change.WithdrawalIDs = sortedUnique(change.WithdrawalIDs)
+		changes = append(changes, change)
+	}
+	for id, old := range h.scores {
+		if _, ok := scores[id]; !ok {
+			zero := 0.0
+			changes = append(changes, ShadowChange{ID: id, Kind: "capability_score", PreviousPoints: &old.NetPoints, CurrentPoints: &zero, Removed: true, Reasons: []string{"scope_no_longer_in_retained_shadow_input"}})
+		}
+	}
 	delivery, tasks, penalties := map[string]ShadowDelivery{}, map[string]ShadowTask{}, map[string]ShadowPenalty{}
 	for _, row := range frame.Delivery {
 		delivery[row.ID] = row
@@ -303,6 +365,7 @@ func (h *shadowHistory) update(frame ShadowQuality) []ShadowChange {
 	}
 	sort.Slice(changes, func(i, j int) bool { return changes[i].Kind+changes[i].ID < changes[j].Kind+changes[j].ID })
 	h.at, h.delivery, h.tasks, h.penalties = frame.AsOf, delivery, tasks, penalties
+	h.scores = scores
 	return changes
 }
 

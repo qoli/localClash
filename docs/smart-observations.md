@@ -422,9 +422,11 @@ localclash logs replay-rewards --archive-dir /path/to/offline-archive-copy \
 現行 `relative_bandwidth_v1`、publisher 的 PUT、持久 applied 設定及選路不變。
 查詢只讀角色／需求旁表，不替收集器新增背景程序或提高保留配額。
 
-角色表預設使用狹義候選提示：GitHub release/source archives、Python 套件資產、
-`googlevideo.com` 媒體分段及 `static.figma.com` 啟動資產。命中只表示候選用途，
-不能推定每個請求都需要大量資料，也不直接加分或扣分。未知 Host 的實際大量交付仍保留。
+角色表分開保留用途提示與三種評分能力。預設 `capability-host-hints-v2` 有 22 個候選：
+帶寬 11 個（發布／下載資產、Figma／Apple 資產及媒體 Host）、通信穩定性 8 個
+（ChatGPT／Discord／Slack gateway、Tailscale control、Apple push、Gmail IMAP）、
+回應效率 3 個（GitHub API、Apple 登入 Host）。確切清單以 `defaultHostRoles` 為準。
+命中不證明每個請求需要大量資料或應當回應；未知 Host 的實際交付仍保留，沒有評分資格。
 可在觀測目錄放入 `host-roles.json`；此檔**完整取代**內建提示，不與內建規則隱式合併。
 `rules: []` 明確表示全部未知，無效設定會報錯。角色與服務映射各自保留版本／SHA：
 
@@ -433,14 +435,18 @@ localclash logs replay-rewards --archive-dir /path/to/offline-archive-copy \
   "schema_version": 1,
   "version": "my-observation-roles-v1",
   "rules": [
-    {"id":"release-assets","host":"release-assets.githubusercontent.com","match":"exact","role":"artifact_download","reason":"候選發布資產；實際物件大小另行核對"},
-    {"id":"youtube-media","host":"googlevideo.com","match":"suffix","role":"media_segment","reason":"候選媒體分段；段間等待不是失敗"},
-    {"id":"figma-assets","host":"static.figma.com","match":"exact","role":"startup_asset","reason":"候選啟動資產；保留短時間大量交付"}
+    {"id":"release-assets","host":"release-assets.githubusercontent.com","match":"exact","role":"artifact_download","scoring_roles":["bandwidth_capability"],"reason":"候選發布資產；實際物件大小另行核對"},
+    {"id":"gateway","host":"gateway.discord.gg","match":"exact","role":"control","scoring_roles":["communication_stability"],"reason":"只採信可配對的預期回應"},
+    {"id":"github-api","host":"api.github.com","match":"exact","role":"control","scoring_roles":["response_efficiency"],"reason":"需要可比健康參照與網路時序"}
   ]
 }
 ```
 
 支援 `artifact_download`、`media_segment`、`startup_asset`、`control`、`mixed`、`unknown`。
+這些是舊欄位 `role` 的用途提示，**不是評分角色**。`scoring_roles` 僅接受
+`bandwidth_capability`、`communication_stability`、`response_efficiency`，可複選。
+舊表未填 `scoring_roles` 時，前三種資產／媒體提示對應帶寬能力，其餘保持無評分資格；
+明確填 `[]` 表示只觀測，序列化再讀取也不會恢復預設角色。
 比對優先採較長的 Host，相同 Host 的 exact 優先於 suffix。完整網域邊界匹配，
 不支援任意正規表示式或 URL/path，不由這份表修改分流。
 
@@ -544,3 +550,77 @@ localclash logs replay-quality --archive-dir /path/to/immutable-archive-copy \
 `candidate_winner_changes` 保持 null。沒有新日誌仍不能證明恢復。
 命令不寫入資料庫／游標／政策、不 bootstrap、不連 controller、不改 applied。
 回放使用指定目錄的角色、服務與需求證據版本，不能宣稱是歷史上實際使用的角色設定。
+
+### 三種能力的影子加減分
+
+`shadow_quality.capability_scoring` 將證據換算成可比較的候選分數，模型
+`capability_roles_v1` 固定 `offline_shadow_only`、`publishes_to_smart: false`。
+它不是 Smart API payload，沒有新 publisher 或 applied 開關。三種能力的證據分別計時，
+最終以 runtime／configuration／Mihomo 版本、TCP/UDP 及完整有序鏈為 key；Host、來源 IP、
+服務與地址家族留在 `evidence_scope`，不成為權重消費者的 Host 條件。
+
+首輪參數全部標記 `provisional_uncalibrated`，只供回放比較：
+
+| 評分角色 | 正向實績 | 負向證據與限制 |
+| --- | --- | --- |
+| 帶寬能力 | 至少實收 1,000,000 bytes；`60 × clamp(ln(v/1 MB/s)/ln(20), 0, 1) × q`，低於 1 MB/s 為零 | 已核對需求、內容目標、期限及同單位去重進度，才以 `−60 × 欠交比例` 保存 Host／路徑限定的負分 |
+| 通信穩定性 | 同 Host、請求種類及取證範圍，至少三份可配對預期回應，發送時間相隔至少 30 秒，上限 10 分 | 有預期回應、該請求期限及故障歸因，才保存至多 −10 分；空閒及連線年齡不算成功或失敗 |
+| 回應效率 | 至少兩個不同 request ID；相同 Host、協定、請求種類與可比大小，對健康網路參照的改善比例乘 5，取較保守的改善值 | 同樣的可比與歸因條件下，惡化比例乘 −5，最低 −5；缺配對或未排除伺服器處理時間則未知 |
+
+速度使用十進位 MB/s。帶寬各保留 1／5／10 tick 實績，以實際 duration 與「tick 數 × 1 秒」
+的較大值正規化，避免極短尾窗放大。單次交付 `q=0.5`；不相交 producer、重疊視窗、
+日誌條數、來源增多都不能提高 q。只有兩份已驗證、不同 task ID 的實際內容交付，
+才另試算 `q=1`，使用兩者較低速率及較早證據時間，並與單次候選取最大而非相加。
+單一大型持續傳輸仍可得到帶寬分，不要求十窗齊備，也不把持續傳輸切成十次任務。
+來源 duration 可含單調時鐘，序列化 start／at 只有牆鐘；候選容許兩者相差
+`max(1ms, duration 的 0.1%)`，取 duration、牆鐘跨度與 tick 秒數的較大者作分母。
+超出容差的時鐘跳動保持未知，不因正常奈秒差異淘汰真實實績。
+
+每份證據兩分鐘半衰、五分鐘到期；log 流量用示範最早的正下載 tick，僅有完整任務回報時
+保守使用任務開始，回應系列使用最早請求發送時間。新快照、晚收回報、小流量及其他角色
+不能替舊帶寬實績續命。DIRECT／REJECT／router loopback 不得替代理出口提供獎懲。
+`positive_points` 取三角色最強仍有效的正分，不累加；已確認出口層級的 `negative_points`
+也取最大，不按重試或不同日誌重複扣。`net_points=max(0, positive_points-negative_points)`，
+`hypothetical_multiplier=1+net_points/100`。目前 Smart 只接受非負獎勵，沒有寫入這些值。
+
+僅能確認某 Host 在該路徑上的故障時，負分保留在角色／證據中，撤銷該 Host 對應的舊實績，
+**不從其他健康 Host 的實績扣分**。`exit_confirmed` 需有獨立故障依據，才凍結該出口所有舊實績
+並做出口層級扣分。失效以證據開始時間判斷，逾時後才到達的舊回包、負分到期均不能令
+舊實績復活；恢復須有故障之後的新交付／完整回應系列。此規則只做影子計算。
+
+輸出保留每份採信／未採信證據的來源、實收、速率、信心、正負原分與衰減後分、
+事件／任務 ID、失效依據及原因。`evidence_candidates_considered` 是實際評估數。
+`observed_judges` 保留未分配評分角色的 Host 提示、取證範圍及
+各角色的無資格／缺配對原因；未知 Host 不會被誤報為速度門檻淘汰。
+為避免每幀重複保存所有滾動窗，`evidence` 展示各狀態／種類／範圍代表與被選證據，原始視窗仍在
+交付實績及來源 events。`changes` 的 `capability_score` 保留變分前後與新證據、衰減、到期、
+故障撤銷等原因。無新證據保持未知，不把零獎勵說成已驗證的低品質。
+
+### 回應證據旁表與離線比較
+
+既有 UDP lifecycle 日誌缺可證明應用回應正確性的配對與完整鏈，TCP counters 也看不到 TLS
+中的 Ping/Pong 或任務需求。因此不從 counters 自動填造回應分。可選本機旁表
+`response-evidence.json` 與 `delivery-demands.json` 同樣只作離線／查詢輸入，
+**不是新 Mihomo 日誌協定，也不啟動新採集程序**。缺檔時通信／回應分保持未知。
+檔案格式為 `{"schema_version":1,"records":[...]}`，每份 record 包含：
+
+- `schema_version:1`、`reporter`、`request_id`、既有 `scope`、`host`、`request_class`、`payload_bytes`。
+- `sent_at`、`deadline`、可選 `reply_at`、`observed_at`、`received_at`，保留來源與接收時鐘。
+- `expected_basis`、`pair_basis`、`path_basis` 為 `{kind,reference}`；kind 接受
+  `application`、`endpoint`、`verified_protocol`，缺依據就不採信。
+- `failure_scope` 為 `unknown`、`host_on_path` 或 `exit_confirmed`；後兩者另需
+  `failure_basis`，同一故障可用 `fault_id` 去重，不能僅憑使用某出口便宣告出口故障。
+- 回應效率另需 `timing_basis`，以及 `healthy_reference` 的 `host`、`network`、
+  `request_class`、`payload_bytes`、`latency`、`at`、`basis`；兩個 timing basis 只接受附 reference 的
+  `application_network`／`endpoint_network`／`verified_network`，表示已排除伺服器處理等待。
+  參照不得晚於發送或超過五分鐘；大小比候選限制為兩倍，零大小只能互比。
+
+同 reporter＋來源＋request ID 只算一次，可補逾時後的回包，不能重寫原請求種類、路徑、
+已知 reply 或 deadline；未知欄位、衝突及錯誤時鐘明確報錯。所有 basis reference
+使用不含憑據的可查證 ID。此旁表不證明全體請求分母，沒有全域成功率。
+
+`logs replay-quality` 現在另輸出 `capability_score_comparison`：逐筆原完整決策時間，
+只使用該時已收到的證據，把原相對獎勵與候選淨分換成同一個 0–100 分尺度比較。
+這是不同公式的數值差異，不是已知的出口容量或應用改善。無對應輸入則候選為 null，
+不補零；`--events` 顯示逐筆原因、決策及評分 frames。
+`candidate_winner_changes` 仍為 null，沒有原候選全集、原生權重和競速結果就不猜 winner。
