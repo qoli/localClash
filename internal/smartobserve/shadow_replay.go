@@ -115,12 +115,12 @@ func ReplayQuality(archive, inputsDir string, options ShadowReplayOptions) (Shad
 	if err != nil {
 		return out, err
 	}
-	events = selectShadowTraffic(historyTraffic, filter, options.Until)
-	out.TrafficParts = len(events)
-	out.RecordedReference, err = ReplayRewards(archive, inputsDir, ReplayOptions{Since: options.Since, Until: options.Until, IncludeRows: true})
+	out.RecordedReference, err = replayRewardsWithTraffic(archive, inputsDir, ReplayOptions{Since: options.Since, Until: options.Until, IncludeRows: true}, events)
 	if err != nil {
 		return out, err
 	}
+	events = selectShadowTraffic(historyTraffic, filter, options.Until)
+	out.TrafficParts = len(events)
 	bandwidthReplay := newBandwidthReplay(historyTraffic, historyGaps, historyWithdrawals, out.RecordedReference.Rows, filter, options.IncludeFrames)
 	var history shadowHistory
 	index := 0
@@ -157,6 +157,7 @@ func ReplayQuality(archive, inputsDir string, options ShadowReplayOptions) (Shad
 	if !options.IncludeFrames {
 		out.RecordedReference.Rows = nil
 		out.RecordedReference.AuditSnapshots = nil
+		out.RecordedReference.SelectionOutcomes.Rows = nil
 	}
 	return out, err
 }

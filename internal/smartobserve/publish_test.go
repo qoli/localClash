@@ -106,7 +106,7 @@ func TestExternalRewardPublisherReadbackAndControllerReplacement(t *testing.T) {
 			if err := json.NewDecoder(req.Body).Decode(&received); err != nil {
 				t.Error(err)
 			}
-			if received.Mode != "observe" || received.BaseRevision != revision || received.Revision != revision+1 {
+			if received.Mode != "observe" || received.RequestPolicy != nil || received.BaseRevision != revision || received.Revision != revision+1 {
 				t.Errorf("invalid snapshot: %+v", received)
 			}
 			revision = received.Revision
@@ -115,7 +115,7 @@ func TestExternalRewardPublisherReadbackAndControllerReplacement(t *testing.T) {
 		if wrongAck && req.Method == http.MethodPut {
 			ack--
 		}
-		_ = json.NewEncoder(out).Encode(smartexternal.Status{SchemaVersion: 1, Model: smartexternal.Model, Mode: "observe", Identity: identity, Revision: ack})
+		_ = json.NewEncoder(out).Encode(smartexternal.Status{SchemaVersion: 1, Model: smartexternal.Model, Mode: "observe", Identity: identity, Revision: ack, SupportsRequestPolicy: true})
 	}))
 	defer server.Close()
 	client, _ := mihomoapi.New(server.URL, "test-secret")
@@ -200,7 +200,7 @@ func TestRelativePublisherAppliesOnlyAcknowledgedModel(t *testing.T) {
 			if err := json.NewDecoder(req.Body).Decode(&snap); err != nil {
 				t.Error(err)
 			}
-			if snap.Mode != "apply" || snap.Model != smartexternal.RelativeModel || len(snap.Entries) != 1 || snap.Entries[0].Points != 0 {
+			if snap.Mode != "apply" || snap.Model != smartexternal.RelativeModel || snap.RequestPolicy != nil || len(snap.Entries) != 1 || snap.Entries[0].Points != 0 {
 				t.Errorf("unexpected active snapshot: %+v", snap)
 			}
 			controller.Revision, controller.Model, controller.Mode, controller.Applied = snap.Revision, snap.Model, snap.Mode, true
@@ -216,5 +216,23 @@ func TestRelativePublisherAppliesOnlyAcknowledgedModel(t *testing.T) {
 	controller.SupportedModels = []string{smartexternal.RelativeModel}
 	if got := pub.Publish(context.Background(), client, dir, w.At); got.State != "published" || !got.Applied || got.Revision != 1 {
 		t.Fatal(got)
+	}
+}
+
+func TestRequestPolicyAcknowledgement(t *testing.T) {
+	snapshot := smartexternal.Snapshot{Mode: "apply", Model: smartexternal.RelativeModel, Identity: rewardIdentity(), Revision: 1, RequestPolicy: defaultRequestPolicy()}
+	ack := smartexternal.Status{SchemaVersion: 1, Mode: snapshot.Mode, Model: snapshot.Model, Applied: true,
+		Identity: snapshot.Identity, Revision: snapshot.Revision, SupportsRequestPolicy: true}
+	for _, tc := range []struct {
+		version string
+		ok      bool
+	}{
+		{"", false}, {"unknown-version", false}, {smartexternal.RequestPolicyVersion, true},
+	} {
+		ack.RequestPolicyVersion = tc.version
+		_, err := acknowledgeRewardSnapshot(mihomoapi.Response{JSON: ack}, snapshot)
+		if (err == nil) != tc.ok {
+			t.Errorf("revision accepted with acknowledged policy %q: %v", tc.version, err)
+		}
 	}
 }

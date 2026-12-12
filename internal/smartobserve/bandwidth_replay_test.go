@@ -46,11 +46,11 @@ func TestBandwidthReplayComparesModelsAtSameClockWithoutRequiringDecision(t *tes
 		t.Fatal(err)
 	}
 	comparison := r.BandwidthComparison
-	if comparison.Clocks != 3 || len(comparison.Frames) != 3 || len(comparison.Models) != 6 || comparison.CandidateWinnerChanges != nil || r.RecordedReference.CompleteDecisions != 1 {
+	if comparison.Clocks != 3 || len(comparison.Frames) != 3 || len(comparison.Models) != 4+len(bandwidthHistoryModels) || comparison.CandidateWinnerChanges != nil || r.RecordedReference.CompleteDecisions != 1 {
 		t.Fatal(comparison)
 	}
 	old := replayExit(comparison.Frames[0], snapshot.Identity, "tcp", "A", "smart", "app")
-	if old == nil || !old.RecordedRelativeDecision || old.Scores[smartexternal.RelativeModel].Points <= .16 || old.Scores[bandwidthModel] != nil {
+	if old == nil || !old.RecordedRelativeDecision || old.Scores[smartexternal.RelativeModel].Points <= .16 || old.Scores[bandwidthModel] != nil || old.Scores[bandwidthTieredDecayModel] != nil {
 		t.Fatalf("legacy formula was not recomputed or an unknown bandwidth score became zero: %+v", old)
 	}
 	id := capabilityScope().Identity
@@ -65,7 +65,7 @@ func TestBandwidthReplayComparesModelsAtSameClockWithoutRequiringDecision(t *tes
 		t.Fatalf("missing sustained evidence: %+v", c)
 	}
 	neutral := replayExit(comparison.Frames[1], id, "tcp", "zero", "smart", "app")
-	if neutral == nil || neutral.Scores[smartexternal.RelativeModel] != nil || neutral.Scores[bandwidthModel].Points != 0 {
+	if neutral == nil || neutral.Scores[smartexternal.RelativeModel] != nil || neutral.Scores[bandwidthModel].Points != 0 || neutral.Scores[bandwidthTieredDecayModel].Points != 0 {
 		t.Fatalf("an observed zero was replaced with missing: %+v", neutral)
 	}
 	if comparison.BandwidthPositiveWithoutDecision == 0 || comparison.StrongestBandwidthWithoutDecision == nil || comparison.StrongestBandwidthWithoutDecision.ExitID != bulk.ExitID {

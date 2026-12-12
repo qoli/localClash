@@ -38,33 +38,36 @@ type ReplayRow struct {
 }
 
 type ReplayResult struct {
-	ObservedRankChangedAll   int              `json:"observed_rank_changed_all"`
-	LookbackDecisionsUsed    int              `json:"lookback_decisions_used"`
-	CompleteAuditSnapshots   int              `json:"complete_audit_snapshots"`
-	IncompleteAuditSnapshots int              `json:"incomplete_audit_snapshots"`
-	DecisionsWithoutManifest int              `json:"decisions_without_manifest"`
-	AuditSnapshots           []ReplaySnapshot `json:"audit_snapshots,omitempty"`
-	SkippedUncomparedEntries *int             `json:"skipped_uncompared_entries"`
-	SchemaVersion            int              `json:"schema_version"`
-	InputMode                string           `json:"input_mode"`
-	Since                    time.Time        `json:"since,omitzero"`
-	Until                    time.Time        `json:"until,omitzero"`
-	DecisionRecords          int              `json:"decision_records"`
-	CompleteDecisions        int              `json:"complete_decisions"`
-	IncompleteDecisions      int              `json:"incomplete_decisions"`
-	SelectedReceipts         int              `json:"selected_receipts"`
-	ReceiptsWithEvidence     int              `json:"receipts_with_evidence"`
-	MultiPeerDecisions       int              `json:"multi_peer_decisions"`
-	ChangedScores            int              `json:"changed_scores"`
-	ReconstructionMismatches int              `json:"reconstruction_mismatches"`
-	MaxScoreDifference       float64          `json:"max_score_difference"`
-	ChangeReasons            map[string]int   `json:"change_reasons"`
-	CurrentRankChanged       int              `json:"observed_current_rank_changed"`
-	CandidateWinnerChanges   *int             `json:"candidate_winner_changes"`
-	ArchiveGaps              int              `json:"archive_gap_records"`
-	TrafficParts             int              `json:"traffic_parts"`
-	Rows                     []ReplayRow      `json:"rows,omitempty"`
-	Limitations              []string         `json:"limitations"`
+	RequestPolicyNative      map[string]int         `json:"request_policy_native_by_purpose,omitempty"`
+	ObservedRankChangedAll   int                    `json:"observed_rank_changed_all"`
+	LookbackDecisionsUsed    int                    `json:"lookback_decisions_used"`
+	CompleteAuditSnapshots   int                    `json:"complete_audit_snapshots"`
+	IncompleteAuditSnapshots int                    `json:"incomplete_audit_snapshots"`
+	DecisionsWithoutManifest int                    `json:"decisions_without_manifest"`
+	AuditSnapshots           []ReplaySnapshot       `json:"audit_snapshots,omitempty"`
+	SkippedUncomparedEntries *int                   `json:"skipped_uncompared_entries"`
+	SchemaVersion            int                    `json:"schema_version"`
+	InputMode                string                 `json:"input_mode"`
+	Since                    time.Time              `json:"since,omitzero"`
+	Until                    time.Time              `json:"until,omitzero"`
+	DecisionRecords          int                    `json:"decision_records"`
+	CompleteDecisions        int                    `json:"complete_decisions"`
+	IncompleteDecisions      int                    `json:"incomplete_decisions"`
+	SelectedReceipts         int                    `json:"selected_receipts"`
+	ReceiptsWithEvidence     int                    `json:"receipts_with_evidence"`
+	MultiPeerDecisions       int                    `json:"multi_peer_decisions"`
+	ChangedScores            int                    `json:"changed_scores"`
+	ReconstructionMismatches int                    `json:"reconstruction_mismatches"`
+	MaxScoreDifference       float64                `json:"max_score_difference"`
+	ChangeReasons            map[string]int         `json:"change_reasons"`
+	CurrentRankChanged       int                    `json:"observed_current_rank_changed"`
+	CandidateWinnerChanges   *int                   `json:"candidate_winner_changes"`
+	ArchiveGaps              int                    `json:"archive_gap_records"`
+	TrafficParts             int                    `json:"traffic_parts"`
+	SelectionOutcomes        SelectionOutcomeReport `json:"selection_outcomes"`
+	RequestImpact            *RequestImpact         `json:"request_impact,omitempty"`
+	Rows                     []ReplayRow            `json:"rows,omitempty"`
+	Limitations              []string               `json:"limitations"`
 }
 
 // Score replay consumes the recorded comparison set at exactly its original
@@ -161,6 +164,14 @@ func readReplayArchive(dir string, fn func(logarchive.Record, string) error) err
 }
 
 func ReplayRewards(dir, servicesDir string, options ReplayOptions) (ReplayResult, error) {
+	return replayRewards(dir, servicesDir, options, nil)
+}
+
+func replayRewardsWithTraffic(dir, servicesDir string, options ReplayOptions, traffic []Event) (ReplayResult, error) {
+	return replayRewards(dir, servicesDir, options, &traffic)
+}
+
+func replayRewards(dir, servicesDir string, options ReplayOptions, outcomeTraffic *[]Event) (ReplayResult, error) {
 	out := ReplayResult{SchemaVersion: 1, InputMode: "recorded_snapshot_clock", Since: options.Since, Until: options.Until,
 		ChangeReasons: map[string]int{}, Limitations: []string{
 			"score differences are not actual native race winner changes or proof of application improvement",
@@ -176,6 +187,10 @@ func ReplayRewards(dir, servicesDir string, options ReplayOptions) (ReplayResult
 	var traffic []Event
 	receipts := map[string][]Event{}
 	var revocations []Event
+	var applied []Event
+	seenNative := map[string]bool{}
+	var gaps []time.Time
+	var archiveEnd time.Time
 	inRange := func(at time.Time) bool {
 		return (options.Since.IsZero() || !at.Before(options.Since)) && (options.Until.IsZero() || at.Before(options.Until))
 	}
@@ -183,8 +198,14 @@ func ReplayRewards(dir, servicesDir string, options ReplayOptions) (ReplayResult
 		return (options.Since.IsZero() || !at.Before(options.Since.Add(-smartexternal.Lifetime))) && (options.Until.IsZero() || at.Before(options.Until))
 	}
 	err := readReplayArchive(dir, func(record logarchive.Record, source string) error {
-		if record.Kind == "gap" && inRange(record.ReceivedAt) {
-			out.ArchiveGaps++
+		if record.ReceivedAt.After(archiveEnd) {
+			archiveEnd = record.ReceivedAt
+		}
+		if record.Kind == "gap" {
+			gaps = append(gaps, record.ReceivedAt)
+			if inRange(record.ReceivedAt) {
+				out.ArchiveGaps++
+			}
 		}
 		if options.Reconstruct && !options.Until.IsZero() && !record.ReceivedAt.Before(options.Until) {
 			return nil
@@ -216,13 +237,25 @@ func ReplayRewards(dir, servicesDir string, options ReplayOptions) (ReplayResult
 		if e.Manifest != nil && !options.Reconstruct && inLookback(e.At) {
 			manifests = append(manifests, *e.Manifest)
 		}
+		// A native handoff is a ranking observation without a selected exit.
+		// It cannot be joined to traffic or counted as an applied receipt.
+		if e.Event == "external_reward_observed" && inRange(e.At) && isRequestPolicyHandoff(*e) && !seenNative[e.ID] {
+			seenNative[e.ID] = true
+			if out.RequestPolicyNative == nil {
+				out.RequestPolicyNative = map[string]int{}
+			}
+			out.RequestPolicyNative[e.ExternalReward.RequestPurpose]++
+		}
 		if e.ExternalReward != nil && e.Event == "external_reward_selected" && inRange(e.At) {
 			out.SelectedReceipts++
 			key := decisionKey(smartexternal.Identity{RuntimeID: e.RuntimeID, ConfigurationID: e.ConfigurationID, CoreVersion: e.CoreVersion}, e.ExternalReward.Revision, e.ExternalReward.EntryID)
 			receipts[key] = append(receipts[key], *e)
 			if c := e.ExternalReward.SelectionComparison; c != nil && c.RankChanged {
 				out.ObservedRankChangedAll++
-				if e.ExternalReward.WinnerRecheck == "relative_advantage" && e.ExternalReward.Applied && !c.Trial {
+			}
+			if isAppliedSelection(*e) {
+				applied = append(applied, *e)
+				if c := e.ExternalReward.SelectionComparison; c != nil && c.RankChanged {
 					out.CurrentRankChanged++
 				}
 			}
@@ -239,6 +272,32 @@ func ReplayRewards(dir, servicesDir string, options ReplayOptions) (ReplayResult
 	if err != nil {
 		return out, err
 	}
+	selections := appliedSelectionReceipts(applied)
+	outcomes := newSelectionOutcomeCollector(selections, len(applied)-len(selections), gaps, archiveEnd, options.Until)
+	if options.Reconstruct {
+		outcomeTraffic = &traffic
+	}
+	if len(outcomes.byRuntime) != 0 {
+		if outcomeTraffic != nil {
+			for _, e := range *outcomeTraffic {
+				outcomes.addTraffic(e)
+			}
+		} else if err := readReplayArchive(dir, func(record logarchive.Record, source string) error {
+			if record.Kind != "log" || (!options.Until.IsZero() && !record.ReceivedAt.Before(options.Until)) || !strings.Contains(record.Message, TrafficPrefix) {
+				return nil
+			}
+			e, err := Parse(record.Message, record.ReceivedAt, source, "")
+			if err != nil {
+				outcomes.report.UnreadableParts++
+			} else if e != nil {
+				outcomes.addTraffic(*e)
+			}
+			return nil
+		}); err != nil {
+			return out, err
+		}
+	}
+	out.SelectionOutcomes = outcomes.finish(options.IncludeRows)
 	if options.Reconstruct {
 		out.InputMode = "reconstructed_30s_receipt_clock"
 		out.Limitations = append(out.Limitations,
@@ -321,6 +380,7 @@ func ReplayRewards(dir, servicesDir string, options ReplayOptions) (ReplayResult
 			out.Rows = append(out.Rows, row)
 		}
 	}
+	out.RequestImpact = replayRequestImpact(selections)
 	return out, nil
 }
 

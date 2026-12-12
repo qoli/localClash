@@ -132,6 +132,7 @@ func externalRewardPolicy(ctx context.Context, home, config string, requested *b
 	if configured {
 		snapshot.Model, snapshot.Mode = smartexternal.RelativeModel, "apply"
 	}
+	snapshot.RequestPolicy = requestPolicyForSnapshot(snapshot.Mode, controller)
 	reply, err = client.Request(ctx, mihomoapi.RequestOptions{Method: http.MethodPut, Path: smartexternal.Path, Body: snapshot})
 	if err != nil {
 		status.Runtime = "controller_error"

@@ -26,7 +26,7 @@ func TestBandwidthPublisherSingleDeliveryFloorAndReplay(t *testing.T) {
 		t.Fatal(err)
 	}
 	controller := smartexternal.Status{SchemaVersion: 1, Model: smartexternal.RelativeModel, Mode: "apply", Applied: true,
-		Identity: smartexternal.Identity{RuntimeID: "runtime", ConfigurationID: "configuration", CoreVersion: "test-core"}, SupportedModels: []string{smartexternal.RelativeModel}}
+		Identity: smartexternal.Identity{RuntimeID: "runtime", ConfigurationID: "configuration", CoreVersion: "test-core"}, SupportedModels: []string{smartexternal.RelativeModel}, SupportsRequestPolicy: true}
 	snapshots := make(chan smartexternal.Snapshot, 1)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != smartexternal.Path {
@@ -40,6 +40,9 @@ func TestBandwidthPublisherSingleDeliveryFloorAndReplay(t *testing.T) {
 				t.Error(err)
 			}
 			controller.Revision = snapshot.Revision
+			if snapshot.RequestPolicy != nil {
+				controller.RequestPolicyVersion = snapshot.RequestPolicy.Version
+			}
 			snapshots <- snapshot
 		}
 		json.NewEncoder(w).Encode(controller)
@@ -57,6 +60,9 @@ func TestBandwidthPublisherSingleDeliveryFloorAndReplay(t *testing.T) {
 			t.Fatalf("audit %d: %+v", i, status)
 		}
 		snapshot := <-snapshots
+		if snapshot.RequestPolicy == nil || status.RequestPolicyVersion != smartexternal.RequestPolicyVersion || status.Manifest.RequestPolicyVersion != status.RequestPolicyVersion {
+			t.Fatalf("missing acknowledged policy: snapshot %+v, status %q, manifest %+v", snapshot.RequestPolicy, status.RequestPolicyVersion, status.Manifest)
+		}
 		decision := status.Decisions[0]
 		msg, err := decisionMessage(decision)
 		if err != nil {

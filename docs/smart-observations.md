@@ -324,7 +324,7 @@ observe 快照只提供觀測資料，對應連線回執的 `applied` 為 false�
 ## 參與選路的帶寬加分
 
 Host 是裁判出口品質的取證依據，出口權重不要求請求 Host 與取證 Host 相同。
-沿用既有權重 API、relative_bandwidth_v1 與 JSON 格式；來源、Host、地址家族及
+沿用既有權重 API 與 `relative_bandwidth_v1` 快照，來源、Host、地址家族及
 完整鏈繼續保留在證據中，供評分與精確撤銷。新連線在原分流合資格的候選中按出口
 及協定取分，不匹配評分的 Host、來源、地址家族或上層網站群組；不同 Host 的多份
 證據取該出口當下最佳有效分，不累加，不刷新原時效。
@@ -355,6 +355,35 @@ Mihomo 接受的 apply 快照格式。兩者的版本獨立，Mihomo 不讀取�
    原本的輪試資格及手動固定語意保留。門檻只在產生快照時檢查，核心會在兩次發布間
    繼續衰減，讀回值可能暫時低於 2%。缺乏下載需求的證據不會扣分。已確認的同範圍撤銷
    使舊證據失效，恢復須有新交付。沒有把歷史峰值重發為新實績。
+
+### 請求用途與倍率 request_purpose_v1
+
+只有控制器宣告 `supports_request_policy=true` 時，localClash 才在 apply 快照中附上
+`request_policy`。核心驗證整份快照後原子替換，ACK 的 `request_policy_version`
+必須與發布版本相符。舊核心不接收新欄位，沒有規則的快照保留全額加分。
+支援與否、實際接收的策略版本、持久開關和單次選線的 `applied` 各自獨立。
+
+核心先依出口與協定取得最佳有效證據，再套用本次請求的用途倍率。
+候選權重為 `原生權重 × (1 + 有效加分 × 用途倍率)`。例如出口加分 8%，
+下載使用 8%，一般請求使用 4%，通訊使用 2%。發布的 2% 門檻只在縮放前檢查。
+原生候選資格、輪試預算、手動固定、撤銷及到期時間均維持原義。
+
+| 內建請求用途 | 保留的加分 | 匹配依據 |
+|---|---:|---|
+| 下載、影片 | 100% | 明確封裝檔或媒體 Host，以及 GitHub 群組內的 Azure Blob |
+| 通訊、延遲敏感 | 25% | 明確控制通道、API 及 Telegram API／Web 等規則 |
+| 一般或用途未知 | 50% | 其餘目的地，含只有 IP 的請求 |
+
+規則來自 localClash 內建表。精確域名優先，再取最長的整段域名後綴。
+相同域名與匹配方式下優先採用符合的群組限定，由 Smart 往外找最近的群組。
+這些提示不會擴大頻寬取證名單，離線輸入也不會寫進正式快照。
+
+成功回執上的 `request_purpose`、`request_factor`、`request_policy_version` 對應當次請求。
+`effective_points` 已包含倍率。比較同批候選的 `unweighted_first`、`full_reward_first`
+及 `weighted_first` 可分別核對原生排序、全額加分排序和實際倍率排序。
+若降權讓原生路徑接手，額外的 `external_reward_observed` 以
+`winner_recheck=request_policy_native` 記錄撥號前的變化，鏈中只有群組。
+這類紀錄沒有選中出口，回放時單列於 `request_policy_native_by_purpose`。
 
 ### 舊相對公式與選路邊界
 
@@ -428,6 +457,19 @@ localclash logs replay-rewards --archive-dir /path/to/offline-archive-copy --eve
 `observed_current_rank_changed` 只描述原回執；缺完整原生候選權重及資格，
 其中只計普通 `relative_advantage`；`observed_rank_changed_all` 另外包含輪試／fallback。
 `candidate_winner_changes` 為 null，不能把變分、排名翻轉或離線試算當作應用效益。
+
+`logs replay-rewards` 的 `request_impact.by_purpose` 固定歷史成功出口，依當前內建規則試算。
+只統計去重後的普通加分回執，排除輪試和撥號後改走其他出口的情況。
+舊回執按全額計算，新回執先還原原有倍率，避免重複縮放。倍率資料無法還原時列為
+`unusable_receipts`。`recorded_full_rank_changes` 僅涵蓋有全額首名可比較的回執，
+沒有比較紀錄時無法推算新排名。
+
+`selection_outcomes` 分別統計選線後 30、60 秒內，身份、來源、目的地、協定與有序鏈
+相同的完整流量窗口。先驗證整批分片，再依配置分組。僅納入完整落在區間內且時長
+0.9 至 1.1 秒的樣本，同範圍下一次實套即截斷，避免重複累計。同一時刻無法分辨
+歸屬的區間不計入。兩個時距各自統計，不能相加。以 `--events` 檢視逐筆覆蓋、
+截斷及已知日誌缺口。沒有可用窗口時總量為 null，只有觀測到零傳輸才標記零。
+同範圍可能同時有其他連線，下載量無法單獨歸因到該次選線。
 回放回讀起點之前一個 lifetime，供區間內請求關聯仍有效的舊快照；
 `lookback_only` 列不混入區間內快照的變分計數。`complete_audit_snapshots`／
 `incomplete_audit_snapshots` 以實際見到的摘要對帳，沒有摘要的完整 entry 另列，
@@ -673,6 +715,12 @@ runtime、配置、核心版本、協定和有序代理鏈取各模型最高分�
 另對照三角色影子分、新版帶寬分與三種歷史半衰期。各項使用 0 到 1 的加分比例。
 `last` 提供最後一幀，加上 `--events` 可查看逐幀輸出。該命令使用指定的離線角色表，
 要對照正式發布的取證資格，請使用內建預設。無有效輸入時為 null，合格觀測未達標為 0。
+
+離線模型 `bandwidth_tiered_decay_v1` 將 1、5、10 個正向窗口分別套用 120、150、
+180 秒半衰期，維持五分鐘硬到期及原始證據時鐘。正式模型仍固定 120 秒。
+兩者的 `relative_bonus_coverage` 分開計算新鮮證據、同範圍同級別的其他出口、
+可比較對手和帶來淨加分的對手。一份證據跨多個時鐘會重複計入，獲加成時
+`evidence.peer` 可核對對手的範圍、速率及時鐘。
 
 歷史試算最多回讀兩小時的絕對交付實績，取原始絕對分的 25%，分別用 15、30、60 分鐘
 半衰期從原始證據時計算，與有效的短期分擇高。不延長對手加成，已確認的同範圍劣化

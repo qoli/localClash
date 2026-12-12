@@ -11,12 +11,18 @@ import (
 )
 
 const (
-	bandwidthHistoryLifetime = 2 * time.Hour
-	bandwidthHistoryWeight   = 0.25
-	capabilityReplayModel    = "capability_roles_v1"
+	bandwidthHistoryLifetime  = 2 * time.Hour
+	bandwidthHistoryWeight    = 0.25
+	capabilityReplayModel     = "capability_roles_v1"
+	bandwidthTieredDecayModel = "bandwidth_tiered_decay_v1"
 )
 
 var bandwidthReplayThresholds = [...]float64{0, .005, .01, .02}
+var bandwidthTieredHalfLives = map[int]time.Duration{
+	1:  smartexternal.HalfLife,
+	5:  150 * time.Second,
+	10: 3 * time.Minute,
+}
 var bandwidthHistoryModels = [...]struct {
 	name     string
 	halfLife time.Duration
@@ -42,12 +48,22 @@ type BandwidthReplayComparison struct {
 }
 
 type BandwidthReplayModel struct {
-	Model      string                     `json:"model"`
-	HalfLife   string                     `json:"half_life"`
-	Missing    int                        `json:"missing"`
-	Neutral    int                        `json:"zero"`
-	Positive   int                        `json:"positive"`
-	Thresholds []BandwidthReplayThreshold `json:"publication_thresholds"`
+	Model                 string                       `json:"model"`
+	HalfLife              string                       `json:"half_life,omitempty"`
+	HalfLifeByTicks       map[int]string               `json:"half_life_by_ticks,omitempty"`
+	Missing               int                          `json:"missing"`
+	Neutral               int                          `json:"zero"`
+	Positive              int                          `json:"positive"`
+	Thresholds            []BandwidthReplayThreshold   `json:"publication_thresholds"`
+	RelativeBonusCoverage *BandwidthReplayPeerCoverage `json:"relative_bonus_coverage,omitempty"`
+}
+
+type BandwidthReplayPeerCoverage struct {
+	FreshProofObservations            int `json:"fresh_proof_clock_observations"`
+	WithAlternateExit                 int `json:"with_alternate_exit_in_scope_and_tier"`
+	WithComparablePeer                int `json:"with_comparable_peer"`
+	WithRelativeBonus                 int `json:"with_positive_net_bonus"`
+	ExitObservationsWithRelativeBonus int `json:"positive_exit_clock_observations_with_bonus"`
 }
 
 type BandwidthReplayThreshold struct {
@@ -78,20 +94,28 @@ type BandwidthReplayScore struct {
 }
 
 type BandwidthReplayEvidence struct {
-	ID                    string    `json:"id"`
-	Start                 time.Time `json:"start"`
-	At                    time.Time `json:"at"`
-	SourceClock           time.Time `json:"source_evidence_at"`
-	ReceivedAt            time.Time `json:"received_at"`
-	ScoreClock            time.Time `json:"score_evidence_at"`
-	Hosts                 []string  `json:"hosts"`
-	EventIDs              []string  `json:"event_ids"`
-	Ticks                 int       `json:"ticks"`
-	DownloadBytes         int64     `json:"download_bytes"`
-	BytesPerSecond        float64   `json:"bytes_per_second"`
-	ScoringBytesPerSecond float64   `json:"scoring_bytes_per_second"`
-	RawPoints             float64   `json:"raw_points"`
-	RelativeBonus         float64   `json:"relative_bonus,omitempty"`
+	ID                    string               `json:"id"`
+	Start                 time.Time            `json:"start"`
+	At                    time.Time            `json:"at"`
+	SourceClock           time.Time            `json:"source_evidence_at"`
+	ReceivedAt            time.Time            `json:"received_at"`
+	ScoreClock            time.Time            `json:"score_evidence_at"`
+	Hosts                 []string             `json:"hosts"`
+	EventIDs              []string             `json:"event_ids"`
+	Ticks                 int                  `json:"ticks"`
+	DownloadBytes         int64                `json:"download_bytes"`
+	BytesPerSecond        float64              `json:"bytes_per_second"`
+	ScoringBytesPerSecond float64              `json:"scoring_bytes_per_second"`
+	RawPoints             float64              `json:"raw_points"`
+	RelativeBonus         float64              `json:"relative_bonus,omitempty"`
+	Peer                  *BandwidthReplayPeer `json:"peer,omitempty"`
+}
+
+type BandwidthReplayPeer struct {
+	ID                    string        `json:"id"`
+	Scope                 DeliveryScope `json:"evidence_scope"`
+	SourceClock           time.Time     `json:"source_evidence_at"`
+	ScoringBytesPerSecond float64       `json:"scoring_bytes_per_second"`
 }
 
 type BandwidthReplayExample struct {
@@ -174,23 +198,32 @@ func newBandwidthReplay(events, gaps, withdrawals []Event, decisions []ReplayRow
 				"each score is the maximum eligible score for the same exit at the given clock after the report filters; null means missing and zero is a neutral observation",
 				"threshold counts cover positive exit-clock observations at or above the minimum; they do not count controller updates or requests",
 				"the relative model is recomputed from available traffic; archived relative decisions are an independent coverage reference for the report interval",
+				"the tiered decay model uses the same demonstrations, peer matching and five-minute expiry as the fresh bandwidth model. Each proof retains its original evidence clock",
+				"relative bonus coverage counts fresh demonstrations matching the report filter at each clock, including proofs below the publication threshold",
 				"historical variants take the larger of the fresh bandwidth score and the decayed absolute proof; relative bonuses expire on their fresh clock",
 				"the archive does not establish native winner changes or application outcomes",
 			},
 		},
 	}
-	addModel := func(name string, halfLife time.Duration) {
-		model := BandwidthReplayModel{Model: name, HalfLife: halfLife.String()}
+	addModel := func(model BandwidthReplayModel) {
 		for _, minimum := range bandwidthReplayThresholds {
 			model.Thresholds = append(model.Thresholds, BandwidthReplayThreshold{MinimumPoints: minimum})
 		}
 		r.report.Models = append(r.report.Models, model)
 	}
-	addModel(smartexternal.RelativeModel, smartexternal.HalfLife)
-	addModel(capabilityReplayModel, smartexternal.HalfLife)
-	addModel(bandwidthModel, smartexternal.HalfLife)
+	addModel(BandwidthReplayModel{Model: smartexternal.RelativeModel, HalfLife: smartexternal.HalfLife.String()})
+	addModel(BandwidthReplayModel{Model: capabilityReplayModel, HalfLife: smartexternal.HalfLife.String()})
+	addModel(BandwidthReplayModel{Model: bandwidthModel, HalfLife: smartexternal.HalfLife.String(), RelativeBonusCoverage: &BandwidthReplayPeerCoverage{}})
+	tiered := BandwidthReplayModel{
+		Model: bandwidthTieredDecayModel, HalfLifeByTicks: map[int]string{},
+		RelativeBonusCoverage: &BandwidthReplayPeerCoverage{},
+	}
+	for ticks, halfLife := range bandwidthTieredHalfLives {
+		tiered.HalfLifeByTicks[ticks] = halfLife.String()
+	}
+	addModel(tiered)
 	for _, model := range bandwidthHistoryModels {
-		addModel(model.name, model.halfLife)
+		addModel(BandwidthReplayModel{Model: model.name, HalfLife: model.halfLife.String()})
 	}
 	for _, row := range decisions {
 		if !row.LookbackOnly && row.ScoringModel != bandwidthModel && (row.Snapshot == nil || row.Snapshot.ScoringModel == "" || row.Snapshot.ScoringModel == smartexternal.RelativeModel) {
@@ -311,6 +344,7 @@ func (r *bandwidthReplay) addFrame(frame ShadowQuality, in shadowInputs, f Filte
 					id := smartexternal.Identity{RuntimeID: e.Traffic.RuntimeID, ConfigurationID: e.Traffic.ConfigurationID, CoreVersion: e.CoreVersion}
 					row := rowFor(id, e.Network, e.Traffic.Chains)
 					row.set(bandwidthModel, BandwidthReplayScore{})
+					row.set(bandwidthTieredDecayModel, BandwidthReplayScore{})
 					for _, model := range bandwidthHistoryModels {
 						row.set(model.name, BandwidthReplayScore{})
 					}
@@ -325,10 +359,19 @@ func (r *bandwidthReplay) addFrame(frame ShadowQuality, in shadowInputs, f Filte
 	base = slices.DeleteFunc(base, func(c BandwidthCandidate) bool {
 		return crossesShadowGap(c.Evidence.Start, c.Evidence.At, r.gaps)
 	})
-	fresh := scoreBandwidthCandidates(base, now)
-	for _, c := range fresh {
-		if c.Points > 0 && scopeMatchesFilter(c.scope(), c.Hosts[0], f) {
-			rowFor(c.Identity, c.Network, c.Chains).set(bandwidthModel, bandwidthReplayScoreFor(c, c.Points, false))
+	var fresh []BandwidthCandidate
+	for _, model := range r.report.Models {
+		if model.RelativeBonusCoverage == nil {
+			continue
+		}
+		ranked := scoreReplayBandwidthCandidates(base, now, f, model)
+		if model.Model == bandwidthModel {
+			fresh = ranked
+		}
+		for _, c := range ranked {
+			if c.Points > 0 && scopeMatchesFilter(c.scope(), c.Hosts[0], f) {
+				rowFor(c.Identity, c.Network, c.Chains).set(model.Model, bandwidthReplayScoreFor(c, c.Points, false))
+			}
 		}
 	}
 	allowed := slices.DeleteFunc(base, func(c BandwidthCandidate) bool { return r.failed(c) })
@@ -375,11 +418,37 @@ func (r *bandwidthReplay) addFrame(frame ShadowQuality, in shadowInputs, f Filte
 	r.summarize(now, rows)
 }
 
+func scoreReplayBandwidthCandidates(candidates []BandwidthCandidate, now time.Time, f Filter, model BandwidthReplayModel) []BandwidthCandidate {
+	var halfLives map[int]time.Duration
+	if model.Model == bandwidthTieredDecayModel {
+		halfLives = bandwidthTieredHalfLives
+	}
+	coverage := model.RelativeBonusCoverage
+	return rankBandwidthCandidates(candidates, now, halfLives, func(scope DeliveryScope, host string, alternative, comparable, bonus bool) {
+		if !scopeMatchesFilter(scope, host, f) {
+			return
+		}
+		coverage.FreshProofObservations++
+		if alternative {
+			coverage.WithAlternateExit++
+		}
+		if comparable {
+			coverage.WithComparablePeer++
+		}
+		if bonus {
+			coverage.WithRelativeBonus++
+		}
+	})
+}
+
 func bandwidthReplayScoreFor(c BandwidthCandidate, points float64, historical bool) BandwidthReplayScore {
 	scope := c.scope()
 	evidence := BandwidthReplayEvidence{ID: c.Evidence.ID, Start: c.Evidence.Start, At: c.Evidence.At, SourceClock: c.Evidence.EvidenceAt, ReceivedAt: c.Evidence.ReceivedAt,
 		ScoreClock: c.EvidenceAt, Hosts: c.Hosts, EventIDs: c.EventIDs, Ticks: c.Evidence.Ticks, DownloadBytes: c.Evidence.DownloadBytes,
 		BytesPerSecond: c.Evidence.BytesPerSecond, ScoringBytesPerSecond: c.ScoringBytesPerSecond, RawPoints: c.RawPoints, RelativeBonus: c.RelativeBonus}
+	if peer := c.Comparison; peer != nil {
+		evidence.Peer = &BandwidthReplayPeer{ID: peer.Evidence.ID, Scope: peer.Scope, SourceClock: peer.Evidence.EvidenceAt, ScoringBytesPerSecond: peer.ScoringBytesPerSecond}
+	}
 	return BandwidthReplayScore{Points: points, Historical: historical, Scope: &scope, Evidence: &evidence}
 }
 
@@ -483,6 +552,9 @@ func (r *bandwidthReplay) summarize(now time.Time, rows map[string]*BandwidthRep
 				model.Neutral++
 			} else {
 				model.Positive++
+				if model.RelativeBonusCoverage != nil && score.Evidence != nil && score.Evidence.Peer != nil {
+					model.RelativeBonusCoverage.ExitObservationsWithRelativeBonus++
+				}
 				for j := range model.Thresholds {
 					threshold := &model.Thresholds[j]
 					if score.Points >= threshold.MinimumPoints {

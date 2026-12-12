@@ -14,9 +14,10 @@ const DecisionManifestPrefix = "[LocalClashRewardSnapshot] "
 // The ACK describes a snapshot, not whether any individual request consumed
 // its score. Reconstructed clocks have no ACK and keep this state unknown.
 type DecisionManifest struct {
-	ScoringModel  string    `json:"scoring_model,omitempty"`
-	SchemaVersion int       `json:"schema_version"`
-	At            time.Time `json:"at"`
+	ScoringModel         string    `json:"scoring_model,omitempty"`
+	RequestPolicyVersion string    `json:"request_policy_version,omitempty"`
+	SchemaVersion        int       `json:"schema_version"`
+	At                   time.Time `json:"at"`
 	smartexternal.Identity
 	Model                              string `json:"model"`
 	Mode                               string `json:"mode"`
@@ -39,6 +40,9 @@ func makeDecisionManifest(advice AdviceResult, snapshot smartexternal.Snapshot, 
 		Mode: snapshot.Mode, BaseRevision: snapshot.BaseRevision, Revision: snapshot.Revision, AcceptedEntries: len(snapshot.Entries),
 		ExpectedParts: len(records), SnapshotAppliedAtAck: applied, PublicationBasis: basis,
 		RelativeAuditApplicable: snapshot.Mode == "apply" && snapshot.Model == smartexternal.RelativeModel}
+	if applied != nil && snapshot.RequestPolicy != nil {
+		m.RequestPolicyVersion = snapshot.RequestPolicy.Version
+	}
 	ids, current := map[string]bool{}, map[string]bool{}
 	for _, r := range records {
 		ids[r.DecisionID] = true

@@ -68,6 +68,10 @@ func newPolicyController(t *testing.T, home string, extended bool) (*policyContr
 			}
 			c.snapshots = append(c.snapshots, snapshot)
 			c.status.Model, c.status.Mode, c.status.Revision, c.status.AsOf = snapshot.Model, snapshot.Mode, snapshot.Revision, snapshot.AsOf
+			c.status.RequestPolicyVersion = ""
+			if snapshot.RequestPolicy != nil {
+				c.status.RequestPolicyVersion = snapshot.RequestPolicy.Version
+			}
 			if c.extended {
 				c.status.SnapshotMode = snapshot.Mode
 			} else {
@@ -117,10 +121,20 @@ func TestRewardPolicyOfflinePreferenceSurvives(t *testing.T) {
 }
 
 func TestRewardPolicyUsesExistingSnapshotAPI(t *testing.T) {
-	for _, extended := range []bool{false, true} {
-		t.Run(map[bool]string{false: "original", true: "published_extra_gate"}[extended], func(t *testing.T) {
+	for _, tc := range []struct {
+		name                            string
+		extended, supportsRequestPolicy bool
+	}{
+		{name: "original"},
+		{name: "published_extra_gate", extended: true},
+		{name: "request_purpose", extended: true, supportsRequestPolicy: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			home := t.TempDir()
-			controller, _, config := newPolicyController(t, home, extended)
+			controller, _, config := newPolicyController(t, home, tc.extended)
+			controller.mu.Lock()
+			controller.status.SupportsRequestPolicy = tc.supportsRequestPolicy
+			controller.mu.Unlock()
 			read := func(value *bool) RewardPolicyStatus {
 				t.Helper()
 				status, err := ExternalRewardPolicy(context.Background(), home, config, value)
@@ -154,7 +168,16 @@ func TestRewardPolicyUsesExistingSnapshotAPI(t *testing.T) {
 			if len(snapshots) != 3 || snapshots[1].Mode != "observe" || snapshots[2].Mode != "apply" {
 				t.Fatalf("mode transitions: %+v", snapshots)
 			}
-			if !extended && reloads != 0 {
+			for _, snapshot := range snapshots {
+				if tc.supportsRequestPolicy && snapshot.Mode == "apply" {
+					if snapshot.RequestPolicy == nil || snapshot.RequestPolicy.Version != smartexternal.RequestPolicyVersion {
+						t.Fatalf("apply switch did not publish the supported request policy: %+v", snapshot)
+					}
+				} else if snapshot.RequestPolicy != nil {
+					t.Fatalf("request policy sent outside a supporting apply snapshot: %+v", snapshot)
+				}
+			}
+			if !tc.extended && reloads != 0 {
 				t.Fatal("original Smart required the added endpoint")
 			}
 		})

@@ -17,6 +17,7 @@ import (
 
 type PublishStatus struct {
 	ScoringModel                      string                 `json:"scoring_model,omitempty"`
+	RequestPolicyVersion              string                 `json:"request_policy_version,omitempty"`
 	Manifest                          *DecisionManifest      `json:"-"`
 	DecisionEntriesWithoutComparisons int                    `json:"decision_entries_without_comparisons,omitempty"`
 	Decisions                         []DecisionRecord       `json:"-"`
@@ -149,6 +150,7 @@ func (p *RewardPublisher) publish(ctx context.Context, client *mihomoapi.Client,
 		out.ScoringModel = advice.ScoringModel
 		snapshot = advice.applySnapshot(controller.Identity, controller.Revision, advice.BandwidthRows)
 	}
+	snapshot.RequestPolicy = requestPolicyForSnapshot(snapshot.Mode, controller)
 	response, err = client.Request(ctx, mihomoapi.RequestOptions{Method: http.MethodPut, Path: smartexternal.Path, Body: snapshot})
 	if err != nil {
 		out.Error = err.Error()
@@ -164,6 +166,7 @@ func (p *RewardPublisher) publish(ctx context.Context, client *mihomoapi.Client,
 	out.State = "published"
 	out.Applied = rewardRuntimeApplied(ack)
 	out.Revision = ack.Revision
+	out.RequestPolicyVersion = ack.RequestPolicyVersion
 	out.Entries = len(snapshot.Entries)
 	out.LoadedBatches = advice.LoadedBatches
 	out.Decisions = p.decisions.record(advice, snapshot)
@@ -177,6 +180,13 @@ func acknowledgeRewardSnapshot(response mihomoapi.Response, snapshot smartextern
 	ack, err := decodeRewardStatus(response)
 	if err != nil || ack.Model != snapshot.Model || ack.Mode != snapshot.Mode || ack.Identity != snapshot.Identity || ack.Revision != snapshot.Revision {
 		return ack, errors.New("external reward controller did not acknowledge the requested runtime and revision")
+	}
+	var policyVersion string
+	if snapshot.RequestPolicy != nil {
+		policyVersion = snapshot.RequestPolicy.Version
+	}
+	if ack.RequestPolicyVersion != policyVersion || (policyVersion != "" && !ack.SupportsRequestPolicy) {
+		return ack, errors.New("external reward controller did not acknowledge the request policy version")
 	}
 	return ack, nil
 }

@@ -15,15 +15,18 @@ const ExternalRewardPrefix = "[SmartExternalReward] "
 var externalRevocationBucket = []byte("external_reward_revocations")
 
 type ExternalRewardObservation struct {
-	DecisionEvidence    *RewardDecision                    `json:"decision_evidence,omitempty"`
-	SelectionComparison *smartexternal.SelectionComparison `json:"selection_comparison,omitempty"`
-	Revision            uint64                             `json:"revision"`
-	EntryID             string                             `json:"entry_id"`
-	EffectivePoints     float64                            `json:"effective_points"`
-	Eligibility         string                             `json:"eligibility"`
-	Applied             bool                               `json:"applied"`
-	WinnerRecheck       string                             `json:"winner_recheck"`
-	Chains              []string                           `json:"chains,omitempty"`
+	DecisionEvidence     *RewardDecision                    `json:"decision_evidence,omitempty"`
+	SelectionComparison  *smartexternal.SelectionComparison `json:"selection_comparison,omitempty"`
+	Revision             uint64                             `json:"revision"`
+	EntryID              string                             `json:"entry_id"`
+	EffectivePoints      float64                            `json:"effective_points"`
+	RequestPurpose       string                             `json:"request_purpose,omitempty"`
+	RequestFactor        *float64                           `json:"request_factor,omitempty"`
+	RequestPolicyVersion string                             `json:"request_policy_version,omitempty"`
+	Eligibility          string                             `json:"eligibility"`
+	Applied              bool                               `json:"applied"`
+	WinnerRecheck        string                             `json:"winner_recheck"`
+	Chains               []string                           `json:"chains,omitempty"`
 }
 
 func parseExternalReward(raw string, received time.Time, source string) (*Event, error) {

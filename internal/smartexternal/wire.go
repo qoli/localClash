@@ -58,10 +58,11 @@ type Snapshot struct {
 	Model         string `json:"model"`
 	Mode          string `json:"mode"`
 	Identity
-	Revision     uint64    `json:"revision"`
-	BaseRevision uint64    `json:"base_revision"`
-	AsOf         time.Time `json:"as_of"`
-	Entries      []Entry   `json:"entries"`
+	Revision      uint64         `json:"revision"`
+	BaseRevision  uint64         `json:"base_revision"`
+	AsOf          time.Time      `json:"as_of"`
+	Entries       []Entry        `json:"entries"`
+	RequestPolicy *RequestPolicy `json:"request_policy,omitempty"`
 }
 
 type EvaluatedEntry struct {
@@ -77,13 +78,15 @@ type Status struct {
 	Mode          string `json:"mode"`
 	Applied       bool   `json:"applied"`
 	Identity
-	Revision        uint64           `json:"revision"`
-	AsOf            time.Time        `json:"as_of"`
-	EvaluatedAt     time.Time        `json:"evaluated_at"`
-	Entries         []EvaluatedEntry `json:"entries"`
-	Revocations     []Revocation     `json:"revocations"`
-	SupportedModels []string         `json:"supported_models,omitempty"`
-	ObservedMatches uint64           `json:"observed_matches"`
+	Revision              uint64           `json:"revision"`
+	AsOf                  time.Time        `json:"as_of"`
+	EvaluatedAt           time.Time        `json:"evaluated_at"`
+	Entries               []EvaluatedEntry `json:"entries"`
+	Revocations           []Revocation     `json:"revocations"`
+	SupportedModels       []string         `json:"supported_models,omitempty"`
+	ObservedMatches       uint64           `json:"observed_matches"`
+	SupportsRequestPolicy bool             `json:"supports_request_policy,omitempty"`
+	RequestPolicyVersion  string           `json:"request_policy_version,omitempty"`
 }
 
 func Effective(e Entry, asOf, now time.Time) float64 {
@@ -107,6 +110,7 @@ type SelectionComparison struct {
 	CachedNode             string `json:"cached_node,omitempty"`
 	CacheScopeAdvanced     bool   `json:"cache_scope_advanced"`
 	UnweightedFirst        string `json:"unweighted_first"`
+	FullRewardFirst        string `json:"full_reward_first,omitempty"`
 	WeightedFirst          string `json:"weighted_first"`
 	RankChanged            bool   `json:"rank_changed"`
 	PreferredNode          string `json:"preferred_node"`

@@ -268,6 +268,11 @@ func bandwidthDemonstration(p *bandwidthCandidateProfile, span []bandwidthTick, 
 }
 
 func scoreBandwidthCandidates(candidates []BandwidthCandidate, now time.Time) []BandwidthCandidate {
+	return rankBandwidthCandidates(candidates, now, nil, nil)
+}
+
+func rankBandwidthCandidates(candidates []BandwidthCandidate, now time.Time, tieredHalfLives map[int]time.Duration,
+	observePeer func(scope DeliveryScope, host string, hasAlternateExit, hasComparablePeer, hasBonus bool)) []BandwidthCandidate {
 	groups := map[string]map[string]*BandwidthCandidate{}
 	keys := make([]string, len(candidates))
 	for i := range candidates {
@@ -292,13 +297,22 @@ func scoreBandwidthCandidates(candidates []BandwidthCandidate, now time.Time) []
 			continue
 		}
 		var peer *BandwidthCandidate
-		for node, other := range groups[keys[i]] {
+		peers := groups[keys[i]]
+		for node, other := range peers {
 			if node != p.Chains[0] && comparableBandwidthEvidence(p.Evidence, other.Evidence) && strongerBandwidthPeer(other, peer) {
 				peer = other
 			}
 		}
+		halfLife := smartexternal.HalfLife
+		if tierHalfLife := tieredHalfLives[p.Evidence.Ticks]; tierHalfLife > 0 {
+			halfLife = tierHalfLife
+			p.Points = p.RawPoints * bandwidthDecayFactor(p.EvidenceAt, now, halfLife)
+		}
 		if peer != nil {
-			p = withBandwidthComparison(p, *peer, now)
+			p = withBandwidthComparison(p, *peer, now, halfLife)
+		}
+		if observePeer != nil {
+			observePeer(p.scope(), p.Hosts[0], len(peers) > 1, peer != nil, p.Comparison != nil)
 		}
 		old, ok := best[p.ID]
 		if !ok || p.Points > old.Points || p.Points == old.Points && (p.EvidenceAt.After(old.EvidenceAt) || p.EvidenceAt.Equal(old.EvidenceAt) && p.Evidence.ID < old.Evidence.ID) {
@@ -326,7 +340,7 @@ func comparableBandwidthEvidence(a, b DeliveryProof) bool {
 		float64(max(aDuration, bDuration)) <= 2*float64(min(aDuration, bDuration))
 }
 
-func withBandwidthComparison(own, peer BandwidthCandidate, now time.Time) BandwidthCandidate {
+func withBandwidthComparison(own, peer BandwidthCandidate, now time.Time, halfLife time.Duration) BandwidthCandidate {
 	a, b := own.ScoringBytesPerSecond, peer.ScoringBytesPerSecond
 	if a <= b {
 		return own
@@ -336,17 +350,23 @@ func withBandwidthComparison(own, peer BandwidthCandidate, now time.Time) Bandwi
 		return own
 	}
 	at := minTime(own.EvidenceAt, peer.EvidenceAt)
-	freshness, expires := deliveryFreshness(at, now)
 	bonus := bandwidthRelativeLimit * (a - b) / (a + b)
 	raw := own.RawPoints * (1 + bonus)
-	points := raw * freshness.Factor
+	points := raw * bandwidthDecayFactor(at, now, halfLife)
 	if points <= own.Points {
 		return own
 	}
 	own.RelativeBonus = bonus
 	own.Comparison = &BandwidthComparisonEvidence{Scope: peer.scope(), Evidence: peer.Evidence, ScoringBytesPerSecond: b}
-	own.EvidenceStart, own.EvidenceAt, own.ExpiresAt = start, at, expires
+	own.EvidenceStart, own.EvidenceAt, own.ExpiresAt = start, at, at.Add(smartexternal.Lifetime)
 	own.RawPoints, own.Points = raw, points
 	own.EventIDs = sortedUnique(append(slices.Clone(own.EventIDs), peer.EventIDs...))
 	return own
+}
+
+func bandwidthDecayFactor(at, now time.Time, halfLife time.Duration) float64 {
+	if at.IsZero() || now.Before(at) || !now.Before(at.Add(smartexternal.Lifetime)) {
+		return 0
+	}
+	return math.Exp2(-now.Sub(at).Seconds() / halfLife.Seconds())
 }
