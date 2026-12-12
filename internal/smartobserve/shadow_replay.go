@@ -41,6 +41,7 @@ type ShadowReplay struct {
 	Frames                 []ShadowQuality            `json:"frames,omitempty"`
 	RecordedReference      ReplayResult               `json:"recorded_relative_reference"`
 	ScoreComparison        CapabilityReplayComparison `json:"capability_score_comparison"`
+	BandwidthComparison    BandwidthReplayComparison  `json:"bandwidth_score_comparison"`
 	CandidateWinnerChanges *int                       `json:"candidate_winner_changes"`
 	Limitations            []string                   `json:"limitations"`
 }
@@ -63,20 +64,24 @@ func ReplayQuality(archive, inputsDir string, options ShadowReplayOptions) (Shad
 	if err != nil {
 		return out, err
 	}
-	var events, gaps, withdrawals []Event
+	var events, gaps, withdrawals, historyGaps, historyWithdrawals []Event
 	lookback := shadowLookback(options.Since)
+	historyLookback := options.Since.Add(-bandwidthHistoryLifetime - logarchive.SweepInterval)
 	err = readReplayArchive(archive, func(r logarchive.Record, source string) error {
 		if !r.ReceivedAt.Before(options.Until) {
 			return nil
 		}
-		if r.Kind == "gap" && !r.ReceivedAt.Before(lookback) {
+		if r.Kind == "gap" && !r.ReceivedAt.Before(historyLookback) {
 			e, err := finish(Event{SchemaVersion: SchemaVersion, Event: "gap", At: r.ReceivedAt,
 				TimeBasis: "received", Reason: fmt.Sprintf("%s; count=%d", r.Reason, r.Count)}, r.ReceivedAt, source)
 			if err != nil {
 				return err
 			}
 			e.ID = digest([]string{source, e.Event, e.OriginalAt})
-			gaps = append(gaps, e)
+			historyGaps = append(historyGaps, e)
+			if !r.ReceivedAt.Before(lookback) {
+				gaps = append(gaps, e)
+			}
 			if !r.ReceivedAt.Before(options.Since) {
 				out.ArchiveGaps++
 			}
@@ -91,8 +96,13 @@ func ReplayQuality(archive, inputsDir string, options ShadowReplayOptions) (Shad
 		if e != nil && e.Traffic != nil {
 			events = append(events, *e)
 		}
-		if e != nil && e.Revocation != nil && shadowSourceInRange(e.At, lookback, options.Until) {
-			withdrawals = append(withdrawals, *e)
+		if e != nil && e.Revocation != nil {
+			if shadowSourceInRange(e.At, lookback, options.Until) {
+				withdrawals = append(withdrawals, *e)
+			}
+			if shadowSourceInRange(e.At, historyLookback, options.Until) || e.Revocation.Until.After(historyLookback) {
+				historyWithdrawals = append(historyWithdrawals, *e)
+			}
 		}
 		return nil
 	})
@@ -101,11 +111,17 @@ func ReplayQuality(archive, inputsDir string, options ShadowReplayOptions) (Shad
 	}
 	filter := options.Filter
 	filter.Since, filter.Until = options.Since, options.Until
-	events, err = uniqueShadowTraffic(selectShadowTraffic(events, filter, options.Until))
+	historyTraffic, err := uniqueShadowTraffic(selectShadowTrafficFrom(events, historyLookback, options.Until, options.Until))
 	if err != nil {
 		return out, err
 	}
+	events = selectShadowTraffic(historyTraffic, filter, options.Until)
 	out.TrafficParts = len(events)
+	out.RecordedReference, err = ReplayRewards(archive, inputsDir, ReplayOptions{Since: options.Since, Until: options.Until, IncludeRows: true})
+	if err != nil {
+		return out, err
+	}
+	bandwidthReplay := newBandwidthReplay(historyTraffic, historyGaps, historyWithdrawals, out.RecordedReference.Rows, filter, options.IncludeFrames)
 	var history shadowHistory
 	index := 0
 	var received []Event
@@ -121,6 +137,7 @@ func ReplayQuality(archive, inputsDir string, options ShadowReplayOptions) (Shad
 		if err != nil {
 			return out, err
 		}
+		bandwidthReplay.addFrame(frame, in, filter)
 		frame.Changes = history.update(frame)
 		out.SnapshotCount++
 		out.Last = frame
@@ -135,10 +152,7 @@ func ReplayQuality(archive, inputsDir string, options ShadowReplayOptions) (Shad
 			tick = options.Until
 		}
 	}
-	out.RecordedReference, err = ReplayRewards(archive, inputsDir, ReplayOptions{Since: options.Since, Until: options.Until, IncludeRows: true})
-	if err != nil {
-		return out, err
-	}
+	out.BandwidthComparison = bandwidthReplay.report
 	out.ScoreComparison, err = compareCapabilityReplay(events, gaps, withdrawals, in, filter, out.RecordedReference.Rows, options.IncludeFrames)
 	if !options.IncludeFrames {
 		out.RecordedReference.Rows = nil
@@ -162,27 +176,34 @@ func shadowSourceInRange(at, since, until time.Time) bool {
 // when an earlier part arrived before the lookback receipt boundary. Availability
 // is checked separately at each evaluation clock, never inferred from membership.
 func selectShadowTraffic(events []Event, filter Filter, now time.Time) []Event {
-	since := shadowLookback(filter.Since)
+	return selectShadowTrafficFrom(events, shadowLookback(filter.Since), filter.Until, now)
+}
+
+func shadowBatchKey(e Event) string {
+	return digest([]any{e.CoreVersion, e.Traffic.RuntimeID, e.Traffic.BatchSequence})
+}
+
+func selectShadowTrafficFrom(events []Event, since, until, now time.Time) []Event {
 	selected := map[string]bool{}
 	visible := make([]Event, 0, len(events))
 	for _, e := range events {
-		if e.Traffic == nil || e.ReceivedAt.After(now) || e.At.After(now) || !filter.Until.IsZero() && !e.ReceivedAt.Before(filter.Until) {
+		if e.Traffic == nil || e.ReceivedAt.After(now) || e.At.After(now) || !until.IsZero() && !e.ReceivedAt.Before(until) {
 			continue
 		}
 		visible = append(visible, e)
-		key := digest([]any{e.CoreVersion, e.Traffic.RuntimeID, e.Traffic.BatchSequence})
-		if shadowSourceInRange(e.At, since, filter.Until) {
+		key := shadowBatchKey(e)
+		if shadowSourceInRange(e.At, since, until) {
 			selected[key] = true
 		}
 		for _, w := range e.Traffic.Windows {
-			if !w.At.After(now) && shadowSourceInRange(w.At, since, filter.Until) {
+			if !w.At.After(now) && shadowSourceInRange(w.At, since, until) {
 				selected[key] = true
 			}
 		}
 	}
 	out := make([]Event, 0, len(events))
 	for _, e := range visible {
-		if e.Traffic != nil && selected[digest([]any{e.CoreVersion, e.Traffic.RuntimeID, e.Traffic.BatchSequence})] {
+		if selected[shadowBatchKey(e)] {
 			out = append(out, e)
 		}
 	}

@@ -170,7 +170,7 @@ func relativeRewards(rows []AdviceRow, profiles map[string]*adviceProfile, now t
 		if r.Eligibility != "eligible" || len(r.Chains) < 2 {
 			continue
 		}
-		id := digest([]any{r.RuntimeID, r.ConfigurationID, r.CoreVersion, r.ServiceMapSHA256, r.SourceIP, r.Service, r.Network, r.AddressFamily, r.Chains})
+		id := rewardProfileID(r.Identity, r.ServiceMapSHA256, r.SourceIP, r.Service, r.Network, r.AddressFamily, r.Chains)
 		p := profiles[id]
 		if p == nil {
 			continue
@@ -257,10 +257,14 @@ func relativeRewards(rows []AdviceRow, profiles map[string]*adviceProfile, now t
 }
 
 func (r AdviceResult) RelativeSnapshot(identity smartexternal.Identity, base uint64) smartexternal.Snapshot {
+	return r.applySnapshot(identity, base, r.RelativeRows)
+}
+
+func (r AdviceResult) applySnapshot(identity smartexternal.Identity, base uint64, rows []AdviceRow) smartexternal.Snapshot {
 	s := r.Snapshot(identity, base)
 	s.Mode, s.Model = "apply", smartexternal.RelativeModel
 	s.Entries = []smartexternal.Entry{}
-	for _, row := range r.RelativeRows {
+	for _, row := range rows {
 		if row.Identity == identity && (row.Eligibility == "eligible" || row.Eligibility == "needs_comparison") && len(row.Chains) >= 2 {
 			s.Entries = append(s.Entries, row.Entry)
 		}

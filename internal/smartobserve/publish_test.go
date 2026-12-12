@@ -21,6 +21,14 @@ func TestDecisionLogOnlyAfterAckPreservesSavedApplyAndWirePayload(t *testing.T) 
 	now := timestamp(t, "2026-12-10T07:00:00+08:00")
 	batches, events := decisionInputs(t, now)
 	_, want := decisionAdvice(now, batches)
+	// www.figma.com has positive relative comparisons but is not a bandwidth
+	// judge. Keep the same scope and audit parts with no published advantage.
+	if len(want.Entries) != 3 {
+		t.Fatal("missing reference entries")
+	}
+	for i := range want.Entries {
+		want.Entries[i].Points, want.Entries[i].RawPoints = 0, 0
+	}
 	dir, home := t.TempDir(), t.TempDir()
 	putStoredEvents(t, dir, events...)
 	policy := filepath.Join(home, rewardPolicyFile)
@@ -45,7 +53,7 @@ func TestDecisionLogOnlyAfterAckPreservesSavedApplyAndWirePayload(t *testing.T) 
 			if puts == 1 && string(body) != string(desired) {
 				t.Errorf("audit changed accepted snapshot payload:\n%s\n%s", body, desired)
 			}
-			if strings.Contains(string(body), `"comparisons"`) || strings.Contains(string(body), `"change"`) {
+			if strings.Contains(string(body), `"comparisons"`) || strings.Contains(string(body), `"change"`) || strings.Contains(string(body), `"bandwidth"`) {
 				t.Error("local audit leaked into controller contract")
 			}
 			if !reject {

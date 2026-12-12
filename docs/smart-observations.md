@@ -3,7 +3,7 @@
 localClash 的獨立 `logs collect` 訂閱 Mihomo controller debug 日誌；同一程序每
 30 秒處理新增記錄及清理過期資料。預設保留 10 分鐘計分明細及一天分鐘摘要，
 整體容量上限 **64 MiB**。採集器的 `--external-rewards` 預設為 apply，使用下文的
-相對帶寬模型發布選路快照；收集與清理不改 YAML、不重啟 Mihomo。容量不足會在
+帶寬交付模型發布選路快照；收集與清理不改 YAML、不重啟 Mihomo。容量不足會在
 收集程序內維護並重試，其他儲存／格式錯誤仍明確停止；既有 runtime 繼續運作，
 已發布加分沿用原本到期語意，未成功入庫的資料不會冒充新快照。
 
@@ -241,7 +241,7 @@ sequence 和原始 `event_ids`；可用 `--events` 查回來源 part。`historic
 
 ## 有期限的外部加分與週期發布
 
-`logs rewards --json` 使用 `positive_bandwidth_v2`，保留在觀察模式及輸出的 `rows` 欄位。生效模型使用同次計算的 `relative_rows`。
+`logs rewards --json` 使用 `positive_bandwidth_v2`，保留在觀察模式及輸出的 `rows` 欄位。`bandwidth_rows` 顯示 apply 模式使用的計算結果，`relative_rows` 保留舊公式供對照。實際發布仍需 controller 確認。
 原有 `logs observations` 的 `positive_bandwidth_v1` 欄位保留作相容及對照，並不套用到 Smart。
 
 ```sh
@@ -319,25 +319,50 @@ observe 快照只提供觀測資料，對應連線回執的 `applied` 為 false�
 發布器將最近結果保存為觀測目錄下的 `external-rewards-status.json`（0600），包含 accepted revision、
 目標身份、條目數、最近成功時間或錯誤。舊核心回覆 404 時明示 unsupported，繼續保存日誌，
 不以改 YAML 或寬泛倍率當替代。資料封裝與採集各約 30 秒，這不是秒級反應或延遲上限保證。
-絕對 MB/s 建議分供 observe 模式使用。apply 模式的倍率取自下節的相對帶寬實績。
+絕對 MB/s 建議分供 observe 模式使用。apply 模式使用下節的帶寬交付實績。
 
-## 參與選路的相對帶寬加分
+## 參與選路的帶寬加分
 
 Host 是裁判出口品質的取證依據，出口權重不要求請求 Host 與取證 Host 相同。
 沿用既有權重 API、relative_bandwidth_v1 與 JSON 格式；來源、Host、地址家族及
 完整鏈繼續保留在證據中，供評分與精確撤銷。新連線在原分流合資格的候選中按出口
 及協定取分，不匹配評分的 Host、來源、地址家族或上層網站群組；不同 Host 的多份
-證據取該出口當下最佳有效分，不累加，不刷新原時效。下述評分公式維持原樣。
+證據取該出口當下最佳有效分，不累加，不刷新原時效。
 
 LocalClash 將請求與取證分開顯示：selected 回執的 destination／source_ip 屬本次請求，
 關聯 decision_evidence 的 Hosts／來源與速率屬評分證據。跨 Host 使用權重時，服務
 篩選依本次請求的 Host，不把證據服務改成請求服務。
 
+### 發布算法 bandwidth_delivery_v1
+
+LocalClash 的 `scoring_model` 標示計分算法。`model: relative_bandwidth_v1` 仍是
+Mihomo 接受的 apply 快照格式。兩者的版本獨立，Mihomo 不讀取本機稽核欄位。
+
+1. 只採信內建帶寬角色 Host 的下行窗口。相同來源、服務、配置世代、協定、地址家族、
+   有序代理鏈和精確 Host 才合計。每筆發布證據只對應一個 Host，撤銷時可精確比對。
+   查詢及離線用的角色、需求及回應旁表不會改變正式權重。
+2. 對 1、5、10 個連續有正向交付的窗口分別給 0.20、0.45、0.65 的可信度。
+   時間分母取實測 duration、牆鐘跨度與窗口數乘一秒三者中的最大值。
+   持續窗的計分速率 v 取整段平均與各窗正規化速率的中位數較小者（偶數取下中位數），
+   避免一個尖峰加數個微量心跳被當成持續高速。保留實測平均和計分速率供核對。
+   實收至少 1,000,000 bytes 且 v 超過 1 MB/s 才有絕對分。
+   `絕對分 = 0.60 × min(1, ln(v) / ln(20)) × 可信度`。單次下載即可得分，窗口不累加。
+3. 相對比較限定同來源、服務、精確 Host、協定、已知且相同的地址家族、上層代理鏈和窗數。
+   每個出口先選最高計分速率，取實收量與時間都在兩倍內的最強對手。
+   地址家族未知仍可獨立得分。有可比的合格出口時，按對手速度 u 試算 `絕對分 × (1 + 0.15 × max(0, (v−u)/(v+u)))`。
+   時間取雙方最早的正向 tick，與獨立證據各自衰減後擇高，沒有對手仍保留獨立證據。
+4. 從證據時間起兩分鐘半衰、五分鐘到期。發布時有效分低於 0.02 則連同原始分一起歸零，
+   原本的輪試資格及手動固定語意保留。門檻只在產生快照時檢查，核心會在兩次發布間
+   繼續衰減，讀回值可能暫時低於 2%。缺乏下載需求的證據不會扣分。已確認的同範圍撤銷
+   使舊證據失效，恢復須有新交付。沒有把歷史峰值重發為新實績。
+
+### 舊相對公式與選路邊界
+
 `logs rewards` 的 `relative_rows` 按同一來源、服務、協定、地址家族及同一組上層代理鏈比較不同末端出口。每個出口取最近兩段由不同連線交付的下載。TrafficSample 的 first_download_flow、last_download_flow 是程序內遞增序號，只計實際交付下行的連線。同一連線跨窗口只算一份樣本。多工應用的下載操作可能與連線邊界不同。
 
 四段下載均有連續十個正下行窗口時，比較各段最近十窗實收速率。短下載比較各段峰值，四段的傳輸量須在兩倍範圍內。慢側最快值為 B、快側最慢值為 A，只有 A 大於 B 才給原始加分 (A−B)/(A+B)。若有多個可比出口，使用最小優勢。這是交付實績的比較，需求受限仍可能影響量測。
 
-有效加分採兩分鐘半衰期，從比較所用最舊速率樣本起計，五分鐘到期。當兩者區間重疊或新樣本顯示優勢消失，下一份快照撤回舊加分。核心已確認的同範圍劣化立即停用該證據。外部得分只乘在合資格候選的原生權重上，倍率為 1 + 有效加分；試用與加分選擇只服務當次新請求。
+有效加分採兩分鐘半衰期，從比較所用最舊速率樣本起計，五分鐘到期。當兩者區間重疊或新樣本顯示優勢消失，舊公式對照分歸零。核心已確認的同範圍劣化立即停用該證據。外部得分只乘在合資格候選的原生權重上，倍率為 1 + 有效加分；試用與加分選擇只服務當次新請求。
 
 Smart 在 apply 快照有效期間，依 Smart 群組及協定計數，換 Host／裝置／上層網站群組不重置輪試預算。沒有下載樣本的服務也可試用，每十個新請求給一個健康替代出口優先撥號的機會。已有一份獨立下載的候選可取得一次確認，其他機會依試用次序輪替。已手動固定的 Smart 群組維持人工選擇。TCP 首選失敗或使用一半剩餘撥號時間後開放原生候選，UDP 沿用封包通道候選重試。`external_reward_selected` 記錄成功建立通道的出口與 alternative_trial、relative_advantage 或 preferred_dial_fallback，實際交付量由 TrafficSample 核對。debug 日誌的 `Relative request` 帶有該範圍的新請求序號與快照 revision，`Relative trial` 和 `Relative trial choice` 可核對輪試當時的合資格出口數、原出口與替代出口。
 
@@ -355,8 +380,10 @@ Core 在 apply 快照取得 controller 正確身份與 revision 確認後，產�
 下載連線序號與樣本雜湊，以及可比性與不比較原因。`decision_id`、`part_index`、
 `part_count` 可檢查缺片；同一條鏈的多個 host 不重複算作多個對手。
 `in_snapshot` 區分實際發佈條目與未合資格的診斷列。未確認或拒收的快照不記為已發布。
-這些欄位不加入 Mihomo PUT payload，生效的相對公式、倍率、輪試與持久 applied 開關維持原樣。
-只為有比較證據的條目及退出比較的狀態轉移保存逐項紀錄；沒有對手的零分診斷列不逐輪複製。
+新版以 `scoring_model` 區別正式分數和舊比較資料。有合格帶寬證據時，
+`bandwidth` 單獨保存窗口數、實收量、時間、速率、可信度、相對增幅、事件 ID 和發布門檻。
+這些欄位只進入本機稽核，不進入 Mihomo PUT。無對手的正分和跌破門檻的證據也會保存。
+缺乏合格證據時，保留舊比較可供解釋零分，以及退出有證據狀態的轉移；持續沒有證據的中性列不逐輪複製。
 發布狀態的 `decision_entries_without_comparisons` 記錄該輪未輸出的列數。
 
 `change.reasons` 記錄時間衰減、交付證據更新、新獨立交付、比較集合改變、
@@ -390,7 +417,9 @@ localclash logs observations --events --service figma.com --json
 localclash logs replay-rewards --archive-dir /path/to/offline-archive-copy --events --json
 ```
 
-離線命令在每份紀錄的原始快照時間，比較現行「先取最小原始優勢再衰減」與候選
+含 `bandwidth_delivery_v1` 的決策依速率、可信度、相對增幅、原始時鐘和門檻重算。
+該算法沒有四段衰減順序之分，兩種順序欄位呈現相同值。
+舊紀錄在每份紀錄的原始快照時間，比較「先取最小原始優勢再衰減」與候選
 「每個對手先衰減再取最小有效優勢」，從四段速率重算；候選結果只在輸出中顯示。
 `current_matches_logged`、`reconstruction_mismatches` 可檢查是否重現原分，
 並列出完整／缺片紀錄數、多對手決策數、變分筆數及最大差值。
@@ -404,7 +433,7 @@ localclash logs replay-rewards --archive-dir /path/to/offline-archive-copy --eve
 `incomplete_audit_snapshots` 以實際見到的摘要對帳，沒有摘要的完整 entry 另列，
 不能宣稱整個觀測期間的所有發布都已覆蓋。
 
-舊封存沒有決策證據時，預設只回報缺口，不自動換算。明確要求重建時才使用：
+舊封存沒有決策證據時，預設只回報缺口，不自動換算。明確要求重建舊相對公式時才使用下列命令。
 
 ```sh
 localclash logs replay-rewards --archive-dir /path/to/offline-archive-copy \
@@ -632,7 +661,24 @@ localclash logs replay-quality --archive-dir /path/to/immutable-archive-copy \
 使用不含憑據的可查證 ID。此旁表不證明全體請求分母，沒有全域成功率。
 
 `logs replay-quality` 現在另輸出 `capability_score_comparison`：逐筆原完整決策時間，
-只使用該時已收到的證據，把原相對獎勵與候選淨分換成同一個 0–100 分尺度比較。
+只使用該時已收到的證據，把原記錄獎勵與候選淨分換成同一個 0–100 分尺度比較。
 這是不同公式的數值差異，不是已知的出口容量或應用改善。無對應輸入則候選為 null，
 不補零；`--events` 顯示逐筆原因、決策及評分 frames。
 `candidate_winner_changes` 仍為 null，沒有原候選全集、原生權重和競速結果就不猜 winner。
+
+### 比較帶寬評分與歷史能力
+
+`logs replay-quality` 的 `bandwidth_score_comparison` 每 30 秒及區間終點，對相同
+runtime、配置、核心版本、協定和有序代理鏈取各模型最高分。舊相對公式重新由流量計算，
+另對照三角色影子分、新版帶寬分與三種歷史半衰期。各項使用 0 到 1 的加分比例。
+`last` 提供最後一幀，加上 `--events` 可查看逐幀輸出。該命令使用指定的離線角色表，
+要對照正式發布的取證資格，請使用內建預設。無有效輸入時為 null，合格觀測未達標為 0。
+
+歷史試算最多回讀兩小時的絕對交付實績，取原始絕對分的 25%，分別用 15、30、60 分鐘
+半衰期從原始證據時計算，與有效的短期分擇高。不延長對手加成，已確認的同範圍劣化
+會撤回舊證據。歷史分、需求與回應旁表的故障判斷只供回放，不會進入 PUT。
+
+`publication_thresholds` 列出各模型在 0%、0.5%、1%、2% 門檻下的正分保留數。
+計數單位是「同一出口鏈在一個回放時間點」，同一份證據可跨幀出現。
+未錄到舊決策的正分另列，避免只看舊算法曾比較的出口。這些統計無法證明實際
+winner 改變或下載完成時間改善。

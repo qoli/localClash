@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"time"
 
+	"localclash/internal/logarchive"
 	"localclash/internal/smartexternal"
 )
 
@@ -94,7 +95,10 @@ func (s *store) rewardRevocations(now time.Time) (map[smartexternal.Identity][]s
 	}
 	c := b.Cursor()
 	end := indexTime(now.Add(time.Nanosecond))
-	for k, v := c.Seek([]byte(indexTime(now.Add(-smartexternal.Lifetime)))); k != nil && string(k) < end; k, v = c.Next() {
+	// A tick can start before a withdrawal and end just after it. Keep
+	// withdrawal boundaries through the same lookback as traffic batches.
+	since := now.Add(-smartexternal.Lifetime - logarchive.SweepInterval)
+	for k, v := c.Seek([]byte(indexTime(since))); k != nil && string(k) < end; k, v = c.Next() {
 		if s.live != nil && !s.live(string(v)) {
 			continue
 		}

@@ -70,6 +70,14 @@ type ReplayResult struct {
 // Score replay consumes the recorded comparison set at exactly its original
 // snapshot clock. It does not select an exit, publish, or reopen a live store.
 func replayPoints(d RewardDecision) (current, alternative float64, peers int) {
+	if d.ScoringModel == bandwidthModel {
+		if !d.InSnapshot || d.Bandwidth == nil {
+			return 0, 0, 0
+		}
+		// The decay-first experiment only applies to four-transfer decisions.
+		points := d.Bandwidth.points(d.EvidenceAt, d.At)
+		return points, points, 0
+	}
 	raw := 1.0
 	bestEffective := 1.0
 	var at time.Time

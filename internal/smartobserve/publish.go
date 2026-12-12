@@ -16,6 +16,7 @@ import (
 )
 
 type PublishStatus struct {
+	ScoringModel                      string                 `json:"scoring_model,omitempty"`
 	Manifest                          *DecisionManifest      `json:"-"`
 	DecisionEntriesWithoutComparisons int                    `json:"decision_entries_without_comparisons,omitempty"`
 	Decisions                         []DecisionRecord       `json:"-"`
@@ -145,7 +146,8 @@ func (p *RewardPublisher) publish(ctx context.Context, client *mihomoapi.Client,
 	}
 	snapshot := advice.Snapshot(controller.Identity, controller.Revision)
 	if out.Mode == "apply" {
-		snapshot = advice.RelativeSnapshot(controller.Identity, controller.Revision)
+		out.ScoringModel = advice.ScoringModel
+		snapshot = advice.applySnapshot(controller.Identity, controller.Revision, advice.BandwidthRows)
 	}
 	response, err = client.Request(ctx, mihomoapi.RequestOptions{Method: http.MethodPut, Path: smartexternal.Path, Body: snapshot})
 	if err != nil {

@@ -1,0 +1,352 @@
+package smartobserve
+
+import (
+	"math"
+	"net/netip"
+	"slices"
+	"sort"
+	"strings"
+	"time"
+
+	"localclash/internal/smartexternal"
+)
+
+const bandwidthMinimumBytes = 1_000_000
+const bandwidthRelativeLimit = .15
+
+var bandwidthScales = []struct {
+	ticks      int
+	confidence float64
+}{
+	{1, .20},
+	{5, .45},
+	{10, .65},
+}
+
+type BandwidthCandidate struct {
+	smartexternal.Identity
+	smartexternal.Entry
+	Evidence              DeliveryProof                `json:"delivery_evidence"`
+	ScoringBytesPerSecond float64                      `json:"scoring_bytes_per_second"`
+	Confidence            float64                      `json:"confidence"`
+	RelativeBonus         float64                      `json:"relative_bonus_fraction"`
+	Comparison            *BandwidthComparisonEvidence `json:"relative_evidence,omitempty"`
+	validFrom             time.Time
+}
+
+type BandwidthComparisonEvidence struct {
+	Scope                 DeliveryScope `json:"evidence_scope"`
+	Evidence              DeliveryProof `json:"delivery_evidence"`
+	ScoringBytesPerSecond float64       `json:"scoring_bytes_per_second"`
+}
+
+func (c BandwidthCandidate) scope() DeliveryScope {
+	return DeliveryScope{Identity: c.Identity, SourceIP: c.SourceIP, Service: c.Service, Network: c.Network, AddressFamily: c.AddressFamily, Chains: c.Chains}
+}
+
+// Keep entry IDs stable across scoring models for the same request scope.
+func rewardProfileID(id smartexternal.Identity, serviceMap, source, service, network, family string, chains []string) string {
+	return digest([]any{id.RuntimeID, id.ConfigurationID, id.CoreVersion, serviceMap, source, service, network, family, chains})
+}
+
+func validBandwidthScope(e Event, service string) bool {
+	t := e.Traffic
+	if t == nil || t.RuntimeID == "" || t.ConfigurationID == "" || e.CoreVersion == "" || service == "" || len(t.Chains) < 2 {
+		return false
+	}
+	ip, err := netip.ParseAddr(e.SourceIP)
+	if err != nil || ip.Unmap().String() != e.SourceIP || ip.IsLoopback() {
+		return false
+	}
+	if _, err := observationHost(e.Destination); err != nil {
+		return false
+	}
+	if e.Network != "tcp" && e.Network != "udp" || e.AddressFamily != "ipv4" && e.AddressFamily != "ipv6" && e.AddressFamily != "unknown" {
+		return false
+	}
+	for _, hop := range t.Chains {
+		if hop == "" || strings.EqualFold(hop, "DIRECT") || strings.EqualFold(hop, "REJECT") {
+			return false
+		}
+	}
+	return true
+}
+
+type bandwidthTick struct {
+	TrafficWindow
+	measured   time.Duration
+	receivedAt time.Time
+	eventID    string
+}
+
+type bandwidthCandidateProfile struct {
+	identity smartexternal.Identity
+	entry    smartexternal.Entry
+	ticks    map[uint64]bandwidthTick
+}
+
+func buildBandwidthCandidates(batches map[string][]Event, resolver serviceResolver, roles HostRolePolicy, now time.Time, revocations map[smartexternal.Identity][]smartexternal.Revocation) []BandwidthCandidate {
+	return scoreBandwidthCandidates(collectBandwidthCandidates(batches, resolver, roles, now, revocations), now)
+}
+
+// Keep all qualified demonstrations available for offline evaluation with a
+// different decay. Entry.Points still reports the short-lived applied value.
+func collectBandwidthCandidates(batches map[string][]Event, resolver serviceResolver, roles HostRolePolicy, now time.Time, revocations map[smartexternal.Identity][]smartexternal.Revocation) []BandwidthCandidate {
+	profiles := map[string]*bandwidthCandidateProfile{}
+	for _, parts := range batches {
+		ready := bandwidthBatchReady(parts, now)
+		if ready.IsZero() {
+			continue
+		}
+		for _, e := range parts {
+			service, _ := resolver.resolve(e.Destination)
+			if e.ID == "" || !slices.Contains(roles.match(e.Destination).ScoringRoles, ScoreBandwidth) || !validBandwidthScope(e, service) || len(e.Traffic.Windows) == 0 {
+				continue
+			}
+			t := e.Traffic
+			identity := smartexternal.Identity{RuntimeID: t.RuntimeID, ConfigurationID: t.ConfigurationID, CoreVersion: e.CoreVersion}
+			profileID := rewardProfileID(identity, resolver.hash, e.SourceIP, service, e.Network, e.AddressFamily, t.Chains)
+			id := digest([]string{profileID, e.Destination})
+			p := profiles[id]
+			if p == nil {
+				p = &bandwidthCandidateProfile{identity: identity, ticks: map[uint64]bandwidthTick{}, entry: smartexternal.Entry{ID: id, SourceIP: e.SourceIP, Service: service, ServiceMapSHA256: resolver.hash,
+					Network: e.Network, AddressFamily: e.AddressFamily, Chains: slices.Clone(t.Chains), Hosts: []string{e.Destination}}}
+				profiles[id] = p
+			}
+			for _, w := range t.Windows {
+				if w.At.After(now) {
+					continue
+				}
+				if _, duplicate := p.ticks[w.Sequence]; duplicate {
+					// The producer emits one cell per exact scope and tick.
+					p.ticks[w.Sequence] = bandwidthTick{TrafficWindow: TrafficWindow{Sequence: w.Sequence}}
+					continue
+				}
+				p.ticks[w.Sequence] = bandwidthTick{TrafficWindow: w, measured: bandwidthTickDuration(w), receivedAt: ready, eventID: e.ID}
+			}
+		}
+	}
+	ids := make([]string, 0, len(profiles))
+	for id := range profiles {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	var out []BandwidthCandidate
+	for _, id := range ids {
+		p := profiles[id]
+		validFrom, onHold := bandwidthRevocationBoundary(p.entry, revocations[p.identity], now)
+		if onHold {
+			continue
+		}
+		ticks := make([]bandwidthTick, 0, len(p.ticks))
+		for _, tick := range p.ticks {
+			if tick.measured > 0 && tick.Download > 0 && !tick.Start.Before(validFrom) {
+				ticks = append(ticks, tick)
+			}
+		}
+		sort.Slice(ticks, func(i, j int) bool { return ticks[i].Sequence < ticks[j].Sequence })
+		var contiguous int
+		for i, tick := range ticks {
+			if i > 0 && tick.Sequence == ticks[i-1].Sequence+1 && tick.Start.Equal(ticks[i-1].At) {
+				contiguous++
+			} else {
+				contiguous = 1
+			}
+			for _, scale := range bandwidthScales {
+				if scale.ticks > contiguous {
+					break
+				}
+				span := ticks[i-scale.ticks+1 : i+1]
+				if c, ok := bandwidthDemonstration(p, span, scale.confidence, validFrom, now); ok {
+					out = append(out, c)
+				}
+			}
+		}
+	}
+	return out
+}
+
+func bandwidthBatchReady(parts []Event, now time.Time) time.Time {
+	if len(parts) == 0 || parts[0].Traffic == nil || !completeRewardBatch(parts) {
+		return time.Time{}
+	}
+	var ready time.Time
+	for _, e := range parts {
+		if e.At.IsZero() || e.At.After(now) || e.ReceivedAt.IsZero() || e.ReceivedAt.After(now) {
+			return time.Time{}
+		}
+		ready = maxTime(ready, e.ReceivedAt)
+	}
+	return ready
+}
+
+func bandwidthTickDuration(w TrafficWindow) time.Duration {
+	d, err := time.ParseDuration(w.Duration)
+	wall := w.At.Sub(w.Start)
+	if err != nil || w.Start.IsZero() || d <= 0 || wall <= 0 || max(d-wall, wall-d) > max(time.Millisecond, d/1000) {
+		return 0
+	}
+	return d
+}
+
+func bandwidthRevocationBoundary(entry smartexternal.Entry, revocations []smartexternal.Revocation, now time.Time) (time.Time, bool) {
+	var from time.Time
+	// The scope-only template starts at zero, so every matching earlier
+	// revocation contributes its cutoff even after the hold has ended.
+	for _, revocation := range revocations {
+		if revocation.At.IsZero() || revocation.At.After(now) || !smartexternal.Invalidated(entry, revocation, now) {
+			continue
+		}
+		if now.Before(revocation.Until) {
+			return time.Time{}, true
+		}
+		from = maxTime(from, revocation.At)
+	}
+	return from, false
+}
+
+func bandwidthDemonstration(p *bandwidthCandidateProfile, span []bandwidthTick, confidence float64, validFrom, now time.Time) (BandwidthCandidate, bool) {
+	first, last := span[0], span[len(span)-1]
+	proof := DeliveryProof{Start: first.Start, At: last.At, EvidenceAt: first.At, Ticks: len(span), Hosts: p.entry.Hosts,
+		FreshnessBasis: "oldest_positive_tick_of_demonstration", CounterBasis: "reported_outer_tracker_payload_deltas_unverified_endpoint", TaskIdentityBasis: "unknown_application_task"}
+	var elapsed time.Duration
+	var tickRates [10]float64
+	producerKnown := true
+	for i, w := range span {
+		if w.Download > math.MaxInt64-proof.DownloadBytes || w.measured > time.Duration(math.MaxInt64)-elapsed {
+			return BandwidthCandidate{}, false
+		}
+		elapsed += w.measured
+		proof.DownloadBytes += w.Download
+		seconds := max(w.measured, w.At.Sub(w.Start), time.Second).Seconds()
+		tickRates[i] = float64(w.Download) / seconds
+		if w.FirstFlow == 0 || w.LastFlow < w.FirstFlow {
+			producerKnown = false
+		}
+		if proof.FirstProducer == 0 || w.FirstFlow < proof.FirstProducer {
+			proof.FirstProducer = w.FirstFlow
+		}
+		proof.LastProducer = max(proof.LastProducer, w.LastFlow)
+	}
+	if proof.DownloadBytes < bandwidthMinimumBytes {
+		return BandwidthCandidate{}, false
+	}
+	normalized := max(elapsed, proof.At.Sub(proof.Start), time.Duration(proof.Ticks)*time.Second)
+	proof.BytesPerSecond = float64(proof.DownloadBytes) / normalized.Seconds()
+	rates := tickRates[:len(span)]
+	slices.Sort(rates)
+	// The lower median makes persistent evidence depend on delivery throughout
+	// the span, even if a few fast ticks dominate the arithmetic mean.
+	scoringRate := min(proof.BytesPerSecond, rates[(len(rates)-1)/2])
+	raw := bandwidthPoints(scoringRate, confidence) / 100
+	if raw == 0 {
+		return BandwidthCandidate{}, false
+	}
+	if !producerKnown {
+		proof.FirstProducer, proof.LastProducer = 0, 0
+	}
+	for _, w := range span {
+		proof.ReceivedAt = maxTime(proof.ReceivedAt, w.receivedAt)
+		proof.EventIDs = append(proof.EventIDs, w.eventID)
+	}
+	proof.EventIDs = sortedUnique(proof.EventIDs)
+	proof.Duration = elapsed.String()
+	proof.ID = digest([]any{p.entry.ID, first.Sequence, last.Sequence, proof.Start, proof.At, proof.Duration, proof.DownloadBytes, proof.EventIDs})
+	proof.Freshness, proof.ExpiresAt = deliveryFreshness(proof.EvidenceAt, now)
+	proof.FreshEligible = proof.Freshness.Factor > 0
+	proof.FreshMBPerSecond = proof.BytesPerSecond / 1e6 * proof.Freshness.Factor
+	entry := p.entry
+	entry.RawPoints, entry.Points = raw, raw*proof.Freshness.Factor
+	entry.BurstRate = rates[len(rates)-1] / 1e6
+	if proof.Ticks > 1 {
+		sustained := proof.BytesPerSecond / 1e6
+		entry.SustainedRate = &sustained
+	}
+	entry.EvidenceStart, entry.EvidenceAt, entry.ExpiresAt = proof.Start, proof.EvidenceAt, proof.ExpiresAt
+	entry.EventIDs = proof.EventIDs
+	return BandwidthCandidate{Identity: p.identity, Entry: entry, Evidence: proof, ScoringBytesPerSecond: scoringRate, Confidence: confidence, validFrom: validFrom}, true
+}
+
+func scoreBandwidthCandidates(candidates []BandwidthCandidate, now time.Time) []BandwidthCandidate {
+	groups := map[string]map[string]*BandwidthCandidate{}
+	keys := make([]string, len(candidates))
+	for i := range candidates {
+		p := &candidates[i]
+		if p.Points <= 0 || p.AddressFamily == "unknown" {
+			continue
+		}
+		key := digest([]any{p.Identity, p.SourceIP, p.Service, p.ServiceMapSHA256, p.Network, p.AddressFamily, p.Chains[1:], p.Hosts[0], p.Evidence.Ticks})
+		keys[i] = key
+		if groups[key] == nil {
+			groups[key] = map[string]*BandwidthCandidate{}
+		}
+		peers := groups[key]
+		node := p.Chains[0]
+		if strongerBandwidthPeer(p, peers[node]) {
+			peers[node] = p
+		}
+	}
+	best := map[string]BandwidthCandidate{}
+	for i, p := range candidates {
+		if p.Points <= 0 {
+			continue
+		}
+		var peer *BandwidthCandidate
+		for node, other := range groups[keys[i]] {
+			if node != p.Chains[0] && comparableBandwidthEvidence(p.Evidence, other.Evidence) && strongerBandwidthPeer(other, peer) {
+				peer = other
+			}
+		}
+		if peer != nil {
+			p = withBandwidthComparison(p, *peer, now)
+		}
+		old, ok := best[p.ID]
+		if !ok || p.Points > old.Points || p.Points == old.Points && (p.EvidenceAt.After(old.EvidenceAt) || p.EvidenceAt.Equal(old.EvidenceAt) && p.Evidence.ID < old.Evidence.ID) {
+			best[p.ID] = p
+		}
+	}
+	out := make([]BandwidthCandidate, 0, len(best))
+	for _, p := range best {
+		out = append(out, p)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	return out
+}
+
+func strongerBandwidthPeer(p, old *BandwidthCandidate) bool {
+	return old == nil || p.ScoringBytesPerSecond > old.ScoringBytesPerSecond || p.ScoringBytesPerSecond == old.ScoringBytesPerSecond &&
+		(p.EvidenceAt.After(old.EvidenceAt) || p.EvidenceAt.Equal(old.EvidenceAt) && p.Evidence.ID < old.Evidence.ID)
+}
+
+func comparableBandwidthEvidence(a, b DeliveryProof) bool {
+	// Even a qualified transfer can have a very different volume or duration.
+	// Avoid comparing a small response with a bulk transfer of the same tier.
+	aDuration, bDuration := a.At.Sub(a.Start), b.At.Sub(b.Start)
+	return float64(max(a.DownloadBytes, b.DownloadBytes)) <= 2*float64(min(a.DownloadBytes, b.DownloadBytes)) &&
+		float64(max(aDuration, bDuration)) <= 2*float64(min(aDuration, bDuration))
+}
+
+func withBandwidthComparison(own, peer BandwidthCandidate, now time.Time) BandwidthCandidate {
+	a, b := own.ScoringBytesPerSecond, peer.ScoringBytesPerSecond
+	if a <= b {
+		return own
+	}
+	start := minTime(own.EvidenceStart, peer.EvidenceStart)
+	if start.Before(own.validFrom) {
+		return own
+	}
+	at := minTime(own.EvidenceAt, peer.EvidenceAt)
+	freshness, expires := deliveryFreshness(at, now)
+	bonus := bandwidthRelativeLimit * (a - b) / (a + b)
+	raw := own.RawPoints * (1 + bonus)
+	points := raw * freshness.Factor
+	if points <= own.Points {
+		return own
+	}
+	own.RelativeBonus = bonus
+	own.Comparison = &BandwidthComparisonEvidence{Scope: peer.scope(), Evidence: peer.Evidence, ScoringBytesPerSecond: b}
+	own.EvidenceStart, own.EvidenceAt, own.ExpiresAt = start, at, expires
+	own.RawPoints, own.Points = raw, points
+	own.EventIDs = sortedUnique(append(slices.Clone(own.EventIDs), peer.EventIDs...))
+	return own
+}

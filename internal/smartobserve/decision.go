@@ -17,9 +17,11 @@ const DecisionPrefix = "[LocalClashRewardDecision] "
 // DecisionRecord is a local audit, never part of the controller PUT payload.
 // One comparison per part keeps records within the existing archive format.
 type DecisionRecord struct {
-	SchemaVersion int       `json:"schema_version"`
-	DecisionID    string    `json:"decision_id"`
-	At            time.Time `json:"at"`
+	ScoringModel  string          `json:"scoring_model,omitempty"`
+	Bandwidth     *BandwidthAudit `json:"bandwidth,omitempty"`
+	SchemaVersion int             `json:"schema_version"`
+	DecisionID    string          `json:"decision_id"`
+	At            time.Time       `json:"at"`
 	smartexternal.Identity
 	Revision         uint64              `json:"revision"`
 	Mode             string              `json:"mode"`
@@ -172,7 +174,9 @@ func decisionChange(old AdviceRow, present bool, previous decisionHistory, row A
 		}
 		change.Reasons = append(change.Reasons, reason)
 	}
-	if reflect.DeepEqual(old.Comparisons, row.Comparisons) && now.After(previous.at) {
+	if !sameBandwidthProof(old.Bandwidth, row.Bandwidth) {
+		change.Reasons = append(change.Reasons, "delivery_evidence_changed")
+	} else if reflect.DeepEqual(old.Comparisons, row.Comparisons) && now.After(previous.at) {
 		change.Reasons = append(change.Reasons, "time_decay")
 	}
 	change.IncreaseWithoutNewIndependentDelivery = row.Points > value && change.IndependentDeliveryKnown && !change.NewIndependentDelivery
@@ -208,7 +212,7 @@ func (h *decisionHistory) record(advice AdviceResult, snapshot smartexternal.Sna
 	for _, e := range snapshot.Entries {
 		accepted[e.ID] = true
 	}
-	for _, row := range advice.RelativeRows {
+	for _, row := range advice.decisionRows() {
 		if row.Identity == snapshot.Identity {
 			rows[row.ID] = row
 		}
@@ -223,7 +227,7 @@ func (h *decisionHistory) record(advice AdviceResult, snapshot smartexternal.Sna
 	}
 	for id, old := range previous.rows {
 		if _, ok := rows[id]; !ok {
-			old.Points, old.Comparisons, old.Comparison, old.Eligibility = 0, nil, nil, "not_in_snapshot"
+			old.Points, old.Comparisons, old.Comparison, old.Bandwidth, old.Eligibility = 0, nil, nil, nil, "not_in_snapshot"
 			rows[id] = old
 		}
 	}
@@ -240,14 +244,24 @@ func (h *decisionHistory) record(advice AdviceResult, snapshot smartexternal.Sna
 		// No four-sample comparison exists for these neutral entries. Logging
 		// them every poll dominated real archive volume without adding proof.
 		// Still record the transition out of a previously observed comparison.
-		if len(row.Comparisons) == 0 && (!present || len(old.Comparisons) == 0) {
+		if row.Bandwidth == nil && len(row.Comparisons) == 0 && (!present || old.Bandwidth == nil && len(old.Comparisons) == 0) {
 			withoutComparisons++
 			continue
 		}
 		change := decisionChange(old, present, previous, row, snapshot.AsOf)
+		if advice.ScoringModel == bandwidthModel {
+			reason := "no_qualified_bandwidth_evidence"
+			if row.Bandwidth != nil {
+				reason = "qualified_bandwidth_delivery"
+				if row.Points == 0 {
+					reason = "below_publication_floor"
+				}
+			}
+			change.Reasons = append(change.Reasons, reason)
+		}
 		partCount := max(1, len(row.Comparisons))
 		for i := 0; i < partCount; i++ {
-			r := DecisionRecord{SchemaVersion: 1, DecisionID: digest([]any{snapshot.Identity, snapshot.Revision, id}),
+			r := DecisionRecord{SchemaVersion: 1, ScoringModel: advice.ScoringModel, Bandwidth: row.Bandwidth, DecisionID: digest([]any{snapshot.Identity, snapshot.Revision, id}),
 				At: snapshot.AsOf, Identity: snapshot.Identity, Revision: snapshot.Revision, Mode: snapshot.Mode,
 				EntryID: id, SourceIP: row.SourceIP, Service: row.Service, ServiceMapSHA256: row.ServiceMapSHA256,
 				Network: row.Network, AddressFamily: row.AddressFamily, Chains: row.Chains, Hosts: row.Hosts,

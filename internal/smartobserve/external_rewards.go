@@ -22,6 +22,8 @@ type AdviceEngine struct {
 }
 
 type AdviceResult struct {
+	ScoringModel  string       `json:"scoring_model,omitempty"`
+	BandwidthRows []AdviceRow  `json:"bandwidth_rows,omitempty"`
 	SchemaVersion int          `json:"schema_version"`
 	Model         string       `json:"model"`
 	AdvisoryOnly  bool         `json:"advisory_only"`
@@ -37,6 +39,7 @@ type AdviceResult struct {
 }
 
 type AdviceRow struct {
+	Bandwidth   *BandwidthAudit      `json:"bandwidth,omitempty"`
 	Comparison  *RelativeComparison  `json:"comparison,omitempty"`
 	Comparisons []RelativeComparison `json:"comparisons,omitempty"`
 	smartexternal.Identity
@@ -148,7 +151,13 @@ func (a *AdviceEngine) update(dir string, now time.Time, controller *smartextern
 		return AdviceResult{}, err
 	}
 	if controller != nil {
-		revocations[controller.Identity] = controller.Revocations
+		// The controller owns current holds. A released or pruned hold must
+		// still invalidate older delivery that overlaps the withdrawal.
+		past := revocations[controller.Identity]
+		for i := range past {
+			past[i].Until = past[i].At
+		}
+		revocations[controller.Identity] = append(past, controller.Revocations...)
 	}
 	for key, events := range a.batches {
 		recent := false
@@ -169,6 +178,7 @@ func (a *AdviceEngine) update(dir string, now time.Time, controller *smartextern
 		}
 	}
 	out := buildAdvice(a.batches, resolver, now, revocations)
+	out.scoreBandwidth(buildBandwidthCandidates(a.batches, resolver, defaultHostRoles(), now, revocations))
 	out.LoadedBatches = loaded
 	return out, nil
 }
@@ -239,10 +249,11 @@ func buildAdvice(batches map[string][]Event, resolver serviceResolver, now time.
 			if service == "" || e.SourceIP == "" || len(e.Traffic.Windows) == 0 {
 				continue
 			}
-			id := digest([]any{t.RuntimeID, e.Traffic.ConfigurationID, e.CoreVersion, resolver.hash, e.SourceIP, service, e.Network, e.AddressFamily, e.Traffic.Chains})
+			identity := smartexternal.Identity{RuntimeID: t.RuntimeID, ConfigurationID: e.Traffic.ConfigurationID, CoreVersion: e.CoreVersion}
+			id := rewardProfileID(identity, resolver.hash, e.SourceIP, service, e.Network, e.AddressFamily, e.Traffic.Chains)
 			p := profiles[id]
 			if p == nil {
-				p = &adviceProfile{identity: smartexternal.Identity{RuntimeID: t.RuntimeID, ConfigurationID: e.Traffic.ConfigurationID, CoreVersion: e.CoreVersion}, source: e.SourceIP, service: service, serviceMap: resolver.hash, network: e.Network, family: e.AddressFamily, chains: e.Traffic.Chains, windows: map[uint64]*BandwidthRewardEvidence{}, hosts: map[string]bool{}}
+				p = &adviceProfile{identity: identity, source: e.SourceIP, service: service, serviceMap: resolver.hash, network: e.Network, family: e.AddressFamily, chains: e.Traffic.Chains, windows: map[uint64]*BandwidthRewardEvidence{}, hosts: map[string]bool{}}
 				profiles[id] = p
 			}
 			p.hosts[e.Destination] = true
