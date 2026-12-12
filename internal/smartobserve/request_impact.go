@@ -17,6 +17,10 @@ type RequestImpact struct {
 }
 
 type PurposeImpact struct {
+	// Rank here compares full bonus with the recorded purpose-adjusted bonus.
+	// SelectionOutcomes instead compares unweighted and adjusted preference.
+	FullRankOutcomes []SelectionOutcomeHorizon `json:"full_vs_adjusted_outcomes,omitempty"`
+
 	Selections          int     `json:"selections"`
 	Factor              float64 `json:"factor"`
 	RecordedPolicies    int     `json:"recorded_policies"`
@@ -30,14 +34,14 @@ type PurposeImpact struct {
 // Ordinary applied selections are deduplicated by the outcome reader.
 // Legacy receipts report the full bonus. New receipts already include the
 // factor, so recover the unscaled bonus before simulating the current policy.
-func replayRequestImpact(events []Event) *RequestImpact {
+func replayRequestImpact(events []Event, outcomes []SelectionOutcomeRow) *RequestImpact {
 	if len(events) == 0 {
 		return nil
 	}
 	p := defaultRequestPolicy()
 	out := &RequestImpact{PolicyVersion: p.Version, Selections: len(events), Purposes: map[string]*PurposeImpact{}}
 	samples := map[string][]float64{}
-	for _, e := range events {
+	for i, e := range events {
 		r := e.ExternalReward
 		if r == nil || len(r.Chains) < 2 || !r.Applied || r.WinnerRecheck != "relative_advantage" || r.EffectivePoints <= 0 || math.IsNaN(r.EffectivePoints) || math.IsInf(r.EffectivePoints, 0) {
 			out.Unusable++
@@ -71,16 +75,24 @@ func replayRequestImpact(events []Event) *RequestImpact {
 		if recorded {
 			row.RecordedPolicies++
 		}
-		if c != nil {
-			if c.RankChanged {
-				row.RecordedRankChanges++
-			}
-			if recorded && c.FullRewardFirst != "" && c.WeightedFirst != "" {
-				row.FullRankComparisons++
-				if c.FullRewardFirst != c.WeightedFirst {
-					row.FullRankChanges++
-				}
-			}
+		if c == nil {
+			continue
+		}
+		if c.RankChanged {
+			row.RecordedRankChanges++
+		}
+		if !recorded || c.FullRewardFirst == "" || c.WeightedFirst == "" {
+			continue
+		}
+		row.FullRankComparisons++
+		changed := c.FullRewardFirst != c.WeightedFirst
+		if changed {
+			row.FullRankChanges++
+		}
+		// Use the already partitioned windows. Regrouping receipts before
+		// attributing traffic would reuse bytes across neighboring requests.
+		if i < len(outcomes) && outcomes[i].ReceiptID == e.ID {
+			row.addFullRankOutcome(outcomes[i], changed)
 		}
 	}
 	for purpose, values := range samples {
@@ -90,6 +102,20 @@ func replayRequestImpact(events []Event) *RequestImpact {
 		row.CandidateMedian = row.FullMedian * row.Factor
 	}
 	return out
+}
+
+func (p *PurposeImpact) addFullRankOutcome(row SelectionOutcomeRow, changed bool) {
+	for i, w := range row.Horizons {
+		if i == len(p.FullRankOutcomes) {
+			p.FullRankOutcomes = append(p.FullRankOutcomes, SelectionOutcomeHorizon{Seconds: w.Seconds})
+		}
+		h := &p.FullRankOutcomes[i]
+		if changed {
+			h.RankChanged.add(w)
+		} else {
+			h.RankUnchanged.add(w)
+		}
+	}
 }
 
 func isRequestPolicyHandoff(e Event) bool {

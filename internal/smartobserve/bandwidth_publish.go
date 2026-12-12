@@ -15,6 +15,7 @@ const minimumBandwidthReward = 0.02
 // BandwidthAudit explains an award even when there was no second exit. Keep
 // the inputs separate from the old four-transfer comparison and the PUT body.
 type BandwidthAudit struct {
+	Qualification         string                       `json:"qualification,omitempty"`
 	ProofID               string                       `json:"proof_id"`
 	Start                 time.Time                    `json:"start"`
 	At                    time.Time                    `json:"at"`
@@ -65,7 +66,7 @@ func (r *AdviceResult) scoreBandwidth(candidates []BandwidthCandidate) {
 			row.ConfirmationFlow = confirm
 			row.Eligibility = "eligible"
 			row.Bandwidth = &BandwidthAudit{
-				ProofID: c.Evidence.ID, Start: c.Evidence.Start, At: c.Evidence.At, ReceivedAt: c.Evidence.ReceivedAt,
+				Qualification: c.Qualification, ProofID: c.Evidence.ID, Start: c.Evidence.Start, At: c.Evidence.At, ReceivedAt: c.Evidence.ReceivedAt,
 				Ticks: c.Evidence.Ticks, DownloadBytes: c.Evidence.DownloadBytes, Duration: c.Evidence.Duration,
 				BytesPerSecond: c.Evidence.BytesPerSecond, ScoringBytesPerSecond: c.ScoringBytesPerSecond, Confidence: c.Confidence, RelativeBonus: c.RelativeBonus,
 				EventIDs: c.Evidence.EventIDs, Comparison: c.Comparison, MinimumPoints: minimumBandwidthReward,

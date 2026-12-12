@@ -75,6 +75,7 @@ func runLogs(args []string) error {
 		since := fs.String("since", "", "inclusive replay clock RFC3339")
 		until := fs.String("until", "", "exclusive replay clock RFC3339")
 		reconstruct := fs.Bool("reconstruct", false, "explicitly reconstruct receipt-clock snapshots when historical decision evidence is unavailable")
+		coverage := fs.Bool("compare-coverage", false, "compare known and unclassified bandwidth evidence at recorded apply clocks")
 		rows := fs.Bool("events", false, "include each complete decision and its comparisons")
 		if err := fs.Parse(args[1:]); err != nil {
 			return err
@@ -82,7 +83,7 @@ func runLogs(args []string) error {
 		if fs.NArg() != 0 || *archive == "" {
 			return errors.New("logs replay-rewards requires --archive-dir PATH")
 		}
-		options := smartobserve.ReplayOptions{Reconstruct: *reconstruct, IncludeRows: *rows}
+		options := smartobserve.ReplayOptions{Reconstruct: *reconstruct, IncludeRows: *rows, CompareCoverage: *coverage}
 		for _, v := range []struct {
 			raw string
 			at  *time.Time

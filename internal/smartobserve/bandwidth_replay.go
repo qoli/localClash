@@ -94,6 +94,7 @@ type BandwidthReplayScore struct {
 }
 
 type BandwidthReplayEvidence struct {
+	Qualification         string               `json:"qualification,omitempty"`
 	ID                    string               `json:"id"`
 	Start                 time.Time            `json:"start"`
 	At                    time.Time            `json:"at"`
@@ -443,7 +444,7 @@ func scoreReplayBandwidthCandidates(candidates []BandwidthCandidate, now time.Ti
 
 func bandwidthReplayScoreFor(c BandwidthCandidate, points float64, historical bool) BandwidthReplayScore {
 	scope := c.scope()
-	evidence := BandwidthReplayEvidence{ID: c.Evidence.ID, Start: c.Evidence.Start, At: c.Evidence.At, SourceClock: c.Evidence.EvidenceAt, ReceivedAt: c.Evidence.ReceivedAt,
+	evidence := BandwidthReplayEvidence{Qualification: c.Qualification, ID: c.Evidence.ID, Start: c.Evidence.Start, At: c.Evidence.At, SourceClock: c.Evidence.EvidenceAt, ReceivedAt: c.Evidence.ReceivedAt,
 		ScoreClock: c.EvidenceAt, Hosts: c.Hosts, EventIDs: c.EventIDs, Ticks: c.Evidence.Ticks, DownloadBytes: c.Evidence.DownloadBytes,
 		BytesPerSecond: c.Evidence.BytesPerSecond, ScoringBytesPerSecond: c.ScoringBytesPerSecond, RawPoints: c.RawPoints, RelativeBonus: c.RelativeBonus}
 	if peer := c.Comparison; peer != nil {

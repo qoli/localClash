@@ -13,6 +13,12 @@ import (
 
 const bandwidthMinimumBytes = 1_000_000
 const bandwidthRelativeLimit = .15
+const unclassifiedWeight = .5
+
+const (
+	unclassifiedSustained = "unclassified_sustained"
+	unclassifiedRepeated  = "unclassified_distinct_flows"
+)
 
 var bandwidthScales = []struct {
 	ticks      int
@@ -29,6 +35,7 @@ type BandwidthCandidate struct {
 	Evidence              DeliveryProof                `json:"delivery_evidence"`
 	ScoringBytesPerSecond float64                      `json:"scoring_bytes_per_second"`
 	Confidence            float64                      `json:"confidence"`
+	Qualification         string                       `json:"qualification,omitempty"`
 	RelativeBonus         float64                      `json:"relative_bonus_fraction"`
 	Comparison            *BandwidthComparisonEvidence `json:"relative_evidence,omitempty"`
 	validFrom             time.Time
@@ -80,9 +87,24 @@ type bandwidthTick struct {
 }
 
 type bandwidthCandidateProfile struct {
-	identity smartexternal.Identity
-	entry    smartexternal.Entry
-	ticks    map[uint64]bandwidthTick
+	unclassified bool
+	identity     smartexternal.Identity
+	entry        smartexternal.Entry
+	ticks        map[uint64]bandwidthTick
+}
+
+// Only unclassified DNS names may earn the lower confidence. Explicit host
+// roles (including custom rules) and request-only control hints take priority.
+func unclassifiedBandwidthHost(e Event, role HostRoleMatch, policy *smartexternal.RequestPolicy) bool {
+	host := role.Host
+	if role.Basis != "unclassified" || !strings.Contains(host, ".") || strings.Contains(host, "..") || strings.HasPrefix(host, ".") {
+		return false
+	}
+	if _, err := netip.ParseAddr(host); err == nil {
+		return false
+	}
+	purpose, _ := policy.Match(host, e.Traffic.Chains[1:])
+	return purpose != "communication" && purpose != "latency"
 }
 
 func buildBandwidthCandidates(batches map[string][]Event, resolver serviceResolver, roles HostRolePolicy, now time.Time, revocations map[smartexternal.Identity][]smartexternal.Revocation) []BandwidthCandidate {
@@ -93,6 +115,7 @@ func buildBandwidthCandidates(batches map[string][]Event, resolver serviceResolv
 // different decay. Entry.Points still reports the short-lived applied value.
 func collectBandwidthCandidates(batches map[string][]Event, resolver serviceResolver, roles HostRolePolicy, now time.Time, revocations map[smartexternal.Identity][]smartexternal.Revocation) []BandwidthCandidate {
 	profiles := map[string]*bandwidthCandidateProfile{}
+	policy := defaultRequestPolicy()
 	for _, parts := range batches {
 		ready := bandwidthBatchReady(parts, now)
 		if ready.IsZero() {
@@ -100,7 +123,12 @@ func collectBandwidthCandidates(batches map[string][]Event, resolver serviceReso
 		}
 		for _, e := range parts {
 			service, _ := resolver.resolve(e.Destination)
-			if e.ID == "" || !slices.Contains(roles.match(e.Destination).ScoringRoles, ScoreBandwidth) || !validBandwidthScope(e, service) || len(e.Traffic.Windows) == 0 {
+			if e.ID == "" || !validBandwidthScope(e, service) || len(e.Traffic.Windows) == 0 {
+				continue
+			}
+			role := roles.match(e.Destination)
+			unclassified := !slices.Contains(role.ScoringRoles, ScoreBandwidth)
+			if unclassified && !unclassifiedBandwidthHost(e, role, policy) {
 				continue
 			}
 			t := e.Traffic
@@ -109,7 +137,7 @@ func collectBandwidthCandidates(batches map[string][]Event, resolver serviceReso
 			id := digest([]string{profileID, e.Destination})
 			p := profiles[id]
 			if p == nil {
-				p = &bandwidthCandidateProfile{identity: identity, ticks: map[uint64]bandwidthTick{}, entry: smartexternal.Entry{ID: id, SourceIP: e.SourceIP, Service: service, ServiceMapSHA256: resolver.hash,
+				p = &bandwidthCandidateProfile{unclassified: unclassified, identity: identity, ticks: map[uint64]bandwidthTick{}, entry: smartexternal.Entry{ID: id, SourceIP: e.SourceIP, Service: service, ServiceMapSHA256: resolver.hash,
 					Network: e.Network, AddressFamily: e.AddressFamily, Chains: slices.Clone(t.Chains), Hosts: []string{e.Destination}}}
 				profiles[id] = p
 			}
@@ -146,15 +174,33 @@ func collectBandwidthCandidates(batches map[string][]Event, resolver serviceReso
 		}
 		sort.Slice(ticks, func(i, j int) bool { return ticks[i].Sequence < ticks[j].Sequence })
 		var contiguous int
+		var previous *bandwidthTick
 		for i, tick := range ticks {
 			if i > 0 && tick.Sequence == ticks[i-1].Sequence+1 && tick.Start.Equal(ticks[i-1].At) {
 				contiguous++
 			} else {
 				contiguous = 1
 			}
+			// Keep only the preceding fast, attributable sample. Disjoint
+			// producer ranges prove different flows, not different tasks.
+			// Bound the pair by the same horizon as a ten-tick proof.
+			if p.unclassified && tick.FirstFlow > 0 && tick.LastFlow >= tick.FirstFlow && tick.Download >= bandwidthMinimumBytes {
+				if previous != nil && tick.Sequence-previous.Sequence < 10 && !tick.Start.Before(previous.At) &&
+					tick.At.Sub(previous.Start) <= 10*time.Second &&
+					(previous.LastFlow < tick.FirstFlow || tick.LastFlow < previous.FirstFlow) {
+					pair := []bandwidthTick{*previous, tick}
+					if c, ok := bandwidthDemonstration(p, pair, bandwidthScales[0].confidence, validFrom, now); ok {
+						out = append(out, c)
+					}
+				}
+				previous = &ticks[i]
+			}
 			for _, scale := range bandwidthScales {
 				if scale.ticks > contiguous {
 					break
+				}
+				if p.unclassified && scale.ticks == 1 {
+					continue
 				}
 				span := ticks[i-scale.ticks+1 : i+1]
 				if c, ok := bandwidthDemonstration(p, span, scale.confidence, validFrom, now); ok {
@@ -206,6 +252,14 @@ func bandwidthRevocationBoundary(entry smartexternal.Entry, revocations []smarte
 }
 
 func bandwidthDemonstration(p *bandwidthCandidateProfile, span []bandwidthTick, confidence float64, validFrom, now time.Time) (BandwidthCandidate, bool) {
+	qualification := ""
+	if p.unclassified {
+		confidence *= unclassifiedWeight
+		qualification = unclassifiedSustained
+		if len(span) == 2 {
+			qualification = unclassifiedRepeated
+		}
+	}
 	first, last := span[0], span[len(span)-1]
 	proof := DeliveryProof{Start: first.Start, At: last.At, EvidenceAt: first.At, Ticks: len(span), Hosts: p.entry.Hosts,
 		FreshnessBasis: "oldest_positive_tick_of_demonstration", CounterBasis: "reported_outer_tracker_payload_deltas_unverified_endpoint", TaskIdentityBasis: "unknown_application_task"}
@@ -258,13 +312,13 @@ func bandwidthDemonstration(p *bandwidthCandidateProfile, span []bandwidthTick, 
 	entry := p.entry
 	entry.RawPoints, entry.Points = raw, raw*proof.Freshness.Factor
 	entry.BurstRate = rates[len(rates)-1] / 1e6
-	if proof.Ticks > 1 {
+	if proof.Ticks > 1 && qualification != unclassifiedRepeated {
 		sustained := proof.BytesPerSecond / 1e6
 		entry.SustainedRate = &sustained
 	}
 	entry.EvidenceStart, entry.EvidenceAt, entry.ExpiresAt = proof.Start, proof.EvidenceAt, proof.ExpiresAt
 	entry.EventIDs = proof.EventIDs
-	return BandwidthCandidate{Identity: p.identity, Entry: entry, Evidence: proof, ScoringBytesPerSecond: scoringRate, Confidence: confidence, validFrom: validFrom}, true
+	return BandwidthCandidate{Identity: p.identity, Entry: entry, Evidence: proof, ScoringBytesPerSecond: scoringRate, Confidence: confidence, Qualification: qualification, validFrom: validFrom}, true
 }
 
 func scoreBandwidthCandidates(candidates []BandwidthCandidate, now time.Time) []BandwidthCandidate {
@@ -277,7 +331,7 @@ func rankBandwidthCandidates(candidates []BandwidthCandidate, now time.Time, tie
 	keys := make([]string, len(candidates))
 	for i := range candidates {
 		p := &candidates[i]
-		if p.Points <= 0 || p.AddressFamily == "unknown" {
+		if p.Points <= 0 || p.AddressFamily == "unknown" || p.Qualification != "" {
 			continue
 		}
 		key := digest([]any{p.Identity, p.SourceIP, p.Service, p.ServiceMapSHA256, p.Network, p.AddressFamily, p.Chains[1:], p.Hosts[0], p.Evidence.Ticks})

@@ -33,6 +33,8 @@ func TestShadowReplayCLIRejectsMissingClocksWithoutBootstrap(t *testing.T) {
 	t.Setenv("LOCALCLASH_WORKDIR", workdir)
 	for _, args := range [][]string{
 		{"logs", "replay-quality"},
+		{"logs", "replay-rewards", "--archive-dir", t.TempDir(), "--compare-coverage"},
+		{"logs", "replay-rewards", "--archive-dir", t.TempDir(), "--compare-coverage", "--since", "2026-12-10T08:00:00Z", "--until", "2026-12-10T08:01:00Z", "--reconstruct"},
 		{"logs", "replay-quality", "--archive-dir", t.TempDir(), "--since", "2026-12-10T08:00:00Z", "--until", "2026-12-10T08:00:00Z"},
 	} {
 		if err := run(args); err == nil {

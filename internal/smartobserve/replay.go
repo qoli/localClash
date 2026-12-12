@@ -18,10 +18,11 @@ import (
 )
 
 type ReplayOptions struct {
-	Since       time.Time
-	Until       time.Time
-	Reconstruct bool
-	IncludeRows bool
+	CompareCoverage bool
+	Since           time.Time
+	Until           time.Time
+	Reconstruct     bool
+	IncludeRows     bool
 }
 
 type ReplayRow struct {
@@ -38,6 +39,9 @@ type ReplayRow struct {
 }
 
 type ReplayResult struct {
+	Exploration map[string]*ExplorationStats `json:"exploration,omitempty"`
+
+	BandwidthCoverage        *BandwidthCoverage     `json:"bandwidth_coverage,omitempty"`
 	RequestPolicyNative      map[string]int         `json:"request_policy_native_by_purpose,omitempty"`
 	ObservedRankChangedAll   int                    `json:"observed_rank_changed_all"`
 	LookbackDecisionsUsed    int                    `json:"lookback_decisions_used"`
@@ -178,6 +182,10 @@ func replayRewards(dir, servicesDir string, options ReplayOptions, outcomeTraffi
 			"candidate winner changes are unknown without complete native candidate weights and eligibility",
 			"missing comparison parts and old receipts without decision evidence remain unknown",
 			"input is an offline archive copy; this command writes no policy, controller, database or cursor"}}
+	if options.CompareCoverage && (options.Reconstruct || options.Since.IsZero() || !options.Until.After(options.Since)) {
+		return out, errors.New("coverage comparison requires recorded decisions, --since and a later --until")
+	}
+	readTraffic := options.Reconstruct || options.CompareCoverage
 	if options.Reconstruct && (options.Since.IsZero() || options.Until.IsZero()) {
 		return out, errors.New("reconstructed replay requires --since and --until to define its observation clock interval")
 	}
@@ -189,6 +197,7 @@ func replayRewards(dir, servicesDir string, options ReplayOptions, outcomeTraffi
 	var revocations []Event
 	var applied []Event
 	seenNative := map[string]bool{}
+	var trials trialCollector
 	var gaps []time.Time
 	var archiveEnd time.Time
 	inRange := func(at time.Time) bool {
@@ -207,17 +216,15 @@ func replayRewards(dir, servicesDir string, options ReplayOptions, outcomeTraffi
 				out.ArchiveGaps++
 			}
 		}
-		if options.Reconstruct && !options.Until.IsZero() && !record.ReceivedAt.Before(options.Until) {
-			return nil
-		}
-		if options.Reconstruct && !options.Since.IsZero() && record.ReceivedAt.Before(options.Since.Add(-smartexternal.Lifetime-logarchive.SweepInterval)) {
+		inputClock := readTraffic && record.ReceivedAt.Before(options.Until) && !record.ReceivedAt.Before(options.Since.Add(-smartexternal.Lifetime-logarchive.SweepInterval))
+		if options.Reconstruct && !inputClock {
 			return nil
 		}
 		if record.Kind != "log" {
 			return nil
 		}
 		if !strings.Contains(record.Message, DecisionPrefix) && !strings.Contains(record.Message, DecisionManifestPrefix) && !strings.Contains(record.Message, ExternalRewardPrefix) &&
-			!(options.Reconstruct && strings.Contains(record.Message, TrafficPrefix)) {
+			!(inputClock && strings.Contains(record.Message, TrafficPrefix)) {
 			return nil
 		}
 		e, err := Parse(record.Message, record.ReceivedAt, source, "")
@@ -248,6 +255,7 @@ func replayRewards(dir, servicesDir string, options ReplayOptions, outcomeTraffi
 		}
 		if e.ExternalReward != nil && e.Event == "external_reward_selected" && inRange(e.At) {
 			out.SelectedReceipts++
+			trials.add(*e)
 			key := decisionKey(smartexternal.Identity{RuntimeID: e.RuntimeID, ConfigurationID: e.ConfigurationID, CoreVersion: e.CoreVersion}, e.ExternalReward.Revision, e.ExternalReward.EntryID)
 			receipts[key] = append(receipts[key], *e)
 			if c := e.ExternalReward.SelectionComparison; c != nil && c.RankChanged {
@@ -260,11 +268,11 @@ func replayRewards(dir, servicesDir string, options ReplayOptions, outcomeTraffi
 				}
 			}
 		}
-		if options.Reconstruct && e.Traffic != nil {
+		if inputClock && e.Traffic != nil {
 			traffic = append(traffic, *e)
 			out.TrafficParts++
 		}
-		if options.Reconstruct && e.Revocation != nil {
+		if readTraffic && e.Revocation != nil {
 			revocations = append(revocations, *e)
 		}
 		return nil
@@ -272,9 +280,10 @@ func replayRewards(dir, servicesDir string, options ReplayOptions, outcomeTraffi
 	if err != nil {
 		return out, err
 	}
+	out.Exploration = trials.finish()
 	selections := appliedSelectionReceipts(applied)
 	outcomes := newSelectionOutcomeCollector(selections, len(applied)-len(selections), gaps, archiveEnd, options.Until)
-	if options.Reconstruct {
+	if readTraffic {
 		outcomeTraffic = &traffic
 	}
 	if len(outcomes.byRuntime) != 0 {
@@ -318,6 +327,16 @@ func replayRewards(dir, servicesDir string, options ReplayOptions, outcomeTraffi
 	windowComplete, missing := assembleDecisions(windowParts)
 	out.CompleteDecisions, out.IncompleteDecisions = len(windowComplete), missing
 	coverage := replaySnapshotCoverage(manifests, decisions, complete)
+	if options.CompareCoverage {
+		resolver, err := loadServiceResolver(servicesDir)
+		if err != nil {
+			return out, err
+		}
+		out.BandwidthCoverage, err = compareBandwidthCoverage(coverage, traffic, revocations, gaps, resolver, options)
+		if err != nil {
+			return out, err
+		}
+	}
 	manifestByRevision := map[string]*DecisionManifest{}
 	for i := range coverage {
 		c := &coverage[i]
@@ -380,7 +399,7 @@ func replayRewards(dir, servicesDir string, options ReplayOptions, outcomeTraffi
 			out.Rows = append(out.Rows, row)
 		}
 	}
-	out.RequestImpact = replayRequestImpact(selections)
+	out.RequestImpact = replayRequestImpact(selections, outcomes.rows)
 	return out, nil
 }
 

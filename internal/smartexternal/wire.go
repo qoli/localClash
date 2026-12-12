@@ -105,6 +105,12 @@ func Invalidated(e Entry, r Revocation, now time.Time) bool {
 // SelectionComparison describes one decision using the candidates and cache
 // already inspected for this request. Rankings are pre-dial preferences.
 type SelectionComparison struct {
+	// Optional on older cores. Zero is a measured sub-millisecond interval.
+	FallbackReason     string `json:"fallback_reason,omitempty"`
+	PreferredAttemptMS *int64 `json:"preferred_attempt_ms,omitempty"`
+	FallbackElapsedMS  *int64 `json:"fallback_elapsed_ms,omitempty"`
+	SelectionElapsedMS *int64 `json:"selection_elapsed_ms,omitempty"`
+
 	Trial                  bool   `json:"trial"`
 	CacheState             string `json:"cache_state"`
 	CachedNode             string `json:"cached_node,omitempty"`
