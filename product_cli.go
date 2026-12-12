@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -250,6 +251,7 @@ func runProductSubscription(args []string, state appinit.RuntimeState) error {
 		); err != nil {
 			return fmt.Errorf("refresh selected policy template: %w", err)
 		}
+		previous := previousMergedIdentity(state)
 		result, err := subscriptions.Refresh(ctx, subscriptions.RefreshOptions{
 			ConfigPath:       state.Paths.SubscriptionConfig,
 			RuntimeDir:       state.Paths.SubscriptionRuntime,
@@ -266,14 +268,36 @@ func runProductSubscription(args []string, state appinit.RuntimeState) error {
 		if err != nil {
 			return err
 		}
-		status := productSubscriptionRefreshStatus{RefreshResult: result, Capabilities: capabilities}
+		status := productSubscriptionRefreshStatus{RefreshResult: result, Capabilities: capabilities, ContentChanged: previous == "" || previous != mergedIdentity(result.MergedDoc)}
 		return printProductOK(productEnvelope{OK: true, Changed: true, Summary: "Subscription artifacts and configured capabilities refreshed.", Status: status, Changes: []string{"subscriptions_refreshed"}, Warnings: result.Warnings})
 	default:
 		return fmt.Errorf("unknown subscription subcommand %q", args[0])
 	}
 }
 
+// The gob artifact contains maps and is not byte-stable. Compare decoded
+// proxy inputs without exposing the subscription in logs or task results.
+func mergedIdentity(doc map[string]any) string {
+	if len(doc) == 0 {
+		return ""
+	}
+	data, err := json.Marshal(doc)
+	if err != nil {
+		return ""
+	}
+	return fmt.Sprintf("%x", sha256.Sum256(data))
+}
+
+func previousMergedIdentity(state appinit.RuntimeState) string {
+	if os.Getenv("LOCALCLASH_UPDATE_PHASE_FILE") == "" {
+		return ""
+	}
+	doc, _ := subscriptions.ReadMerged(state.Paths.SubscriptionPath)
+	return mergedIdentity(doc)
+}
+
 type productSubscriptionRefreshStatus struct {
+	ContentChanged bool `json:"content_changed"`
 	subscriptions.RefreshResult
 	Capabilities []capability.Result `json:"capabilities,omitempty"`
 }
@@ -301,6 +325,7 @@ func refreshProductCapabilities(ctx context.Context, state appinit.RuntimeState,
 	started := time.Now()
 	writeProductCapabilityStage(logOutput, "started", started, nil, nil)
 	results, err := preparePoolWorker(ctx, poollaunch.Options{
+		ReuseRecent: os.Getenv("LOCALCLASH_UPDATE_PHASE_FILE") != "", Enhanced: profile.EnhancedFilter,
 		Workspace: productWorkspaceRoot(state),
 		Core:      mihomoMaterialCore(normalizeCorePathForState(state, state.Paths.CorePath)),
 		Runtime:   state.Paths.MihomoRuntimeDir,
@@ -378,6 +403,11 @@ func runProductComponent(args []string, state appinit.RuntimeState) error {
 			return err
 		}
 		return printProductOK(productEnvelope{OK: true, Summary: "Component status read.", Status: componentStatus(state), Changes: []string{}, Warnings: []string{}})
+	case "plan":
+		if err := parseJSONOnly("component plan", args[1:]); err != nil {
+			return err
+		}
+		return runComponentPlan(state)
 	case "update":
 		return runProductComponentUpdate(args[1:], state)
 	default:
@@ -450,11 +480,12 @@ func runProductComponentUpdate(args []string, state appinit.RuntimeState) error 
 		return printProductOK(productEnvelope{OK: true, Changed: true, Summary: "Mihomo components updated.", Status: result, Changes: []string{"mihomo_updated"}, Warnings: warnings})
 	case "dashboard":
 		result, err := downloadDashboard(ctx, dashboard.Options{
-			Version:   "latest",
-			AssetName: "dist.zip",
-			OutputDir: filepath.Join(state.Paths.MihomoRuntimeDir, "ui", "zashboard"),
-			Repo:      "Zephyruso/zashboard",
-			Force:     true,
+			Incremental: true,
+			Version:     "latest",
+			AssetName:   "dist.zip",
+			OutputDir:   filepath.Join(state.Paths.MihomoRuntimeDir, "ui", "zashboard"),
+			Repo:        "Zephyruso/zashboard",
+			Force:       true,
 		})
 		if err != nil {
 			if warning, attempts, ok := optionalDashboardWarning(err); ok {
@@ -468,6 +499,9 @@ func runProductComponentUpdate(args []string, state appinit.RuntimeState) error 
 				})
 			}
 			return err
+		}
+		if result.Current {
+			return printProductOK(productEnvelope{OK: true, Summary: "Dashboard is already current.", Status: result})
 		}
 		return printProductOK(productEnvelope{OK: true, Changed: true, Summary: "Dashboard assets updated.", Status: result, Changes: []string{"dashboard_updated"}, Warnings: []string{}})
 	default:
@@ -1445,6 +1479,7 @@ func applyTemplateTransaction(ctx context.Context, input configInput, state appi
 	}
 	var templateStatus map[string]any
 	warnings := []string{}
+	previous := previousMergedIdentity(state)
 	var refreshResult subscriptions.RefreshResult
 	var capabilities []capability.Result
 	var renderStatus map[string]any
@@ -1510,7 +1545,7 @@ func applyTemplateTransaction(ctx context.Context, input configInput, state appi
 	}
 	return map[string]any{
 		"template":     templateStatus,
-		"subscription": productSubscriptionRefreshStatus{RefreshResult: refreshResult, Capabilities: capabilities},
+		"subscription": productSubscriptionRefreshStatus{RefreshResult: refreshResult, Capabilities: capabilities, ContentChanged: previous == "" || previous != mergedIdentity(refreshResult.MergedDoc)},
 		"render":       renderStatus,
 		"validation":   validation,
 		"transaction":  map[string]any{"committed": true, "rollback_paths": len(paths)},

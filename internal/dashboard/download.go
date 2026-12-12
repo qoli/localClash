@@ -16,20 +16,25 @@ import (
 	"time"
 
 	"localclash/internal/updatehttp"
+	"localclash/internal/updateproof"
 )
 
 type Options struct {
-	Version   string
-	AssetName string
-	OutputDir string
-	Repo      string
-	Force     bool
+	Incremental bool
+	DryRun      bool
+	Version     string
+	AssetName   string
+	OutputDir   string
+	Repo        string
+	Force       bool
 }
 
 type Result struct {
-	Version   string
-	AssetName string
-	OutputDir string
+	Current          bool   `json:"current,omitempty"`
+	InstalledVersion string `json:"installed_version,omitempty"`
+	Version          string
+	AssetName        string
+	OutputDir        string
 }
 
 type release struct {
@@ -38,6 +43,7 @@ type release struct {
 }
 
 type asset struct {
+	Digest             string `json:"digest"`
 	Name               string `json:"name"`
 	BrowserDownloadURL string `json:"browser_download_url"`
 }
@@ -71,11 +77,15 @@ func Download(ctx context.Context, opts Options) (Result, error) {
 		return Result{}, err
 	}
 
-	if opts.Version == "latest" {
+	if opts.Version == "latest" && !opts.Incremental && !opts.DryRun {
 		return downloadDirectLatest(ctx, opts)
 	}
 
 	rel, err := fetchRelease(ctx, opts.Repo, opts.Version)
+	if err != nil && opts.Incremental && !opts.DryRun && opts.Version == "latest" && ctx.Err() == nil {
+		// The direct latest URL still works when the release API is rate limited.
+		return downloadDirectLatest(ctx, opts)
+	}
 	if err != nil {
 		return Result{}, err
 	}
@@ -84,6 +94,20 @@ func Download(ctx context.Context, opts Options) (Result, error) {
 		return Result{}, err
 	}
 
+	result := Result{Version: rel.TagName, AssetName: selected.Name, OutputDir: opts.OutputDir}
+	digest := updateproof.Digest(selected.Digest)
+	receiptPath := opts.OutputDir + ".release.json"
+	if opts.Incremental || opts.DryRun {
+		r := updateproof.Read(receiptPath)
+		local := updateproof.Tree(opts.OutputDir)
+		if local != "" && r.Local == local {
+			result.InstalledVersion = r.Version
+		}
+		result.Current = r.Matches(digest, local) && verifyDashboard(opts.OutputDir) == nil
+		if result.Current || opts.DryRun {
+			return result, nil
+		}
+	}
 	if err := validateOutputTarget(opts.OutputDir, opts.Force); err != nil {
 		return Result{}, err
 	}
@@ -93,12 +117,21 @@ func Download(ctx context.Context, opts Options) (Result, error) {
 		return Result{}, err
 	}
 	defer os.Remove(tmpZip)
+	if digest != "" && updateproof.File(tmpZip) != digest {
+		return Result{}, errors.New("dashboard archive checksum mismatch")
+	}
 
 	if err := installDashboardZip(tmpZip, opts.OutputDir, opts.Force); err != nil {
 		return Result{}, err
 	}
 
-	return Result{Version: rel.TagName, AssetName: selected.Name, OutputDir: opts.OutputDir}, nil
+	if opts.Incremental && digest != "" {
+		proof := updateproof.Receipt{Version: rel.TagName, Source: digest, Local: updateproof.Tree(opts.OutputDir)}
+		if err := proof.Save(receiptPath); err != nil {
+			fmt.Fprintln(os.Stderr, "dashboard: cannot cache release identity:", err)
+		}
+	}
+	return result, nil
 }
 
 func downloadDirectLatest(ctx context.Context, opts Options) (Result, error) {

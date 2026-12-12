@@ -105,6 +105,7 @@ func completeRunningSupervisionLocked(workDir string, state *runtimesupervision.
 	if err := runtimesupervision.Write(workDir, *state); err != nil {
 		return fmt.Errorf("arm runtime supervision: %w", err)
 	}
+	rememberApplied(*state)
 	appendRuntimeSupervisionEvent(workDir, now, map[string]any{
 		"event":         "runtime_supervision_armed",
 		"pid":           pid,
@@ -273,6 +274,7 @@ func commitHotReloadSupervisionLocked(workDir string, state *runtimesupervision.
 	if err := runtimesupervision.Write(workDir, *state); err != nil {
 		return err
 	}
+	rememberApplied(*state)
 	appendRuntimeSupervisionEvent(workDir, now, map[string]any{
 		"event": "runtime_supervision_armed", "action": "hot_reload",
 		"pid": state.PID, "core_sha256": state.CoreSHA256, "config_sha256": state.ConfigSHA256,

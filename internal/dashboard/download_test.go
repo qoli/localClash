@@ -3,13 +3,16 @@ package dashboard
 import (
 	"archive/zip"
 	"context"
+	"crypto/sha256"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
 )
 
@@ -233,4 +236,46 @@ func assertNoOldDefaultMirrors(t *testing.T, candidates []string) {
 			}
 		}
 	}
+}
+
+func TestIncrementalDashboardVerifiesArchiveAndTree(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "dist.zip")
+	if err := writeZip(file, map[string]string{"index.html": "OK", "assets/app.js": "JS"}); err != nil {
+		t.Fatal(err)
+	}
+	zip, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	digest := fmt.Sprintf("sha256:%x", sha256.Sum256(zip))
+	var downloads atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/dist.zip" {
+			downloads.Add(1)
+			w.Write(zip)
+			return
+		}
+		fmt.Fprintf(w, `{"tag_name":"v1","assets":[{"name":"dist.zip","browser_download_url":"http://%s/dist.zip","digest":"%s"}]}`, r.Host, digest)
+	}))
+	defer server.Close()
+	t.Setenv("LOCALCLASH_GITHUB_MIRROR", "")
+	t.Setenv("LOCALCLASH_GITHUB_API_MIRRORS", server.URL)
+	opts := Options{Incremental: true, Force: true, OutputDir: filepath.Join(dir, "ui")}
+	run := func(current bool, n int32) {
+		t.Helper()
+		result, err := Download(t.Context(), opts)
+		if err != nil || result.Current != current || result.Version != "v1" || downloads.Load() != n {
+			t.Fatalf("%+v downloads=%d err=%v", result, downloads.Load(), err)
+		}
+	}
+	opts.DryRun = true
+	run(false, 0)
+	opts.DryRun = false
+	run(false, 1)
+	run(true, 1)
+	if err := os.Remove(filepath.Join(opts.OutputDir, "assets/app.js")); err != nil {
+		t.Fatal(err)
+	}
+	run(false, 2)
 }

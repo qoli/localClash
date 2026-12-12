@@ -36,6 +36,7 @@ Usage:
   localclash subscription set --input subscriptions.json --json
   localclash subscription refresh --json
   localclash component status --json
+  localclash component plan --json
   localclash component update assets --json
   localclash component update mihomo [--stage-dir <dir>] --json
   localclash component update dashboard --json
@@ -488,6 +489,9 @@ func runMihomoConfigTest(args []string, state appinit.RuntimeState) error {
 	}
 	if !reused {
 		result, err = mihomotest.Test(ctx, opts)
+	}
+	if err == nil && result.Passed && os.Getenv("LOCALCLASH_UPDATE_PHASE_FILE") != "" {
+		result.AlreadyApplied = corerun.AlreadyApplied(opts.WorkDir, result.ConfigSHA256, result.CoreSHA256)
 	}
 	if asJSON {
 		if jsonErr := printJSON(result); jsonErr != nil {

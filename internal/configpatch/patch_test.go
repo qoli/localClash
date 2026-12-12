@@ -52,6 +52,10 @@ func TestImportPolicyTemplateWritesCanonicalPatchesAndCompiledIntent(t *testing.
 	if config.Generated == nil || config.Generated.Source != "patch_registry" || config.Generated.RegistryHash == "" {
 		t.Fatalf("compiled metadata = %+v, want patch_registry hash", config.Generated)
 	}
+	second, err := ImportPolicyTemplate(t.Context(), ImportTemplateOptions{RegistryDir: filepath.Join(dir, "patches"), PolicyTemplatesDir: templatesDir, PolicyTemplate: "minimal", ConfigPath: filepath.Join(dir, "localclash-intent.json"), ResetPatches: true})
+	if err != nil || second.Imported || second.RegistryHash != result.RegistryHash {
+		t.Fatalf("unchanged template was rewritten: %+v %v", second, err)
+	}
 	if _, ok := config.ProxyGroups["DIRECT-ONLY"]; !ok {
 		t.Fatalf("compiled proxy groups = %+v, want DIRECT-ONLY", config.ProxyGroups)
 	}

@@ -544,22 +544,42 @@ func ImportPolicyTemplate(ctx context.Context, opts ImportTemplateOptions) (Impo
 	if err != nil {
 		return ImportTemplateResult{}, err
 	}
-	if opts.ResetPatches {
-		if err := removeRegistryFiles(opts.RegistryDir); err != nil {
-			return ImportTemplateResult{}, err
-		}
-	} else if opts.RefreshTemplateOnly {
-		if err := removePolicyTemplateRegistryFiles(opts.RegistryDir); err != nil {
-			return ImportTemplateResult{}, err
+	// Preserve the existing registry when the complete template-owned set
+	// already matches. A reset must also remove all non-template records.
+	current, readErr := Load(opts.RegistryDir)
+	matches := readErr == nil && (opts.ResetPatches || opts.RefreshTemplateOnly)
+	count := 0
+	for _, rec := range current.Records {
+		if opts.ResetPatches || rec.Patch.Source == SourcePolicyTemplate {
+			count++
 		}
 	}
-	if err := os.MkdirAll(opts.RegistryDir, 0o755); err != nil {
-		return ImportTemplateResult{}, err
+	matches = matches && count == len(sources)
+	for _, src := range sources {
+		expected := patchFromTemplateSource(summary.ID, src)
+		if current.ByID[expected.PatchID].SHA256 != canonicalHash(expected) {
+			matches = false
+			break
+		}
 	}
-	for _, source := range sources {
-		patch := patchFromTemplateSource(summary.ID, source)
-		if err := writePatch(opts.RegistryDir, patch); err != nil {
+	if !matches {
+		if opts.ResetPatches {
+			if err := removeRegistryFiles(opts.RegistryDir); err != nil {
+				return ImportTemplateResult{}, err
+			}
+		} else if opts.RefreshTemplateOnly {
+			if err := removePolicyTemplateRegistryFiles(opts.RegistryDir); err != nil {
+				return ImportTemplateResult{}, err
+			}
+		}
+		if err := os.MkdirAll(opts.RegistryDir, 0o755); err != nil {
 			return ImportTemplateResult{}, err
+		}
+		for _, source := range sources {
+			patch := patchFromTemplateSource(summary.ID, source)
+			if err := writePatch(opts.RegistryDir, patch); err != nil {
+				return ImportTemplateResult{}, err
+			}
 		}
 	}
 	registry, err := Load(opts.RegistryDir)
@@ -574,7 +594,7 @@ func ImportPolicyTemplate(ctx context.Context, opts ImportTemplateOptions) (Impo
 		return ImportTemplateResult{}, err
 	}
 	result := ImportTemplateResult{
-		Imported:            true,
+		Imported:            !matches,
 		ResetPatches:        opts.ResetPatches,
 		RefreshTemplateOnly: opts.RefreshTemplateOnly,
 		Template:            summary,

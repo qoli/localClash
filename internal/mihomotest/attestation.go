@@ -33,6 +33,7 @@ type Attestation struct {
 }
 
 type TestResult struct {
+	AlreadyApplied bool `json:"already_applied,omitempty"`
 	ValidationResult
 	AttestationPath string       `json:"attestation_path,omitempty"`
 	Attestation     *Attestation `json:"attestation,omitempty"`

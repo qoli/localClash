@@ -47,3 +47,50 @@ func TestPrepareRejectsRetiredYouTubePool(t *testing.T) {
 		t.Fatalf("retired pool preparation = %v, want an explicit unsupported-capability error", err)
 	}
 }
+
+func TestOnlyMatchingRecentSuccessfulPoolSkipsWorker(t *testing.T) {
+	dir := t.TempDir()
+	opts := Options{Workspace: dir, Runtime: filepath.Join(dir, "runtime"), Core: filepath.Join(dir, "core"), ReuseRecent: true}
+	worker := poolcontract.WorkerPath(dir)
+	doc := map[string]any{"proxies": []any{map[string]any{"name": "exit", "type": "ss"}}}
+	input, err := poolcontract.FromSubscription(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool, _ := poolcontract.Lookup(poolcontract.SMTPCapability)
+	provider := filepath.Join(opts.Runtime, pool.Path(input.Revision))
+	data, _, err := poolcontract.ProviderData(pool, input, []string{"exit"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	write := func(path string, data []byte) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, data, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(provider, data)
+	write(opts.Core, []byte("core"))
+	write(worker, []byte("#!/bin/sh\ncat >/dev/null\nprintf '[{\"profile\":\""+pool.Capability+"\",\"qualified_count\":1}]'\n"))
+	run := func(want int) {
+		t.Helper()
+		results, err := PrepareProfiles(t.Context(), opts, []string{pool.Capability}, doc)
+		if err != nil || len(results) != want {
+			t.Fatalf("want %d fresh runs, got %+v %v", want, results, err)
+		}
+	}
+	run(1)
+	run(0)
+	opts.Enhanced = true
+	run(1)
+	write(opts.Core, []byte("changed"))
+	run(1)
+	write(provider, []byte("corrupt"))
+	run(1)
+	write(provider, data)
+	opts.ReuseRecent = false
+	run(1)
+}

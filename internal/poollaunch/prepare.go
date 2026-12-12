@@ -16,14 +16,17 @@ import (
 	"localclash/internal/capability"
 	"localclash/internal/localconfig"
 	"localclash/internal/poolcontract"
+	"localclash/internal/updateproof"
 
 	"gopkg.in/yaml.v3"
 )
 
 type Options struct {
-	Workspace string
-	Core      string
-	Runtime   string
+	ReuseRecent bool
+	Enhanced    bool
+	Workspace   string
+	Core        string
+	Runtime     string
 }
 
 func Prepare(ctx context.Context, opts Options, cfg localconfig.Config, doc map[string]any) ([]capability.Result, error) {
@@ -71,6 +74,21 @@ func PrepareProfiles(ctx context.Context, opts Options, profiles []string, doc m
 	if err != nil {
 		return nil, err
 	}
+	// Skip only complete, unchanged preparations. An explicit test or any
+	// revision/worker/core/filter change still requires fresh communication.
+	proofPath := filepath.Join(filepath.Dir(runtimeDir), "one-click-pools.json")
+	source := ""
+	if opts.ReuseRecent {
+		core, worker := updateproof.File(opts.Core), updateproof.File(binary)
+		if core != "" && worker != "" {
+			source = fmt.Sprintf("%s/%s/%s/%t/%s", input.Revision, core, worker, opts.Enhanced, strings.Join(profiles, ","))
+			previous := updateproof.Read(proofPath)
+			if age := time.Since(previous.At); age >= 0 && age < 10*time.Minute && previous.Matches(source, providerHashes(runtimeDir, input.Revision, profiles)) {
+				fmt.Fprintln(os.Stderr, "one-click: unchanged recent qualified pools, skipping preparation")
+				return nil, nil
+			}
+		}
+	}
 	cmd := exec.CommandContext(ctx, binary, "prepare", "--core", opts.Core, "--runtime", runtimeDir, "--pools", strings.Join(profiles, ","))
 	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
 	cmd.WaitDelay = 20 * time.Second
@@ -94,5 +112,36 @@ func PrepareProfiles(ctx context.Context, opts Options, profiles []string, doc m
 	if err := json.Unmarshal(output, &results); err != nil {
 		return nil, fmt.Errorf("read pool worker result: %w", err)
 	}
+	if source != "" && len(results) == len(profiles) {
+		for _, result := range results {
+			if !result.ShouldPublish() || result.QualifiedCount == 0 {
+				return results, nil
+			}
+		}
+		proof := updateproof.Receipt{Source: source, Local: providerHashes(runtimeDir, input.Revision, profiles)}
+		if err := proof.Save(proofPath); err != nil {
+			fmt.Fprintln(os.Stderr, "one-click: cannot cache pool proof:", err)
+		}
+	}
 	return results, nil
+}
+
+func providerHashes(dir, revision string, profiles []string) string {
+	var hashes strings.Builder
+	for _, profile := range profiles {
+		pool, ok := poolcontract.Lookup(profile)
+		if !ok {
+			return ""
+		}
+		path := filepath.Join(dir, pool.Path(revision))
+		if valid, err := poolcontract.PreparedProvider(pool, path); err != nil || !valid {
+			return ""
+		}
+		digest := updateproof.File(path)
+		if digest == "" {
+			return ""
+		}
+		hashes.WriteString(digest)
+	}
+	return hashes.String()
 }

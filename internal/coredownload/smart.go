@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"localclash/internal/updatehttp"
+	"localclash/internal/updateproof"
 )
 
 const smartRepository = "qoli/mihomo-smart-maintenance"
@@ -136,7 +137,8 @@ func downloadSmart(ctx context.Context, opts Options) (Result, error) {
 			ArchiveSHA: core.Archive.SHA256, BinarySHA: core.Binary.SHA256,
 		},
 	}
-	if opts.DryRun {
+	result.Current = executable(opts.InstalledPath) && updateproof.File(opts.InstalledPath) == core.Binary.SHA256
+	if opts.DryRun || result.Current {
 		return result, nil
 	}
 	if err := ensureWritableOutput(result.OutputPath, opts.Force); err != nil {
@@ -144,6 +146,10 @@ func downloadSmart(ctx context.Context, opts Options) (Result, error) {
 	}
 	if err := os.MkdirAll(filepath.Dir(result.OutputPath), 0o755); err != nil {
 		return Result{}, err
+	}
+	if recoverCandidate(opts.RetryPath, result.OutputPath, core.Binary.SHA256) {
+		result.Reused = true
+		return result, nil
 	}
 	packed, err := os.CreateTemp(filepath.Dir(result.OutputPath), ".smart-archive-*")
 	if err != nil {

@@ -13,6 +13,7 @@ import (
 	"localclash/internal/corerun"
 	"localclash/internal/mihomotest"
 	"localclash/internal/runtimeprofile"
+	"localclash/internal/updateproof"
 )
 
 const stagedMihomoEnv = "LOCALCLASH_STAGED_MIHOMO"
@@ -82,7 +83,8 @@ func updateSelectedMihomo(ctx context.Context, state appinit.RuntimeState, valid
 		}
 	}()
 
-	downloads, err := downloadCore(ctx, coredownload.Options{
+	installed := normalizeCorePathForState(state, state.Paths.CorePath)
+	opts := coredownload.Options{
 		Version:    "latest",
 		Flavor:     flavor,
 		Target:     target,
@@ -91,12 +93,26 @@ func updateSelectedMihomo(ctx context.Context, state appinit.RuntimeState, valid
 		OutputDir:  candidateRoot,
 		Repo:       "MetaCubeX/mihomo",
 		Force:      true,
-	})
+	}
+	if validateCurrentConfig {
+		opts.InstalledPath = installed
+	}
+	if stageDir != "" && state.Paths.RuntimeRoot != "" {
+		opts.RetryPath = filepath.Join(state.Paths.RuntimeRoot, "one-click-retry")
+	}
+	downloads, err := downloadCore(ctx, opts)
 	status.Downloads = downloads
 	if err != nil {
 		return status, err
 	}
 
+	if opts.RetryPath != "" {
+		_ = os.Remove(opts.RetryPath)
+	}
+	if len(downloads) == 1 && downloads[0].Current {
+		status.Downloads[0].OutputPath = installed
+		return status, nil
+	}
 	candidates, err := checkedMihomoCandidates(downloads, filepath.Base(state.Paths.CorePath))
 	if err != nil {
 		return status, err
@@ -109,7 +125,7 @@ func updateSelectedMihomo(ctx context.Context, state appinit.RuntimeState, valid
 	runtimeStatus := corerun.Status(runtimeStatusOptions(state))
 	_, configErr := os.Stat(state.Paths.GeneratedConfig)
 	switch {
-	case configErr == nil && validateCurrentConfig:
+	case configErr == nil && validateCurrentConfig && !(stageDir != "" && runtimeStatus.CoreSwitchPending):
 		status.ValidationRequired = true
 		validation, validateErr := mihomotest.ValidateCached(ctx, mihomotest.ValidationOptions{
 			CorePath:   selectedCandidate,
@@ -140,6 +156,13 @@ func updateSelectedMihomo(ctx context.Context, state appinit.RuntimeState, valid
 		return status, err
 	}
 	status.Changed = changed
+	if len(downloads) == 1 && downloads[0].ArchiveSHA != "" {
+		// Even if staging fails later this receipt can only match the actual installed bytes.
+		r := updateproof.Receipt{Source: downloads[0].ArchiveSHA, Local: updateproof.File(selectedCandidate), Version: downloads[0].Version}
+		if err := r.Save(installed + ".release.json"); err != nil {
+			fmt.Fprintln(os.Stderr, "component: cannot cache release identity:", err)
+		}
+	}
 	if stageDir != "" && changed {
 		// The caller owns the staging directory until restart or task failure.
 		status.StagedCore = selectedCandidate

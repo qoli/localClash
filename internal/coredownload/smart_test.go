@@ -287,3 +287,57 @@ func TestSmartProxyBodyFailure(t *testing.T) {
 		})
 	}
 }
+
+func TestSmartCurrentSkipsArchiveOnlyForMatchingExecutable(t *testing.T) {
+	f := newSmartFixture(t)
+	f.serve(t)
+	installed := filepath.Join(t.TempDir(), "installed")
+	output := filepath.Join(t.TempDir(), "staged")
+	if err := os.WriteFile(installed, f.binary, 0755); err != nil {
+		t.Fatal(err)
+	}
+	opts := Options{Flavor: FlavorSmart, Target: TargetRouter, TargetArch: "amd64", InstalledPath: installed, OutputPath: output, Force: true}
+	result, err := Download(t.Context(), opts)
+	if err != nil || !result[0].Current || result[0].Provenance == nil || len(f.requests) != 3 {
+		t.Fatalf("no-op: %+v %v %v", result, err, f.requests)
+	}
+	if _, err := os.Stat(output); !os.IsNotExist(err) {
+		t.Fatal("no-op wrote candidate")
+	}
+	if err := os.WriteFile(installed, []byte("changed"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	result, err = Download(t.Context(), opts)
+	if err != nil || result[0].Current || len(f.requests) != 7 {
+		t.Fatalf("repair: %+v %v %v", result, err, f.requests)
+	}
+}
+
+func TestSmartRetryRechecksCatalogAndCandidate(t *testing.T) {
+	for _, tamper := range []bool{false, true} {
+		t.Run(fmt.Sprint(tamper), func(t *testing.T) {
+			f := newSmartFixture(t)
+			f.serve(t)
+			candidate := filepath.Join(t.TempDir(), "retry")
+			payload := f.binary
+			if tamper {
+				payload = []byte("stale")
+			}
+			if err := os.WriteFile(candidate, payload, 0700); err != nil {
+				t.Fatal(err)
+			}
+			output := filepath.Join(t.TempDir(), "selected")
+			results, err := Download(t.Context(), Options{Flavor: FlavorSmart, Target: TargetRouter, TargetArch: "amd64", RetryPath: candidate, OutputPath: output, Force: true})
+			if err != nil || results[0].Reused == tamper {
+				t.Fatalf("retry %+v, %v", results, err)
+			}
+			got, err := os.ReadFile(output)
+			if err != nil || !bytes.Equal(got, f.binary) {
+				t.Fatalf("stale candidate: %v", err)
+			}
+			if (!tamper && len(f.requests) != 3) || (tamper && len(f.requests) != 4) {
+				t.Fatalf("requests %v", f.requests)
+			}
+		})
+	}
+}

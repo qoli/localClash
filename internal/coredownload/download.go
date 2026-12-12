@@ -5,6 +5,7 @@ import (
 	"archive/zip"
 	"compress/gzip"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -19,23 +20,29 @@ import (
 
 	"localclash/internal/runtimeprofile"
 	"localclash/internal/updatehttp"
+	"localclash/internal/updateproof"
 )
 
 type Options struct {
-	Version     string
-	Target      string
-	TargetOS    string
-	TargetArch  string
-	OutputPath  string
-	OutputDir   string
-	Repo        string
-	SmartBranch string
-	Flavor      string
-	Force       bool
-	DryRun      bool
+	RetryPath     string // optional single uncommitted candidate retained by the updater
+	InstalledPath string // optional managed target to verify before downloading
+	Version       string
+	Target        string
+	TargetOS      string
+	TargetArch    string
+	OutputPath    string
+	OutputDir     string
+	Repo          string
+	SmartBranch   string
+	Flavor        string
+	Force         bool
+	DryRun        bool
 }
 
 type Result struct {
+	Reused      bool   `json:"reused_candidate,omitempty"`
+	Current     bool   `json:"current,omitempty"`
+	ArchiveSHA  string `json:"archive_sha256,omitempty"`
 	Version     string
 	AssetName   string
 	DownloadURL string
@@ -129,7 +136,16 @@ func downloadFlavor(ctx context.Context, opts Options, flavor string) (Result, e
 		Flavor:      flavor,
 		Target:      opts.Target,
 	}
-	if opts.DryRun {
+	result.ArchiveSHA = updateproof.Digest(selected.Asset.Digest)
+	var expectedBinary string
+	if opts.InstalledPath != "" && result.ArchiveSHA != "" {
+		r := updateproof.Read(opts.InstalledPath + ".release.json")
+		if r.Source == result.ArchiveSHA {
+			expectedBinary = r.Local
+			result.Current = executable(opts.InstalledPath) && r.Matches(result.ArchiveSHA, updateproof.File(opts.InstalledPath))
+		}
+	}
+	if opts.DryRun || result.Current {
 		return result, nil
 	}
 
@@ -140,10 +156,14 @@ func downloadFlavor(ctx context.Context, opts Options, flavor string) (Result, e
 		return Result{}, err
 	}
 
+	if recoverCandidate(opts.RetryPath, result.OutputPath, expectedBinary) {
+		result.Reused = true
+		return result, nil
+	}
 	tmpPath := result.OutputPath + ".download"
 	defer os.Remove(tmpPath)
 
-	if err := downloadAsset(ctx, selected.Asset.BrowserDownloadURL, selected.Asset.Name, tmpPath); err != nil {
+	if err := downloadAsset(ctx, selected.Asset.BrowserDownloadURL, selected.Asset.Name, tmpPath, result.ArchiveSHA); err != nil {
 		return Result{}, err
 	}
 	if err := os.Chmod(tmpPath, 0o755); err != nil {
@@ -194,7 +214,7 @@ func downloadOpenClashCore(ctx context.Context, opts Options, flavor string) (Re
 	}
 	tmpPath := result.OutputPath + ".download"
 	defer os.Remove(tmpPath)
-	if err := downloadAsset(ctx, url, name, tmpPath); err != nil {
+	if err := downloadAsset(ctx, url, name, tmpPath, ""); err != nil {
 		return Result{}, err
 	}
 	if err := os.Chmod(tmpPath, 0o755); err != nil {
@@ -524,10 +544,10 @@ func ensureWritableOutput(path string, force bool) error {
 	return err
 }
 
-func downloadAsset(ctx context.Context, url, name, outputPath string) error {
+func downloadAsset(ctx context.Context, url, name, outputPath, digest string) error {
 	var lastErr error
 	for ctx, candidate := range updatehttp.Candidates(ctx, url, downloadCandidates(url)) {
-		if err := downloadAssetURL(ctx, candidate, name, outputPath); err != nil {
+		if err := downloadAssetURL(ctx, candidate, name, outputPath, digest); err != nil {
 			lastErr = err
 			fmt.Fprintf(os.Stderr, "download: asset failed from %s: %v\n", candidate, err)
 			_ = os.Remove(outputPath)
@@ -538,7 +558,7 @@ func downloadAsset(ctx context.Context, url, name, outputPath string) error {
 	return lastErr
 }
 
-func downloadAssetURL(ctx context.Context, url, name, outputPath string) error {
+func downloadAssetURL(ctx context.Context, url, name, outputPath, digest string) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return err
@@ -561,11 +581,33 @@ func downloadAssetURL(ctx context.Context, url, name, outputPath string) error {
 	}
 	defer out.Close()
 
+	h := sha256.New()
+	body := io.TeeReader(resp.Body, h)
+	if err := unpackAsset(name, body, out); err != nil {
+		return err
+	}
+	if digest != "" {
+		if _, err := io.Copy(io.Discard, body); err != nil {
+			return err
+		}
+		if fmt.Sprintf("%x", h.Sum(nil)) != digest {
+			return fmt.Errorf("archive checksum mismatch for %s", name)
+		}
+	}
+	return nil
+}
+
+func executable(path string) bool {
+	fi, err := os.Lstat(path)
+	return err == nil && fi.Mode().IsRegular() && fi.Mode()&0111 != 0
+}
+
+func unpackAsset(name string, body io.Reader, out *os.File) error {
 	switch {
 	case strings.HasSuffix(name, ".tar.gz"):
-		return extractFirstTarGzFile(resp.Body, out)
+		return extractFirstTarGzFile(body, out)
 	case strings.HasSuffix(name, ".gz"):
-		gz, err := gzip.NewReader(resp.Body)
+		gz, err := gzip.NewReader(body)
 		if err != nil {
 			return err
 		}
@@ -573,9 +615,9 @@ func downloadAssetURL(ctx context.Context, url, name, outputPath string) error {
 		_, err = io.Copy(out, gz)
 		return err
 	case strings.HasSuffix(name, ".zip"):
-		return extractFirstZipFile(resp.Body, out)
+		return extractFirstZipFile(body, out)
 	default:
-		_, err = io.Copy(out, resp.Body)
+		_, err := io.Copy(out, body)
 		return err
 	}
 }
@@ -755,4 +797,13 @@ func extractFirstZipFile(r io.Reader, out io.Writer) error {
 		return closeErr
 	}
 	return errors.New("zip asset did not contain a file")
+}
+
+// A retry cannot trust the old task or filename. The caller has resolved a
+// fresh release, and will still isolate and test the candidate before use.
+func recoverCandidate(path, dest, digest string) bool {
+	if path == "" || digest == "" || !executable(path) || updateproof.File(path) != digest {
+		return false
+	}
+	return os.Rename(path, dest) == nil
 }
