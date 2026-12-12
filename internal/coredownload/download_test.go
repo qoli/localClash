@@ -1,6 +1,9 @@
 package coredownload
 
 import (
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"reflect"
 	"runtime"
@@ -252,12 +255,10 @@ func TestDownloadCandidatesUsesDefaultGitHubReleaseMirrors(t *testing.T) {
 	got := downloadCandidates("https://github.com/MetaCubeX/mihomo/releases/download/v1/mihomo.gz")
 	want := []string{
 		"https://gh-proxy.com/https://github.com/MetaCubeX/mihomo/releases/download/v1/mihomo.gz",
-		"https://proxy.vvvv.ee/https://github.com/MetaCubeX/mihomo/releases/download/v1/mihomo.gz",
-		"https://cors.isteed.cc/https://github.com/MetaCubeX/mihomo/releases/download/v1/mihomo.gz",
-		"https://gh.ddlc.top/https://github.com/MetaCubeX/mihomo/releases/download/v1/mihomo.gz",
-		"https://gh.xmly.dev/https://github.com/MetaCubeX/mihomo/releases/download/v1/mihomo.gz",
-		"https://ghproxy.net/https://github.com/MetaCubeX/mihomo/releases/download/v1/mihomo.gz",
+		"https://gh-proxy.org/https://github.com/MetaCubeX/mihomo/releases/download/v1/mihomo.gz",
+		"https://ghproxy.vip/https://github.com/MetaCubeX/mihomo/releases/download/v1/mihomo.gz",
 		"https://ghfast.top/https://github.com/MetaCubeX/mihomo/releases/download/v1/mihomo.gz",
+		"https://proxy.vvvv.ee/https://github.com/MetaCubeX/mihomo/releases/download/v1/mihomo.gz",
 		"https://github.com/MetaCubeX/mihomo/releases/download/v1/mihomo.gz",
 	}
 	if !reflect.DeepEqual(got, want) {
@@ -273,7 +274,9 @@ func TestDownloadCandidatesUsesDefaultGitHubAPIMirrors(t *testing.T) {
 	got := downloadCandidates("https://api.github.com/repos/MetaCubeX/mihomo/releases/latest")
 	want := []string{
 		"https://gh-proxy.com/https://api.github.com/repos/MetaCubeX/mihomo/releases/latest",
+		"https://gh-proxy.org/https://api.github.com/repos/MetaCubeX/mihomo/releases/latest",
 		"https://proxy.vvvv.ee/https://api.github.com/repos/MetaCubeX/mihomo/releases/latest",
+		"https://v4.gh-proxy.org/https://api.github.com/repos/MetaCubeX/mihomo/releases/latest",
 		"https://api.github.com/repos/MetaCubeX/mihomo/releases/latest",
 	}
 	if !reflect.DeepEqual(got, want) {
@@ -314,13 +317,10 @@ func TestRawMirrorCandidatesUseDefaultMirrorsAndJsdelivr(t *testing.T) {
 	got := downloadCandidates("https://raw.githubusercontent.com/vernesong/OpenClash/core/master/core_version")
 	want := []string{
 		"https://gh-proxy.com/https://raw.githubusercontent.com/vernesong/OpenClash/core/master/core_version",
-		"https://proxy.vvvv.ee/https://raw.githubusercontent.com/vernesong/OpenClash/core/master/core_version",
-		"https://cors.isteed.cc/https://raw.githubusercontent.com/vernesong/OpenClash/core/master/core_version",
-		"https://gh.ddlc.top/https://raw.githubusercontent.com/vernesong/OpenClash/core/master/core_version",
-		"https://gh.xmly.dev/https://raw.githubusercontent.com/vernesong/OpenClash/core/master/core_version",
-		"https://ghproxy.net/https://raw.githubusercontent.com/vernesong/OpenClash/core/master/core_version",
-		"https://ghfast.top/https://raw.githubusercontent.com/vernesong/OpenClash/core/master/core_version",
+		"https://gh-proxy.org/https://raw.githubusercontent.com/vernesong/OpenClash/core/master/core_version",
+		"https://ghproxy.vip/https://raw.githubusercontent.com/vernesong/OpenClash/core/master/core_version",
 		"https://fastly.jsdelivr.net/gh/vernesong/OpenClash@core/master/core_version",
+		"https://proxy.vvvv.ee/https://raw.githubusercontent.com/vernesong/OpenClash/core/master/core_version",
 		"https://raw.githubusercontent.com/vernesong/OpenClash/core/master/core_version",
 	}
 	if !reflect.DeepEqual(got, want) {
@@ -351,5 +351,19 @@ func assertNoOldDefaultMirrors(t *testing.T, candidates []string) {
 				t.Fatalf("candidate %q contains old mirror %q", candidate, oldMirror)
 			}
 		}
+	}
+}
+
+func TestOpenClashVersionRejectsBadMetadata(t *testing.T) {
+	for _, body := range []string{"pass", "<html>blocked</html>", "403 Forbidden", "not-a-version", "alpha-gbc76c13", "v1.19.34"} {
+		t.Run(body, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { fmt.Fprintln(w, body) }))
+			defer srv.Close()
+			got, err := fetchOpenClashCoreVersionURL(t.Context(), srv.URL, FlavorMeta)
+			valid := body == "alpha-gbc76c13" || body == "v1.19.34"
+			if valid != (err == nil) || (valid && got != body) {
+				t.Fatalf("got %q err=%v", got, err)
+			}
+		})
 	}
 }

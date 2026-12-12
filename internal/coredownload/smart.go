@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -206,23 +207,19 @@ func fetchSmartRelease(ctx context.Context, version string) (release, error) {
 		}
 	}
 	endpoint := "https://api.github.com/repos/" + smartRepository + "/releases/tags/" + url.PathEscape(version)
-	var selected release
-	err := readSmartResponse(ctx, endpoint, func(body io.Reader) error {
-		if err := json.NewDecoder(body).Decode(&selected); err != nil {
-			return fmt.Errorf("Smart release %s: %w", version, err)
+	return updatehttp.Metadata(ctx, endpoint, func(ctx context.Context, u string) (release, error) {
+		selected, err := fetchReleaseURL(ctx, u)
+		if err != nil {
+			return release{}, err
 		}
-		return nil
+		if selected.Draft || selected.TagName != version {
+			return release{}, fmt.Errorf("Smart release tag mismatch: requested %s, received %s", version, selected.TagName)
+		}
+		if _, err := namedSmartAsset(selected, "catalog.json"); err != nil {
+			return release{}, err
+		}
+		return selected, nil
 	})
-	if err != nil {
-		return release{}, err
-	}
-	if selected.TagName == "" || selected.Draft {
-		return release{}, fmt.Errorf("no published Smart release for %q in %s", version, smartRepository)
-	}
-	if selected.TagName != version {
-		return release{}, fmt.Errorf("Smart release tag mismatch: requested %s, received %s", version, selected.TagName)
-	}
-	return selected, nil
 }
 
 type smartReleaseCandidate struct {
@@ -242,17 +239,27 @@ func latestSmartReleaseTag(ctx context.Context) (string, error) {
 		// GitHub's list order need not match publication time. Follow every
 		// linked page, including Alpha releases, before choosing a tag.
 		endpoint := fmt.Sprintf("https://api.github.com/repos/%s/releases?per_page=100&page=%d", smartRepository, page)
-		var candidate smartReleaseCandidate
-		var hasNext bool
-		err := readSmartResponseWithHeaders(ctx, endpoint, func(body io.Reader, header http.Header) error {
-			var err error
-			candidate, err = decodeSmartReleasePage(body)
-			hasNext = smartReleaseHasNextPage(header)
-			return err
+		type pageResult struct {
+			candidate smartReleaseCandidate
+			hasNext   bool
+		}
+		result, err := updatehttp.Metadata(ctx, endpoint, func(ctx context.Context, u string) (pageResult, error) {
+			var v pageResult
+			err := smartRequest(ctx, u, func(body io.Reader, header http.Header) error {
+				var err error
+				v.candidate, err = decodeSmartReleasePage(body)
+				v.hasNext = smartReleaseHasNextPage(header)
+				if err == nil && page == 1 && !v.hasNext && v.candidate.tagName == "" {
+					return errors.New("no published Smart release")
+				}
+				return err
+			})
+			return v, err
 		})
 		if err != nil {
 			return "", fmt.Errorf("Smart release list page %d: %w", page, err)
 		}
+		candidate, hasNext := result.candidate, result.hasNext
 		if candidate.tagName != "" && (latest.tagName == "" || candidate.newerThan(latest)) {
 			latest = candidate
 		}
@@ -360,40 +367,42 @@ func validHex(value string, length int) bool {
 	return err == nil && value == strings.ToLower(value)
 }
 
-// Retry a broken proxy transfer on the ordinary routes. Decoder, checksum and
-// local storage errors are terminal. Each consumer starts over on a new body.
+// Each attempt rewinds the destination. Retry only the same published
+// asset, with the same pinned digest and size. Never change release tags.
 func readSmartResponse(ctx context.Context, endpoint string, consume func(io.Reader) error) error {
-	return readSmartResponseWithHeaders(ctx, endpoint, func(body io.Reader, _ http.Header) error {
-		return consume(body)
-	})
-}
-
-func readSmartResponseWithHeaders(ctx context.Context, endpoint string, consume func(io.Reader, http.Header) error) error {
 	var lastErr error
 	for ctx, candidate := range updatehttp.Candidates(ctx, endpoint, downloadCandidates(endpoint)) {
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, candidate, nil)
-		if err != nil {
+		err := smartRequest(ctx, candidate, func(r io.Reader, _ http.Header) error { return consume(r) })
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		var local *os.PathError
+		if errors.As(err, &local) {
 			return err
 		}
-		req.Header.Set("User-Agent", "localclash-core-downloader")
-		fmt.Fprintf(os.Stderr, "download: requesting Smart %s\n", candidate)
-		resp, err := updatehttp.Do(httpClient(), req)
-		if err == nil && resp.StatusCode >= 200 && resp.StatusCode < 300 {
-			err = consume(resp.Body, resp.Header)
-			resp.Body.Close()
-			if ctx.Err() != nil {
-				return ctx.Err()
-			}
-			if !updatehttp.IsProxyReadError(err) {
-				return err
-			}
-		} else if err == nil {
-			body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-			resp.Body.Close()
-			err = fmt.Errorf("%s: %s", resp.Status, shortHTTPBody(body))
+		updatehttp.Record(ctx, endpoint, candidate, err == nil)
+		if err == nil {
+			return nil
 		}
-		lastErr = fmt.Errorf("Smart request %s: %w", candidate, err)
-		fmt.Fprintln(os.Stderr, lastErr)
+		lastErr = err
+		fmt.Fprintln(os.Stderr, "download: Smart asset rejected:", err)
 	}
 	return lastErr
+}
+
+func smartRequest(ctx context.Context, candidate string, consume func(io.Reader, http.Header) error) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, candidate, nil)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("User-Agent", "localclash-core-downloader")
+	resp, err := updatehttp.Do(http.DefaultClient, req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return fmt.Errorf("Smart request failed: %s", resp.Status)
+	}
+	return consume(resp.Body, resp.Header)
 }

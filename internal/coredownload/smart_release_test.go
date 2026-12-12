@@ -3,9 +3,11 @@ package coredownload
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strconv"
 	"strings"
 	"testing"
@@ -68,7 +70,7 @@ func TestSmartLatestSelectsPublishedReleaseAcrossPages(t *testing.T) {
 				}
 				tag := strings.TrimPrefix(r.URL.Path, "/repos/"+smartRepository+"/releases/tags/")
 				tagsRead = append(tagsRead, tag)
-				json.NewEncoder(w).Encode(release{TagName: tag, Prerelease: true})
+				json.NewEncoder(w).Encode(release{TagName: tag, Prerelease: true, Assets: []asset{{Name: "catalog.json", BrowserDownloadURL: "https://example.invalid/catalog.json", Size: 42, Digest: "sha256:" + strings.Repeat("0", 64)}}})
 			}))
 			defer server.Close()
 			t.Setenv("LOCALCLASH_GITHUB_MIRROR", "")
@@ -88,7 +90,23 @@ func TestSmartLatestSelectsPublishedReleaseAcrossPages(t *testing.T) {
 	}
 }
 
+func offlineSmartOrigin(t *testing.T) {
+	t.Helper()
+	// A malformed mirror response can now retry the upstream. Keep the
+	// negative fixture isolated even on a machine with working GitHub.
+	old := http.DefaultClient
+	tr := &http.Transport{Proxy: func(r *http.Request) (*url.URL, error) {
+		if r.URL.Hostname() == "api.github.com" {
+			return nil, errors.New("upstream offline")
+		}
+		return nil, nil
+	}}
+	http.DefaultClient = &http.Client{Transport: tr}
+	t.Cleanup(func() { http.DefaultClient = old; tr.CloseIdleConnections() })
+}
+
 func TestSmartLatestIncompleteDiscoveryDoesNotSelectOlderRelease(t *testing.T) {
+	offlineSmartOrigin(t)
 	for _, tt := range []struct {
 		name    string
 		pages   []string

@@ -180,12 +180,10 @@ func TestDownloadCandidatesUsesDefaultGitHubReleaseMirrors(t *testing.T) {
 	got := downloadCandidates("https://github.com/qoli/localClash/releases/latest/download/localclash-release-manifest.json")
 	want := []string{
 		"https://gh-proxy.com/https://github.com/qoli/localClash/releases/latest/download/localclash-release-manifest.json",
-		"https://proxy.vvvv.ee/https://github.com/qoli/localClash/releases/latest/download/localclash-release-manifest.json",
-		"https://cors.isteed.cc/https://github.com/qoli/localClash/releases/latest/download/localclash-release-manifest.json",
-		"https://gh.ddlc.top/https://github.com/qoli/localClash/releases/latest/download/localclash-release-manifest.json",
-		"https://gh.xmly.dev/https://github.com/qoli/localClash/releases/latest/download/localclash-release-manifest.json",
-		"https://ghproxy.net/https://github.com/qoli/localClash/releases/latest/download/localclash-release-manifest.json",
+		"https://gh-proxy.org/https://github.com/qoli/localClash/releases/latest/download/localclash-release-manifest.json",
+		"https://ghproxy.vip/https://github.com/qoli/localClash/releases/latest/download/localclash-release-manifest.json",
 		"https://ghfast.top/https://github.com/qoli/localClash/releases/latest/download/localclash-release-manifest.json",
+		"https://proxy.vvvv.ee/https://github.com/qoli/localClash/releases/latest/download/localclash-release-manifest.json",
 		"https://github.com/qoli/localClash/releases/latest/download/localclash-release-manifest.json",
 	}
 	if !reflect.DeepEqual(got, want) {
@@ -249,6 +247,37 @@ func assertNoOldDefaultMirrors(t *testing.T, candidates []string) {
 			if strings.Contains(candidate, oldMirror) {
 				t.Fatalf("candidate %q contains old mirror %q", candidate, oldMirror)
 			}
+		}
+	}
+}
+
+func TestBadArchiveFallsThroughBeforeCommit(t *testing.T) {
+	t.Setenv("LOCALCLASH_GITHUB_MIRROR", "")
+	t.Setenv("LOCALCLASH_MIRROR_CACHE_DIR", t.TempDir())
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		switch strings.Split(r.URL.Path, "/")[1] {
+		case "blocked":
+			w.WriteHeader(403)
+		case "limited":
+			w.WriteHeader(429)
+		case "corrupt":
+			fmt.Fprint(w, "<html>blocked</html>")
+		default:
+			fmt.Fprint(w, "valid")
+		}
+	}))
+	defer server.Close()
+	t.Setenv("LOCALCLASH_GITHUB_RELEASE_MIRRORS", server.URL+"/blocked "+server.URL+"/limited "+server.URL+"/corrupt "+server.URL+"/good")
+	const origin = "https://github.com/test/release"
+	path := filepath.Join(t.TempDir(), "asset")
+	for _, want := range []int32{4, 5} {
+		if err := downloadFile(t.Context(), origin, path, fmt.Sprintf("%x", sha256.Sum256([]byte("valid")))); err != nil {
+			t.Fatal(err)
+		}
+		if requests.Load() != want {
+			t.Fatalf("expected %d requests, got %d", want, requests.Load())
 		}
 	}
 }

@@ -13,10 +13,9 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
-	"strconv"
 	"strings"
-	"time"
 
 	"localclash/internal/runtimeprofile"
 	"localclash/internal/updatehttp"
@@ -83,12 +82,6 @@ const (
 	TargetRouter = "router"
 )
 
-const (
-	defaultGitHubReleaseMirrors = "https://gh-proxy.com/https://github.com https://proxy.vvvv.ee/https://github.com https://cors.isteed.cc/https://github.com https://gh.ddlc.top/https://github.com https://gh.xmly.dev/https://github.com https://ghproxy.net/https://github.com https://ghfast.top/https://github.com"
-	defaultGitHubAPIMirrors     = "https://gh-proxy.com/https://api.github.com https://proxy.vvvv.ee/https://api.github.com"
-	defaultGitHubRawMirrors     = "https://gh-proxy.com/https://raw.githubusercontent.com https://proxy.vvvv.ee/https://raw.githubusercontent.com https://cors.isteed.cc/https://raw.githubusercontent.com https://gh.ddlc.top/https://raw.githubusercontent.com https://gh.xmly.dev/https://raw.githubusercontent.com https://ghproxy.net/https://raw.githubusercontent.com https://ghfast.top/https://raw.githubusercontent.com https://fastly.jsdelivr.net/gh"
-)
-
 func Download(ctx context.Context, opts Options) ([]Result, error) {
 	opts = normalizeOptions(opts)
 	if err := opts.validate(); err != nil {
@@ -117,7 +110,7 @@ func downloadFlavor(ctx context.Context, opts Options, flavor string) (Result, e
 		}
 		fmt.Fprintf(os.Stderr, "download: openclash meta core failed, falling back to github release: %v\n", err)
 	}
-	rel, err := fetchRelease(ctx, opts.Repo, opts.Version)
+	rel, err := fetchRelease(ctx, opts.Repo, opts.Version, opts.TargetOS, opts.TargetArch)
 	if err != nil {
 		return Result{}, err
 	}
@@ -324,22 +317,23 @@ func effectiveFlavors(opts Options) []string {
 	return []string{FlavorMeta}
 }
 
-func fetchRelease(ctx context.Context, repo, version string) (release, error) {
+func fetchRelease(ctx context.Context, repo, version, targetOS, targetArch string) (release, error) {
 	endpoint := fmt.Sprintf("https://api.github.com/repos/%s/releases/latest", repo)
 	if version != "latest" {
 		endpoint = fmt.Sprintf("https://api.github.com/repos/%s/releases/tags/%s", repo, version)
 	}
 
-	var lastErr error
-	for ctx, candidate := range updatehttp.Candidates(ctx, endpoint, downloadCandidates(endpoint)) {
-		rel, err := fetchReleaseURL(ctx, candidate)
+	return updatehttp.Metadata(ctx, endpoint, func(ctx context.Context, u string) (release, error) {
+		rel, err := fetchReleaseURL(ctx, u)
 		if err == nil {
-			return rel, nil
+			var selected assetSelection
+			selected, err = selectAssetForTarget(rel.Assets, targetOS, targetArch)
+			if err == nil && (selected.Asset.BrowserDownloadURL == "" || (selected.Asset.Digest != "" && updateproof.Digest(selected.Asset.Digest) == "")) {
+				err = errors.New("release asset has missing URL or invalid digest")
+			}
 		}
-		lastErr = err
-		fmt.Fprintf(os.Stderr, "download: release metadata failed from %s: %v\n", candidate, err)
-	}
-	return release{}, lastErr
+		return rel, err
+	})
 }
 
 func fetchReleaseURL(ctx context.Context, endpoint string) (release, error) {
@@ -351,7 +345,7 @@ func fetchReleaseURL(ctx context.Context, endpoint string) (release, error) {
 	req.Header.Set("User-Agent", "localclash-core-downloader")
 	fmt.Fprintf(os.Stderr, "download: requesting release metadata %s\n", endpoint)
 
-	resp, err := updatehttp.Do(httpClient(), req)
+	resp, err := updatehttp.Do(http.DefaultClient, req)
 	if err != nil {
 		return release{}, err
 	}
@@ -373,17 +367,14 @@ func fetchReleaseURL(ctx context.Context, endpoint string) (release, error) {
 
 func fetchOpenClashCoreVersion(ctx context.Context, branch, flavor string) (string, error) {
 	endpoint := fmt.Sprintf("https://raw.githubusercontent.com/vernesong/OpenClash/core/%s/core_version", branch)
-	var lastErr error
-	for ctx, candidate := range updatehttp.Candidates(ctx, endpoint, downloadCandidates(endpoint)) {
-		version, err := fetchOpenClashCoreVersionURL(ctx, candidate, flavor)
-		if err == nil {
-			return version, nil
-		}
-		lastErr = err
-		fmt.Fprintf(os.Stderr, "download: %s version failed from %s: %v\n", flavor, candidate, err)
-	}
-	return "", lastErr
+	return updatehttp.Metadata(ctx, endpoint, func(ctx context.Context, u string) (string, error) {
+		return fetchOpenClashCoreVersionURL(ctx, u, flavor)
+	})
 }
+
+// OpenClash publishes alpha builds (including alpha-smart) and numbered
+// releases. A single word from a proxy's error page is not a version.
+var openClashVersion = regexp.MustCompile(`^(alpha(-smart)?-|v?[0-9]+[.])[0-9A-Za-z._+-]+$`)
 
 func fetchOpenClashCoreVersionURL(ctx context.Context, endpoint, flavor string) (string, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
@@ -392,7 +383,7 @@ func fetchOpenClashCoreVersionURL(ctx context.Context, endpoint, flavor string) 
 	}
 	req.Header.Set("User-Agent", "localclash-core-downloader")
 	fmt.Fprintf(os.Stderr, "download: requesting %s core version %s\n", flavor, endpoint)
-	resp, err := updatehttp.Do(httpClient(), req)
+	resp, err := updatehttp.Do(http.DefaultClient, req)
 	if err != nil {
 		return "", err
 	}
@@ -413,7 +404,11 @@ func fetchOpenClashCoreVersionURL(ctx context.Context, endpoint, flavor string) 
 	if len(lines) <= index || strings.TrimSpace(lines[index]) == "" {
 		return "", fmt.Errorf("openclash core_version did not include %s version", flavor)
 	}
-	return strings.TrimSpace(lines[index]), nil
+	version := strings.TrimSpace(lines[index])
+	if len(version) > 128 || !openClashVersion.MatchString(version) {
+		return "", errors.New("invalid OpenClash version")
+	}
+	return version, nil
 }
 
 func openClashCoreAssetName(targetOS, targetArch string) (string, error) {
@@ -548,11 +543,17 @@ func downloadAsset(ctx context.Context, url, name, outputPath, digest string) er
 	var lastErr error
 	for ctx, candidate := range updatehttp.Candidates(ctx, url, downloadCandidates(url)) {
 		if err := downloadAssetURL(ctx, candidate, name, outputPath, digest); err != nil {
+			var local *os.PathError
+			if errors.As(err, &local) || ctx.Err() != nil {
+				return err
+			}
+			updatehttp.Record(ctx, url, candidate, false)
 			lastErr = err
 			fmt.Fprintf(os.Stderr, "download: asset failed from %s: %v\n", candidate, err)
 			_ = os.Remove(outputPath)
 			continue
 		}
+		updatehttp.Record(ctx, url, candidate, true)
 		return nil
 	}
 	return lastErr
@@ -566,7 +567,7 @@ func downloadAssetURL(ctx context.Context, url, name, outputPath, digest string)
 	req.Header.Set("User-Agent", "localclash-core-downloader")
 	fmt.Fprintf(os.Stderr, "download: requesting asset %s\n", url)
 
-	resp, err := updatehttp.Do(httpClient(), req)
+	resp, err := updatehttp.Do(http.DefaultClient, req)
 	if err != nil {
 		return err
 	}
@@ -622,112 +623,7 @@ func unpackAsset(name string, body io.Reader, out *os.File) error {
 	}
 }
 
-func downloadCandidates(url string) []string {
-	if mirrorModeDisabled() {
-		return []string{url}
-	}
-
-	candidates := make([]string, 0, 6)
-	candidates = append(candidates, mirroredURLs(url)...)
-	candidates = append(candidates, url)
-	return uniqueStrings(candidates)
-}
-
-func mirrorModeDisabled() bool {
-	mode := strings.ToLower(strings.TrimSpace(os.Getenv("LOCALCLASH_GITHUB_MIRROR")))
-	return mode == "off" || mode == "none" || mode == "direct"
-}
-
-func mirroredURLs(url string) []string {
-	switch {
-	case strings.HasPrefix(url, "https://github.com/"):
-		return mirrorByPrefix(url, "https://github.com", envWords("LOCALCLASH_GITHUB_RELEASE_MIRRORS", defaultGitHubReleaseMirrors))
-	case strings.HasPrefix(url, "https://api.github.com/"):
-		return mirrorByPrefix(url, "https://api.github.com", envWords("LOCALCLASH_GITHUB_API_MIRRORS", defaultGitHubAPIMirrors))
-	case strings.HasPrefix(url, "https://raw.githubusercontent.com/"):
-		return rawMirrorURLs(url)
-	default:
-		return nil
-	}
-}
-
-func mirrorByPrefix(url, upstreamPrefix string, mirrors []string) []string {
-	out := make([]string, 0, len(mirrors))
-	suffix := strings.TrimPrefix(url, upstreamPrefix)
-	for _, mirror := range mirrors {
-		mirror = strings.TrimRight(strings.TrimSpace(mirror), "/")
-		if mirror == "" {
-			continue
-		}
-		out = append(out, mirror+suffix)
-	}
-	return out
-}
-
-func rawMirrorURLs(url string) []string {
-	mirrors := envWords("LOCALCLASH_GITHUB_RAW_MIRRORS", defaultGitHubRawMirrors)
-	out := make([]string, 0, len(mirrors))
-	const rawPrefix = "https://raw.githubusercontent.com/"
-	rawPath := strings.TrimPrefix(url, rawPrefix)
-	for _, mirror := range mirrors {
-		mirror = strings.TrimRight(strings.TrimSpace(mirror), "/")
-		if mirror == "" {
-			continue
-		}
-		if strings.Contains(mirror, "jsdelivr.net/gh") {
-			out = append(out, jsdelivrRawURL(mirror, rawPath))
-			continue
-		}
-		out = append(out, mirror+"/"+rawPath)
-	}
-	return out
-}
-
-func jsdelivrRawURL(mirror, rawPath string) string {
-	parts := strings.SplitN(rawPath, "/", 4)
-	if len(parts) < 4 {
-		return mirror + "/" + rawPath
-	}
-	return fmt.Sprintf("%s/%s/%s@%s/%s", mirror, parts[0], parts[1], parts[2], parts[3])
-}
-
-func envWords(name, fallback string) []string {
-	value := strings.TrimSpace(os.Getenv(name))
-	if value == "" {
-		value = fallback
-	}
-	return strings.Fields(value)
-}
-
-func httpClient() *http.Client {
-	return &http.Client{Timeout: httpTimeout()}
-}
-
-func httpTimeout() time.Duration {
-	value := strings.TrimSpace(os.Getenv("LOCALCLASH_HTTP_TIMEOUT"))
-	if value == "" {
-		return 45 * time.Second
-	}
-	seconds, err := strconv.Atoi(value)
-	if err != nil || seconds <= 0 {
-		return 45 * time.Second
-	}
-	return time.Duration(seconds) * time.Second
-}
-
-func uniqueStrings(values []string) []string {
-	seen := map[string]bool{}
-	out := make([]string, 0, len(values))
-	for _, value := range values {
-		value = strings.TrimSpace(value)
-		if value == "" || seen[value] {
-			continue
-		}
-		seen[value] = true
-		out = append(out, value)
-	}
-	return out
-}
+func downloadCandidates(url string) []string { return updatehttp.URLs(url) }
 
 func shortHTTPBody(body []byte) string {
 	text := strings.Join(strings.Fields(strings.TrimSpace(string(body))), " ")

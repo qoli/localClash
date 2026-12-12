@@ -9,6 +9,7 @@ import (
 	"iter"
 	"net/http"
 	"os"
+	"strconv"
 	"time"
 
 	"localclash/internal/mihomoapi"
@@ -55,6 +56,7 @@ func Candidates(ctx context.Context, origin string, fallback []string) iter.Seq2
 
 type responseBody struct {
 	io.ReadCloser
+	proxy   bool
 	cancel  context.CancelFunc
 	idle    *time.Timer
 	timeout time.Duration
@@ -75,7 +77,7 @@ func (b responseBody) Read(p []byte) (int, error) {
 	if n > 0 {
 		b.idle.Reset(b.timeout)
 	}
-	if err != nil && err != io.EOF {
+	if b.proxy && err != nil && err != io.EOF {
 		return n, readError{err}
 	}
 	return n, err
@@ -88,12 +90,11 @@ func (b responseBody) Close() error {
 }
 
 func Do(client *http.Client, req *http.Request) (*http.Response, error) {
-	proxy, ok := req.Context().Value(requestTransportKey{}).(*http.Transport)
-	if !ok {
-		return client.Do(req)
-	}
+	proxy, preferred := req.Context().Value(requestTransportKey{}).(*http.Transport)
 	routed := *client
-	routed.Transport = proxy
+	if preferred {
+		routed.Transport = proxy
+	}
 	routed.Timeout = 0
 	ctx, cancel := context.WithCancel(req.Context())
 	// Bound connection, CONNECT, TLS and redirect/header stalls independently
@@ -103,6 +104,12 @@ func Do(client *http.Client, req *http.Request) (*http.Response, error) {
 	withinDeadline := timer.Stop()
 	if err != nil {
 		cancel()
+		if !preferred {
+			if !withinDeadline && req.Context().Err() == nil {
+				return nil, fmt.Errorf("download timed out waiting for headers from %s", req.URL.Hostname())
+			}
+			return nil, err
+		}
 		fmt.Fprintf(os.Stderr, "download: mihomo_proxy host=%s failed before headers\n", req.URL.Hostname())
 		if ctxErr := req.Context().Err(); ctxErr != nil {
 			return nil, ctxErr
@@ -112,10 +119,16 @@ func Do(client *http.Client, req *http.Request) (*http.Response, error) {
 		}
 		return nil, fmt.Errorf("Mihomo proxy request to %s failed before headers", req.URL.Hostname())
 	}
-	fmt.Fprintf(os.Stderr, "download: mihomo_proxy host=%s status=%d\n", req.URL.Hostname(), resp.StatusCode)
-	body := responseBody{ReadCloser: resp.Body, cancel: cancel, timeout: client.Timeout}
+	if preferred {
+		fmt.Fprintf(os.Stderr, "download: mihomo_proxy host=%s status=%d\n", req.URL.Hostname(), resp.StatusCode)
+	}
+	body := responseBody{proxy: preferred, ReadCloser: resp.Body, cancel: cancel, timeout: client.Timeout}
 	if body.timeout == 0 {
-		body.timeout = mihomoapi.DefaultTimeout
+		seconds, err := strconv.Atoi(os.Getenv("LOCALCLASH_HTTP_TIMEOUT"))
+		if err != nil || seconds <= 0 {
+			seconds = 45
+		}
+		body.timeout = time.Duration(seconds) * time.Second
 	}
 	body.idle = time.AfterFunc(body.timeout, cancel)
 	resp.Body = body

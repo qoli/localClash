@@ -11,9 +11,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
-	"time"
 
 	"localclash/internal/updatehttp"
 	"localclash/internal/updateproof"
@@ -48,13 +46,6 @@ type asset struct {
 	BrowserDownloadURL string `json:"browser_download_url"`
 }
 
-const (
-	defaultGitHubReleaseMirrors = "https://gh-proxy.com/https://github.com https://proxy.vvvv.ee/https://github.com https://cors.isteed.cc/https://github.com https://gh.ddlc.top/https://github.com https://gh.xmly.dev/https://github.com https://ghproxy.net/https://github.com https://ghfast.top/https://github.com"
-	defaultGitHubAPIMirrors     = "https://gh-proxy.com/https://api.github.com https://proxy.vvvv.ee/https://api.github.com"
-)
-
-const maxDownloadAttempts = 5
-
 type UnavailableError struct {
 	Attempts int
 	Err      error
@@ -81,7 +72,7 @@ func Download(ctx context.Context, opts Options) (Result, error) {
 		return downloadDirectLatest(ctx, opts)
 	}
 
-	rel, err := fetchRelease(ctx, opts.Repo, opts.Version)
+	rel, err := fetchRelease(ctx, opts.Repo, opts.Version, opts.AssetName)
 	if err != nil && opts.Incremental && !opts.DryRun && opts.Version == "latest" && ctx.Err() == nil {
 		// The direct latest URL still works when the release API is rate limited.
 		return downloadDirectLatest(ctx, opts)
@@ -112,15 +103,11 @@ func Download(ctx context.Context, opts Options) (Result, error) {
 		return Result{}, err
 	}
 
-	tmpZip, err := downloadAsset(ctx, selected.BrowserDownloadURL)
+	tmpZip, err := downloadVerifiedAsset(ctx, selected.BrowserDownloadURL, digest)
 	if err != nil {
 		return Result{}, err
 	}
 	defer os.Remove(tmpZip)
-	if digest != "" && updateproof.File(tmpZip) != digest {
-		return Result{}, errors.New("dashboard archive checksum mismatch")
-	}
-
 	if err := installDashboardZip(tmpZip, opts.OutputDir, opts.Force); err != nil {
 		return Result{}, err
 	}
@@ -183,24 +170,22 @@ func (opts Options) validate() error {
 	return nil
 }
 
-func fetchRelease(ctx context.Context, repo, version string) (release, error) {
+func fetchRelease(ctx context.Context, repo, version, assetName string) (release, error) {
 	endpoint := fmt.Sprintf("https://api.github.com/repos/%s/releases/latest", repo)
 	if version != "latest" {
 		endpoint = fmt.Sprintf("https://api.github.com/repos/%s/releases/tags/%s", repo, version)
 	}
-	var lastErr error
-	for ctx, candidate := range updatehttp.Candidates(ctx, endpoint, downloadCandidates(endpoint)) {
-		rel, err := fetchReleaseURL(ctx, candidate)
+	return updatehttp.Metadata(ctx, endpoint, func(ctx context.Context, u string) (release, error) {
+		rel, err := fetchReleaseURL(ctx, u)
 		if err == nil {
-			return rel, nil
+			var selected asset
+			selected, err = selectAsset(rel.Assets, assetName)
+			if err == nil && (selected.BrowserDownloadURL == "" || (selected.Digest != "" && updateproof.Digest(selected.Digest) == "")) {
+				err = errors.New("release asset has missing URL or invalid digest")
+			}
 		}
-		if ctx.Err() != nil {
-			return release{}, ctx.Err()
-		}
-		lastErr = err
-		fmt.Fprintf(os.Stderr, "download: dashboard release metadata failed from %s: %v\n", candidate, err)
-	}
-	return release{}, lastErr
+		return rel, err
+	})
 }
 
 func fetchReleaseURL(ctx context.Context, endpoint string) (release, error) {
@@ -212,7 +197,7 @@ func fetchReleaseURL(ctx context.Context, endpoint string) (release, error) {
 	req.Header.Set("User-Agent", "localclash-dashboard-downloader")
 	fmt.Fprintf(os.Stderr, "download: requesting dashboard release metadata %s\n", endpoint)
 
-	resp, err := updatehttp.Do(httpClient(), req)
+	resp, err := updatehttp.Do(http.DefaultClient, req)
 	if err != nil {
 		return release{}, fmt.Errorf("request failed: %w", sanitizeRequestError(err))
 	}
@@ -304,11 +289,36 @@ func installDashboardZip(zipPath, outputDir string, force bool) error {
 }
 
 func downloadAsset(ctx context.Context, url string) (string, error) {
+	return downloadVerifiedAsset(ctx, url, "")
+}
+
+func downloadVerifiedAsset(ctx context.Context, url, digest string) (string, error) {
+	var invalid error
 	var attempts int
 	var lastErr error
 	for ctx, candidate := range updatehttp.Candidates(ctx, url, downloadCandidates(url)) {
 		attempts++
 		tmp, err := downloadAssetURL(ctx, candidate)
+		if err == nil {
+			if digest != "" && updateproof.File(tmp) != digest {
+				err = errors.New("dashboard archive checksum mismatch")
+			} else {
+				var z *zip.ReadCloser
+				z, err = zip.OpenReader(tmp)
+				if err == nil {
+					z.Close()
+				}
+			}
+			if err != nil {
+				invalid = err
+				_ = os.Remove(tmp)
+			}
+		}
+		var local *os.PathError
+		if errors.As(err, &local) {
+			return "", err
+		}
+		updatehttp.Record(ctx, url, candidate, err == nil)
 		if err == nil {
 			return tmp, nil
 		}
@@ -317,6 +327,9 @@ func downloadAsset(ctx context.Context, url string) (string, error) {
 		}
 		lastErr = err
 		fmt.Fprintf(os.Stderr, "download: dashboard asset failed from %s: %v\n", candidate, err)
+	}
+	if invalid != nil {
+		return "", invalid
 	}
 	return "", UnavailableError{Attempts: attempts, Err: lastErr}
 }
@@ -329,7 +342,7 @@ func downloadAssetURL(ctx context.Context, url string) (string, error) {
 	req.Header.Set("User-Agent", "localclash-dashboard-downloader")
 	fmt.Fprintf(os.Stderr, "download: requesting dashboard asset %s\n", url)
 
-	resp, err := updatehttp.Do(httpClient(), req)
+	resp, err := updatehttp.Do(http.DefaultClient, req)
 	if err != nil {
 		return "", fmt.Errorf("request failed: %w", sanitizeRequestError(err))
 	}
@@ -358,86 +371,7 @@ func sanitizeRequestError(err error) error {
 	return err
 }
 
-func downloadCandidates(url string) []string {
-	if mirrorModeDisabled() {
-		return []string{url}
-	}
-	candidates := make([]string, 0, 6)
-	candidates = append(candidates, mirroredURLs(url)...)
-	candidates = append(candidates, url)
-	candidates = uniqueStrings(candidates)
-	if len(candidates) <= maxDownloadAttempts {
-		return candidates
-	}
-	return append(candidates[:maxDownloadAttempts-1], candidates[len(candidates)-1])
-}
-
-func mirrorModeDisabled() bool {
-	mode := strings.ToLower(strings.TrimSpace(os.Getenv("LOCALCLASH_GITHUB_MIRROR")))
-	return mode == "off" || mode == "none" || mode == "direct"
-}
-
-func mirroredURLs(url string) []string {
-	switch {
-	case strings.HasPrefix(url, "https://github.com/"):
-		return mirrorByPrefix(url, "https://github.com", envWords("LOCALCLASH_GITHUB_RELEASE_MIRRORS", defaultGitHubReleaseMirrors))
-	case strings.HasPrefix(url, "https://api.github.com/"):
-		return mirrorByPrefix(url, "https://api.github.com", envWords("LOCALCLASH_GITHUB_API_MIRRORS", defaultGitHubAPIMirrors))
-	default:
-		return nil
-	}
-}
-
-func mirrorByPrefix(url, upstreamPrefix string, mirrors []string) []string {
-	out := make([]string, 0, len(mirrors))
-	suffix := strings.TrimPrefix(url, upstreamPrefix)
-	for _, mirror := range mirrors {
-		mirror = strings.TrimRight(strings.TrimSpace(mirror), "/")
-		if mirror == "" {
-			continue
-		}
-		out = append(out, mirror+suffix)
-	}
-	return out
-}
-
-func envWords(name, fallback string) []string {
-	value := strings.TrimSpace(os.Getenv(name))
-	if value == "" {
-		value = fallback
-	}
-	return strings.Fields(value)
-}
-
-func httpClient() *http.Client {
-	return &http.Client{Timeout: httpTimeout()}
-}
-
-func httpTimeout() time.Duration {
-	value := strings.TrimSpace(os.Getenv("LOCALCLASH_HTTP_TIMEOUT"))
-	if value == "" {
-		return 45 * time.Second
-	}
-	seconds, err := strconv.Atoi(value)
-	if err != nil || seconds <= 0 {
-		return 45 * time.Second
-	}
-	return time.Duration(seconds) * time.Second
-}
-
-func uniqueStrings(values []string) []string {
-	seen := map[string]bool{}
-	out := make([]string, 0, len(values))
-	for _, value := range values {
-		value = strings.TrimSpace(value)
-		if value == "" || seen[value] {
-			continue
-		}
-		seen[value] = true
-		out = append(out, value)
-	}
-	return out
-}
+func downloadCandidates(url string) []string { return updatehttp.URLs(url) }
 
 func shortHTTPBody(body []byte) string {
 	text := strings.Join(strings.Fields(strings.TrimSpace(string(body))), " ")

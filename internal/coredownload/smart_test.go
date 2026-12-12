@@ -160,6 +160,7 @@ func TestSmartDownloadExactReleaseVerifiesAndReplaces(t *testing.T) {
 }
 
 func TestSmartDownloadIntegrityFailuresPreserveCurrentCore(t *testing.T) {
+	offlineSmartOrigin(t)
 	for _, kind := range []string{"catalog", "archive", "binary", "binary-size", "archive-metadata", "missing-digest", "missing-catalog", "incomplete", "wrong-target", "wrong-version", "invalid-identity"} {
 		t.Run(kind, func(t *testing.T) {
 			f := newSmartFixture(t)
@@ -274,12 +275,8 @@ func TestSmartProxyBodyFailure(t *testing.T) {
 			defer closeIdle()
 			dest := filepath.Join(dir, "lc-mihomo-smart")
 			_, err = Download(ctx, Options{Flavor: FlavorSmart, Target: TargetRouter, TargetArch: "amd64", Version: "smart-test", OutputPath: dest, Force: true})
-			if mode == "corrupt" {
-				if err == nil || !strings.Contains(err.Error(), "integrity failed") || len(f.requests) != 1 {
-					t.Fatalf("expected terminal integrity error, got %v, requests %v", err, f.requests)
-				}
-				return
-			}
+			// A bad first transfer must be retried against the same
+			// verified release, never installed or treated as an older release.
 			got, readErr := os.ReadFile(dest)
 			if err != nil || readErr != nil || !bytes.Equal(got, f.binary) || len(f.requests) != 2 {
 				t.Fatalf("failed to restart partial archive on normal route: %v, %v, requests %v", err, readErr, f.requests)

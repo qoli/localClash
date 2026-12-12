@@ -22,9 +22,8 @@ import (
 )
 
 const (
-	defaultManifestURL          = "https://github.com/qoli/localClash/releases/latest/download/localclash-release-manifest.json"
-	defaultGitHubReleaseMirrors = "https://gh-proxy.com/https://github.com https://proxy.vvvv.ee/https://github.com https://cors.isteed.cc/https://github.com https://gh.ddlc.top/https://github.com https://gh.xmly.dev/https://github.com https://ghproxy.net/https://github.com https://ghfast.top/https://github.com"
-	installReceiptPath          = ".runtime/base-assets-receipt.json"
+	defaultManifestURL = "https://github.com/qoli/localClash/releases/latest/download/localclash-release-manifest.json"
+	installReceiptPath = ".runtime/base-assets-receipt.json"
 )
 
 type Options struct {
@@ -113,10 +112,7 @@ func Install(ctx context.Context, opts Options) (Result, error) {
 	}
 	defer os.Remove(tmpPath)
 
-	if err := downloadFile(ctx, manifest.BaseAsset.URL, tmpPath); err != nil {
-		return Result{}, err
-	}
-	if err := verifySHA256(tmpPath, manifest.BaseAsset.SHA256); err != nil {
+	if err := downloadFile(ctx, manifest.BaseAsset.URL, tmpPath, result.SHA256); err != nil {
 		return Result{}, err
 	}
 	if err := os.MkdirAll(opts.OutputDir, 0o755); err != nil {
@@ -251,17 +247,16 @@ func loadManifest(ctx context.Context, opts Options) (manifest, error) {
 }
 
 func fetchManifest(ctx context.Context, url string) (manifest, error) {
-	var lastErr error
-	for ctx, candidate := range updatehttp.Candidates(ctx, url, downloadCandidates(url)) {
+	return updatehttp.Metadata(ctx, url, func(ctx context.Context, u string) (manifest, error) {
 		var out manifest
-		err := fetchJSON(ctx, candidate, &out)
-		if err == nil {
-			return out, nil
+		if err := fetchJSON(ctx, u, &out); err != nil {
+			return out, err
 		}
-		lastErr = err
-		fmt.Fprintf(os.Stderr, "download: base assets manifest failed from %s: %v\n", candidate, err)
-	}
-	return manifest{}, lastErr
+		if _, err := hex.DecodeString(out.BaseAsset.SHA256); err != nil || len(out.BaseAsset.SHA256) != 64 || out.BaseAsset.URL == "" || out.Version == "" {
+			return out, errors.New("incomplete base asset manifest")
+		}
+		return out, nil
+	})
 }
 
 func fetchJSON(ctx context.Context, url string, out any) error {
@@ -282,12 +277,23 @@ func fetchJSON(ctx context.Context, url string, out any) error {
 	return json.NewDecoder(resp.Body).Decode(out)
 }
 
-func downloadFile(ctx context.Context, url, output string) error {
+func downloadFile(ctx context.Context, url, output, expected string) error {
 	var lastErr error
 	for ctx, candidate := range updatehttp.Candidates(ctx, url, downloadCandidates(url)) {
 		err := downloadURL(ctx, candidate, output)
 		if err == nil {
+			err = verifySHA256(output, expected)
+		}
+		var local *os.PathError
+		if errors.As(err, &local) {
+			return err
+		}
+		updatehttp.Record(ctx, url, candidate, err == nil)
+		if err == nil {
 			return nil
+		}
+		if ctx.Err() != nil {
+			return ctx.Err()
 		}
 		lastErr = err
 		fmt.Fprintf(os.Stderr, "download: base assets archive failed from %s: %v\n", candidate, err)
@@ -425,60 +431,7 @@ func safeJoin(base, name string) (string, error) {
 	return target, nil
 }
 
-func downloadCandidates(url string) []string {
-	if mirrorModeDisabled() {
-		return []string{url}
-	}
-	candidates := append(mirroredURLs(url), url)
-	return uniqueStrings(candidates)
-}
-
-func mirrorModeDisabled() bool {
-	mode := strings.ToLower(strings.TrimSpace(os.Getenv("LOCALCLASH_GITHUB_MIRROR")))
-	return mode == "off" || mode == "none" || mode == "direct"
-}
-
-func mirroredURLs(url string) []string {
-	if !strings.HasPrefix(url, "https://github.com/") {
-		return nil
-	}
-	return mirrorByPrefix(url, "https://github.com", envWords("LOCALCLASH_GITHUB_RELEASE_MIRRORS", defaultGitHubReleaseMirrors))
-}
-
-func mirrorByPrefix(url, upstreamPrefix string, mirrors []string) []string {
-	out := make([]string, 0, len(mirrors))
-	suffix := strings.TrimPrefix(url, upstreamPrefix)
-	for _, mirror := range mirrors {
-		mirror = strings.TrimRight(strings.TrimSpace(mirror), "/")
-		if mirror == "" {
-			continue
-		}
-		out = append(out, mirror+suffix)
-	}
-	return out
-}
-
-func envWords(name, fallback string) []string {
-	value := strings.TrimSpace(os.Getenv(name))
-	if value == "" {
-		value = fallback
-	}
-	return strings.Fields(value)
-}
-
-func uniqueStrings(values []string) []string {
-	seen := map[string]bool{}
-	out := make([]string, 0, len(values))
-	for _, value := range values {
-		value = strings.TrimSpace(value)
-		if value == "" || seen[value] {
-			continue
-		}
-		seen[value] = true
-		out = append(out, value)
-	}
-	return out
-}
+func downloadCandidates(url string) []string { return updatehttp.URLs(url) }
 
 func regularFile(path string) bool {
 	info, err := os.Stat(path)

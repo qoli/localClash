@@ -90,39 +90,44 @@ func TestUpdateUsesOriginalURLThroughMihomoThenOrdinaryMirror(t *testing.T) {
 	}
 }
 
-func TestPreferredBodyDeadlineTracksProgress(t *testing.T) {
-	for _, stalls := range []bool{false, true} {
-		t.Run(fmt.Sprintf("stalls=%t", stalls), func(t *testing.T) {
-			src := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				for range 8 {
-					fmt.Fprint(w, "x")
-					w.(http.Flusher).Flush()
-					if stalls {
-						<-r.Context().Done()
-						return
+func TestBodyDeadlineTracksProgress(t *testing.T) {
+	for _, preferred := range []bool{true, false} {
+		for _, stalls := range []bool{false, true} {
+			t.Run(fmt.Sprintf("preferred=%t/stalls=%t", preferred, stalls), func(t *testing.T) {
+				src := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					for range 8 {
+						fmt.Fprint(w, "x")
+						w.(http.Flusher).Flush()
+						if stalls {
+							<-r.Context().Done()
+							return
+						}
+						time.Sleep(60 * time.Millisecond)
 					}
-					time.Sleep(60 * time.Millisecond)
+				}))
+				defer src.Close()
+				ctx := t.Context()
+				if preferred {
+					ctx = context.WithValue(ctx, requestTransportKey{}, http.DefaultTransport)
 				}
-			}))
-			defer src.Close()
-			ctx := context.WithValue(t.Context(), requestTransportKey{}, http.DefaultTransport)
-			req, err := http.NewRequestWithContext(ctx, http.MethodGet, src.URL, nil)
-			if err != nil {
-				t.Fatal(err)
-			}
-			resp, err := Do(&http.Client{Timeout: 300 * time.Millisecond}, req)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer resp.Body.Close()
-			data, err := io.ReadAll(resp.Body)
-			if stalls {
-				if !IsProxyReadError(err) {
-					t.Fatalf("expected a retriable proxy read error, got %v", err)
+				req, err := http.NewRequestWithContext(ctx, http.MethodGet, src.URL, nil)
+				if err != nil {
+					t.Fatal(err)
 				}
-			} else if err != nil || string(data) != "xxxxxxxx" {
-				t.Fatalf("progressing transfer ended early: %q, %v", data, err)
-			}
-		})
+				resp, err := Do(&http.Client{Timeout: 300 * time.Millisecond}, req)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer resp.Body.Close()
+				data, err := io.ReadAll(resp.Body)
+				if stalls {
+					if err == nil || IsProxyReadError(err) != preferred {
+						t.Fatalf("expected idle timeout with matching transport, got %v", err)
+					}
+				} else if err != nil || string(data) != "xxxxxxxx" {
+					t.Fatalf("progressing transfer ended early: %q, %v", data, err)
+				}
+			})
+		}
 	}
 }
