@@ -73,7 +73,7 @@ func TestAlreadyAppliedRequiresLiveProcessAndVerifiedStart(t *testing.T) {
 	if !applied() {
 		t.Fatal("restored materials should match")
 	}
-	f.table.remove(f.pid)
+	f.crash(f.pid)
 	if applied() {
 		t.Fatal("stale running state must not permit a skip")
 	}
