@@ -6,6 +6,11 @@ import "slices"
 // Only selections with a recorded winner have receipts. A fallback is an
 // alternate winner, not necessarily a failure of the first dial.
 type DialStats struct {
+	// Conditional on a delivered channel. Requests with no winner have no receipt.
+	RankChanged                    *RankDialStats `json:"rank_changed,omitempty"`
+	RankUnchanged                  *RankDialStats `json:"rank_unchanged,omitempty"`
+	UDPIdentified                  int            `json:"udp_identified_trials,omitempty"`
+	UDPDeferred                    int            `json:"udp_trials_with_deprioritized_candidates,omitempty"`
 	Selections                     int            `json:"selections"`
 	Fallbacks                      int            `json:"fallbacks"`
 	DuplicateReceipts              int            `json:"duplicate_receipts"`
@@ -41,6 +46,45 @@ func (s *TimingSummary) finish() {
 	p50, p95 := s.values[(n-1)/2], s.values[(95*n-1)/100]
 	s.P50, s.P95 = &p50, &p95
 	s.values = nil
+}
+
+// Dial results split by ordinary pre-dial ranking. Only preferred wins
+// contribute to the corresponding SelectionOutcomeHorizon byte totals.
+type RankDialStats struct {
+	PreferredOutcomes []PreferredDelivery `json:"preferred_outcomes,omitempty"`
+	Selections        int                 `json:"selections"`
+	PreferredWins     int                 `json:"preferred_wins"`
+	PreferredShare    float64             `json:"preferred_share_of_delivered"`
+	Elapsed           TimingSummary       `json:"selection_ms"`
+}
+
+type PreferredDelivery struct {
+	Seconds int `json:"seconds"`
+	SelectionOutcomeTotals
+}
+
+// Reuse the original scope partitions. Partitioning traffic again by ranking
+// could count the same interval for two neighboring requests.
+func summarizePreferredDelivery(protocols map[string]*DialStats, rows []SelectionOutcomeRow) {
+	for _, r := range rows {
+		d := protocols[r.Network]
+		if d == nil || r.RankChanged == nil {
+			continue
+		}
+		b := d.RankUnchanged
+		if *r.RankChanged {
+			b = d.RankChanged
+		}
+		if b == nil {
+			continue
+		}
+		for i, w := range r.Horizons {
+			if i == len(b.PreferredOutcomes) {
+				b.PreferredOutcomes = append(b.PreferredOutcomes, PreferredDelivery{Seconds: w.Seconds})
+			}
+			b.PreferredOutcomes[i].add(w)
+		}
+	}
 }
 
 type dialCollector struct {
@@ -87,6 +131,28 @@ func (t *dialCollector) add(e Event, includeRows bool) {
 	}
 	t.seen[key] = true
 	s.Selections++
+	if t.ordinary {
+		bucket := &s.RankUnchanged
+		if c.RankChanged {
+			bucket = &s.RankChanged
+		}
+		if *bucket == nil {
+			*bucket = &RankDialStats{}
+		}
+		b := *bucket
+		b.Selections++
+		if !fallback {
+			b.PreferredWins++
+		}
+		b.Elapsed.add(c.SelectionElapsedMS)
+	} else if e.Network == "udp" {
+		if c.UDPPreferredID != "" && c.UDPWinnerID != "" {
+			s.UDPIdentified++
+		}
+		if c.UDPDeprioritized > 0 {
+			s.UDPDeferred++
+		}
+	}
 	if !fallback {
 		s.PreferredSelection.add(c.SelectionElapsedMS)
 		return
@@ -109,6 +175,12 @@ func (t *dialCollector) add(e Event, includeRows bool) {
 
 func (t *dialCollector) finish() map[string]*DialStats {
 	for _, s := range t.protocols {
+		for _, b := range []*RankDialStats{s.RankChanged, s.RankUnchanged} {
+			if b != nil {
+				b.PreferredShare = float64(b.PreferredWins) / float64(b.Selections)
+				b.Elapsed.finish()
+			}
+		}
 		s.PreferredSelection.finish()
 		s.FallbackSelection.finish()
 		s.PreferredAttemptBeforeFallback.finish()

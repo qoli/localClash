@@ -135,3 +135,29 @@ func TestMaintainedRewardDialReceipts(t *testing.T) {
 		}
 	}
 }
+
+func TestReplayRankTimingAndUDPTrialIdentity(t *testing.T) {
+	at := capabilityClock
+	zero, slow := int64(0), int64(150)
+	win := selectionTestReceiptAt(at, "download.example", &smartexternal.SelectionComparison{RankChanged: true, SelectionElapsedMS: &zero})
+	alt := selectionTestReceiptAt(at.Add(time.Second), "download.example", &smartexternal.SelectionComparison{RankChanged: true, SelectionElapsedMS: &slow})
+	alt.Applied, alt.WinnerRecheck = false, "preferred_dial_fallback"
+	trial := selectionTestReceiptAt(at.Add(2*time.Second), "test.example", &smartexternal.SelectionComparison{Trial: true, UDPPreferredID: "endpoint1", UDPWinnerID: "endpoint1", UDPDeprioritized: 2})
+	trial.Applied, trial.WinnerRecheck, trial.Network = false, "alternative_trial", "udp"
+	var records []logarchive.Record
+	for _, e := range []selectionTestReceipt{win, alt, win, trial, trial} {
+		records = append(records, selectionTestRecord(t, e, ExternalRewardPrefix, e.At))
+	}
+	r, err := ReplayRewards(writeDecisionArchive(t, records), "", ReplayOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := r.OrdinaryDials["tcp"].RankChanged
+	if b == nil || b.Selections != 2 || b.PreferredWins != 1 || b.PreferredShare != .5 || b.Elapsed.Samples != 2 || *b.Elapsed.P50 != 0 || *b.Elapsed.P95 != 150 || len(b.PreferredOutcomes) != 2 || b.PreferredOutcomes[0].Unknown != 1 {
+		t.Fatalf("rank %+v", b)
+	}
+	d := r.Exploration["udp"]
+	if d == nil || d.UDPIdentified != 1 || d.UDPDeferred != 1 || d.RankChanged != nil || d.RankUnchanged != nil {
+		t.Fatal(d)
+	}
+}

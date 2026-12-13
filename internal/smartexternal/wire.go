@@ -118,6 +118,9 @@ type PreferredEvidence struct {
 // SelectionComparison describes one decision using the candidates and cache
 // already inspected for this request. Rankings are pre-dial preferences.
 type SelectionComparison struct {
+	UDPPreferredID    string             `json:"udp_preferred_id,omitempty"`
+	UDPWinnerID       string             `json:"udp_winner_id,omitempty"`
+	UDPDeprioritized  int                `json:"udp_deprioritized,omitempty"`
 	PreferredEvidence *PreferredEvidence `json:"preferred_evidence,omitempty"`
 	// Optional on older cores. Zero is a measured sub-millisecond interval.
 	FallbackReason     string `json:"fallback_reason,omitempty"`

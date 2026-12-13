@@ -1453,3 +1453,20 @@ func assertNoTokenLeak(t *testing.T, value any) {
 		}
 	}
 }
+
+func TestMergedSourceIdentity(t *testing.T) {
+	original := map[string]any{"name": "node", "x-localclash-source": "spoofed"}
+	doc := subscriptionDoc{Data: map[string]any{"proxies": []any{original}}}
+	key := func(id string, prefix bool) string {
+		t.Helper()
+		rows, _, err := renameSourceProxies(Source{ID: id}, doc, prefix, map[string]bool{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return rows[0].(map[string]any)["x-localclash-source"].(string)
+	}
+	a := key("S-00000001", false)
+	if len(a) != 64 || a != key("S-00000001", true) || a == key("S-00000002", true) || original["x-localclash-source"] != "spoofed" {
+		t.Fatal("source scope must be stable, isolated and owned by the merger")
+	}
+}

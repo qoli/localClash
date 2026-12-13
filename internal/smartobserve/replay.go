@@ -39,7 +39,8 @@ type ReplayRow struct {
 }
 
 type ReplayResult struct {
-	OrdinaryDials map[string]*DialStats `json:"ordinary_dials,omitempty"`
+	PublishedCoverage *PublishedCoverage    `json:"published_bandwidth_coverage,omitempty"`
+	OrdinaryDials     map[string]*DialStats `json:"ordinary_dials,omitempty"`
 	// Fallbacks have the actual exit's entry ID, which may be empty. Do not
 	// require a join to its reward decision to expose the preferred proof.
 	OrdinaryFallbacks []Event               `json:"ordinary_fallbacks,omitempty"`
@@ -315,6 +316,7 @@ func replayRewards(dir, servicesDir string, options ReplayOptions, outcomeTraffi
 		}
 	}
 	out.SelectionOutcomes = outcomes.finish(options.IncludeRows)
+	summarizePreferredDelivery(out.OrdinaryDials, outcomes.rows)
 	if options.Reconstruct {
 		out.InputMode = "reconstructed_30s_receipt_clock"
 		out.Limitations = append(out.Limitations,
@@ -335,6 +337,9 @@ func replayRewards(dir, servicesDir string, options ReplayOptions, outcomeTraffi
 	windowComplete, missing := assembleDecisions(windowParts)
 	out.CompleteDecisions, out.IncompleteDecisions = len(windowComplete), missing
 	coverage := replaySnapshotCoverage(manifests, decisions, complete)
+	if !options.Reconstruct {
+		out.PublishedCoverage = publishedCoverage(coverage, complete, options)
+	}
 	if options.CompareCoverage {
 		resolver, err := loadServiceResolver(servicesDir)
 		if err != nil {

@@ -31,16 +31,17 @@ type SelectionOutcomeHorizon struct {
 }
 
 type SelectionOutcomeTotals struct {
-	Receipts      int     `json:"receipts"`
-	Positive      int     `json:"positive_download"`
-	Zero          int     `json:"zero_download"`
-	Unknown       int     `json:"unknown_download"`
-	Superseded    int     `json:"superseded"`
-	EndTruncated  int     `json:"end_truncated"`
-	ArchiveGap    int     `json:"archive_gap"`
-	WindowCount   int     `json:"observed_windows"`
-	DownloadBytes *uint64 `json:"observed_download_bytes"`
-	UploadBytes   *uint64 `json:"observed_upload_bytes"`
+	PositiveShare *float64 `json:"positive_share_of_observed,omitempty"`
+	Receipts      int      `json:"receipts"`
+	Positive      int      `json:"positive_download"`
+	Zero          int      `json:"zero_download"`
+	Unknown       int      `json:"unknown_download"`
+	Superseded    int      `json:"superseded"`
+	EndTruncated  int      `json:"end_truncated"`
+	ArchiveGap    int      `json:"archive_gap"`
+	WindowCount   int      `json:"observed_windows"`
+	DownloadBytes *uint64  `json:"observed_download_bytes"`
+	UploadBytes   *uint64  `json:"observed_upload_bytes"`
 }
 
 type SelectionOutcomeRow struct {
@@ -398,6 +399,10 @@ func (t *SelectionOutcomeTotals) add(w SelectionOutcomeWindow) {
 		t.Positive++
 	}
 	if w.DownloadBytes != nil {
+		if t.PositiveShare == nil {
+			t.PositiveShare = new(float64)
+		}
+		*t.PositiveShare = float64(t.Positive) / float64(t.Positive+t.Zero)
 		addSelectionBytes(&t.DownloadBytes, *w.DownloadBytes)
 		addSelectionBytes(&t.UploadBytes, *w.UploadBytes)
 	}

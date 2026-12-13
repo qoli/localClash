@@ -1617,6 +1617,10 @@ type plannedProxyRename struct {
 }
 
 func renameSourceProxies(source Source, doc subscriptionDoc, prefixSource bool, usedNames map[string]bool) ([]any, int, error) {
+	// Bind UDP trial history to the owning subscription, independently of its
+	// display prefix. Never trust an identity supplied in the remote payload.
+	sourceHash := sha256.Sum256([]byte(source.ID))
+	sourceKey := hex.EncodeToString(sourceHash[:])
 	plans := make([]plannedProxyRename, 0, len(anySlice(doc.Data["proxies"])))
 	renamedTargets := map[string][]string{}
 	decoratedTargets := map[string][]string{}
@@ -1663,6 +1667,7 @@ func renameSourceProxies(source Source, doc subscriptionDoc, prefixSource bool, 
 	proxies := make([]any, 0, len(plans))
 	for _, plan := range plans {
 		plan.proxy["name"] = plan.newName
+		plan.proxy["x-localclash-source"] = sourceKey
 		rawDialerProxy, hasDialerProxy := plan.proxy["dialer-proxy"]
 		if hasDialerProxy {
 			dialerProxy, ok := rawDialerProxy.(string)
