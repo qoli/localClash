@@ -180,10 +180,20 @@ func (a *AdviceEngine) update(dir string, now time.Time, controller *smartextern
 	}
 	out := buildAdvice(a.batches, resolver, now, revocations)
 	candidates := buildBandwidthCandidates(a.batches, resolver, defaultHostRoles(), now, revocations)
-	// Older consumers cannot protect interactive requests from a new
-	// cross-host bonus. Keep their published entries unchanged.
-	if controller != nil && !controller.SupportsRequestPolicy {
-		candidates = slices.DeleteFunc(candidates, func(c BandwidthCandidate) bool { return c.Qualification != "" })
+	// A purpose-only controller would share unclassified evidence at full
+	// scope. Withhold it, and omit the new field on strict legacy decoders.
+	if controller != nil {
+		if !controller.SupportsRequestPolicy || !controller.SupportsEvidenceScope {
+			candidates = slices.DeleteFunc(candidates, func(c BandwidthCandidate) bool { return c.Qualification != "" })
+		} else {
+			for i := range candidates {
+				kind := candidates[i].Qualification
+				if kind == "" {
+					kind = "known_bandwidth"
+				}
+				candidates[i].EvidenceKind = kind
+			}
+		}
 	}
 	out.scoreBandwidth(candidates)
 	out.LoadedBatches = loaded

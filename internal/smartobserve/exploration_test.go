@@ -1,6 +1,8 @@
 package smartobserve
 
 import (
+	"encoding/json"
+	"os"
 	"testing"
 	"time"
 
@@ -52,5 +54,84 @@ func TestTrialTimingAndFallbackByNetwork(t *testing.T) {
 	}
 	if udp.Selections != 6 || udp.Fallbacks != 5 || udp.FallbackReasons["preferred_request_error"] != 1 || udp.FallbackReasons["unknown"] != 1 || udp.FallbackStart.Samples != 5 || *udp.FallbackStart.P95 != 9 || *udp.PreferredSelection.P50 != 0 || r.SelectionOutcomes.AppliedReceipts != 0 {
 		t.Fatal(udp)
+	}
+}
+
+func TestOrdinaryFallbackPreservesPreferredProofWithoutWinnerEntry(t *testing.T) {
+	start := capabilityClock
+	zero, total := int64(0), int64(52)
+	proof := smartexternal.PreferredEvidence{EntryID: "preferred-id", Kind: unclassifiedSustained, SameSource: true, ScopeFactor: .5, EffectivePoints: .025}
+	comparison := &smartexternal.SelectionComparison{PreferredEvidence: &proof, PreferredNode: "first", FallbackReason: "preferred_error", PreferredAttemptMS: &zero, FallbackElapsedMS: &zero, SelectionElapsedMS: &total}
+	r := selectionTestReceiptAt(start, "example.org", comparison)
+	r.Applied, r.WinnerRecheck, r.EntryID, r.EffectivePoints = false, "preferred_dial_fallback", "", 0
+	record := selectionTestRecord(t, r, ExternalRewardPrefix, start)
+	legacy := selectionTestReceiptAt(start.Add(time.Second), "other.example", &smartexternal.SelectionComparison{})
+	legacy.Applied, legacy.WinnerRecheck = false, "preferred_dial_fallback"
+	dir := writeDecisionArchive(t, []logarchive.Record{record, record, selectionTestRecord(t, legacy, ExternalRewardPrefix, legacy.At)})
+	for _, rows := range []bool{true, false} {
+		result, err := ReplayRewards(dir, "", ReplayOptions{IncludeRows: rows})
+		if err != nil {
+			t.Fatal(err)
+		}
+		d := result.OrdinaryDials["tcp"]
+		if d == nil || d.Selections != 2 || d.Fallbacks != 2 || d.DuplicateReceipts != 1 || d.FallbackReasons["unknown"] != 1 || d.FallbackReasons["preferred_error"] != 1 || d.PreferredAttemptBeforeFallback.Samples != 1 || *d.FallbackStart.P50 != 0 || *d.FallbackSelection.P95 != total || result.SelectionOutcomes.AppliedReceipts != 0 || len(result.Exploration) != 0 {
+			t.Fatalf("ordinary fallback %+v", d)
+		}
+		if rows {
+			if len(result.OrdinaryFallbacks) != 2 {
+				t.Fatal("lost unmatched fallback")
+			}
+			a := result.OrdinaryFallbacks[0].ExternalReward
+			if a.EntryID != "" || a.EffectivePoints != 0 || a.SelectionComparison.PreferredEvidence == nil || *a.SelectionComparison.PreferredEvidence != proof {
+				t.Fatal("winner and preferred evidence mixed")
+			}
+		} else if len(result.OrdinaryFallbacks) != 0 {
+			t.Fatal("rows in summary")
+		}
+	}
+}
+
+func TestMaintainedRewardDialReceipts(t *testing.T) {
+	path := os.Getenv("MIHOMO_TRIAL_RECEIPTS_FIXTURE")
+	if path == "" {
+		t.Skip("explicit maintained producer fixture not supplied")
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var receipts []json.RawMessage
+	if err = json.Unmarshal(raw, &receipts); err != nil {
+		t.Fatal(err)
+	}
+	var records []logarchive.Record
+	for _, v := range receipts {
+		var header struct{ At time.Time }
+		if err = json.Unmarshal(v, &header); err != nil {
+			t.Fatal(err)
+		}
+		records = append(records, logarchive.Record{Kind: "log", ReceivedAt: header.At, Message: ExternalRewardPrefix + string(v)})
+	}
+	result, err := ReplayRewards(writeDecisionArchive(t, records), "", ReplayOptions{IncludeRows: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, stats := range []map[string]*DialStats{result.OrdinaryDials, result.Exploration} {
+		for net, want := range map[string]int{"tcp": 6, "udp": 5} {
+			d := stats[net]
+			if d == nil || d.Selections != want || d.Fallbacks != want-1 || d.FallbackSelection.Samples != want-1 || d.FallbackStart.Samples != want-1 || d.PreferredSelection.Samples != 1 || d.FallbackReasons["unknown"] != 0 {
+				t.Fatalf("%s: %+v", net, d)
+			}
+		}
+	}
+	if result.SelectionOutcomes.AppliedReceipts != 2 || len(result.OrdinaryFallbacks) != 9 {
+		t.Fatal("unexpected ordinary attribution")
+	}
+	for _, e := range result.OrdinaryFallbacks {
+		a := e.ExternalReward
+		p := a.SelectionComparison.PreferredEvidence
+		if a.Applied || a.EffectivePoints != 0 || p == nil || p.Kind != unclassifiedSustained || p.EntryID != "scope" || p.ScopeFactor != .5 || !p.SameSource || p.SameHost || p.EffectivePoints <= 0 {
+			t.Fatalf("bad preferred evidence %+v", p)
+		}
 	}
 }

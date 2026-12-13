@@ -39,7 +39,11 @@ type ReplayRow struct {
 }
 
 type ReplayResult struct {
-	Exploration map[string]*ExplorationStats `json:"exploration,omitempty"`
+	OrdinaryDials map[string]*DialStats `json:"ordinary_dials,omitempty"`
+	// Fallbacks have the actual exit's entry ID, which may be empty. Do not
+	// require a join to its reward decision to expose the preferred proof.
+	OrdinaryFallbacks []Event               `json:"ordinary_fallbacks,omitempty"`
+	Exploration       map[string]*DialStats `json:"exploration,omitempty"`
 
 	BandwidthCoverage        *BandwidthCoverage     `json:"bandwidth_coverage,omitempty"`
 	RequestPolicyNative      map[string]int         `json:"request_policy_native_by_purpose,omitempty"`
@@ -197,7 +201,8 @@ func replayRewards(dir, servicesDir string, options ReplayOptions, outcomeTraffi
 	var revocations []Event
 	var applied []Event
 	seenNative := map[string]bool{}
-	var trials trialCollector
+	var trials dialCollector
+	ordinary := dialCollector{ordinary: true}
 	var gaps []time.Time
 	var archiveEnd time.Time
 	inRange := func(at time.Time) bool {
@@ -255,7 +260,8 @@ func replayRewards(dir, servicesDir string, options ReplayOptions, outcomeTraffi
 		}
 		if e.ExternalReward != nil && e.Event == "external_reward_selected" && inRange(e.At) {
 			out.SelectedReceipts++
-			trials.add(*e)
+			trials.add(*e, false)
+			ordinary.add(*e, options.IncludeRows)
 			key := decisionKey(smartexternal.Identity{RuntimeID: e.RuntimeID, ConfigurationID: e.ConfigurationID, CoreVersion: e.CoreVersion}, e.ExternalReward.Revision, e.ExternalReward.EntryID)
 			receipts[key] = append(receipts[key], *e)
 			if c := e.ExternalReward.SelectionComparison; c != nil && c.RankChanged {
@@ -281,6 +287,8 @@ func replayRewards(dir, servicesDir string, options ReplayOptions, outcomeTraffi
 		return out, err
 	}
 	out.Exploration = trials.finish()
+	out.OrdinaryDials = ordinary.finish()
+	out.OrdinaryFallbacks = ordinary.fallbacks
 	selections := appliedSelectionReceipts(applied)
 	outcomes := newSelectionOutcomeCollector(selections, len(applied)-len(selections), gaps, archiveEnd, options.Until)
 	if readTraffic {

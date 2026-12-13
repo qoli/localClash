@@ -21,6 +21,7 @@ type Identity struct {
 }
 
 type Entry struct {
+	EvidenceKind     string    `json:"evidence_kind,omitempty"`
 	ConfirmationFlow uint64    `json:"confirmation_flow,omitempty"`
 	ID               string    `json:"id"`
 	SourceIP         string    `json:"source_ip"`
@@ -72,11 +73,12 @@ type EvaluatedEntry struct {
 }
 
 type Status struct {
-	SnapshotMode  string `json:"snapshot_mode,omitempty"`
-	SchemaVersion int    `json:"schema_version"`
-	Model         string `json:"model"`
-	Mode          string `json:"mode"`
-	Applied       bool   `json:"applied"`
+	SupportsEvidenceScope bool   `json:"supports_evidence_scope,omitempty"`
+	SnapshotMode          string `json:"snapshot_mode,omitempty"`
+	SchemaVersion         int    `json:"schema_version"`
+	Model                 string `json:"model"`
+	Mode                  string `json:"mode"`
+	Applied               bool   `json:"applied"`
 	Identity
 	Revision              uint64           `json:"revision"`
 	AsOf                  time.Time        `json:"as_of"`
@@ -102,9 +104,21 @@ func Invalidated(e Entry, r Revocation, now time.Time) bool {
 	return e.SourceIP == r.SourceIP && e.Network == r.Network && e.AddressFamily == r.AddressFamily && slices.Contains(e.Hosts, r.Destination) && slices.Contains(e.Chains, r.Node) && slices.Contains(e.Chains, r.Group) && (e.EvidenceStart.Before(r.At) || now.Before(r.Until))
 }
 
+// PreferredEvidence describes the original preference, even if another
+// exit won the dial. Never attach source IPs or evidence hosts to a receipt.
+type PreferredEvidence struct {
+	EntryID         string  `json:"entry_id"`
+	Kind            string  `json:"kind"`
+	SameSource      bool    `json:"same_source"`
+	SameHost        bool    `json:"same_host"`
+	ScopeFactor     float64 `json:"scope_factor"`
+	EffectivePoints float64 `json:"effective_points"`
+}
+
 // SelectionComparison describes one decision using the candidates and cache
 // already inspected for this request. Rankings are pre-dial preferences.
 type SelectionComparison struct {
+	PreferredEvidence *PreferredEvidence `json:"preferred_evidence,omitempty"`
 	// Optional on older cores. Zero is a measured sub-millisecond interval.
 	FallbackReason     string `json:"fallback_reason,omitempty"`
 	PreferredAttemptMS *int64 `json:"preferred_attempt_ms,omitempty"`

@@ -122,14 +122,15 @@ func TestUnclassifiedCoverageReplay(t *testing.T) {
 	}
 }
 
-func TestUnclassifiedOnlyPublishedWithPurposeSupport(t *testing.T) {
+func TestUnclassifiedRequiresPurposeAndScopeSupport(t *testing.T) {
 	dir := t.TempDir()
 	e := unknownDelivery(t, "bulk.example", 5)
 	putStoredEvents(t, dir, e)
 	engine := new(AdviceEngine)
 	status := smartexternal.Status{Identity: smartexternal.Identity{CoreVersion: e.CoreVersion, RuntimeID: e.Traffic.RuntimeID, ConfigurationID: e.Traffic.ConfigurationID}}
-	for _, supported := range []bool{false, true, false} {
-		status.SupportsRequestPolicy = supported
+	for _, flags := range [][2]bool{{false, false}, {true, false}, {false, true}, {true, true}, {true, false}} {
+		status.SupportsRequestPolicy, status.SupportsEvidenceScope = flags[0], flags[1]
+		supported := flags[0] && flags[1]
 		a, err := engine.UpdateForController(dir, e.ReceivedAt, status)
 		if err != nil || len(a.BandwidthRows) != 1 {
 			t.Fatalf("missing profile: %v", err)
@@ -144,7 +145,7 @@ func TestUnclassifiedOnlyPublishedWithPurposeSupport(t *testing.T) {
 			}
 			snapshot := a.applySnapshot(status.Identity, 0, a.BandwidthRows)
 			raw, err := json.Marshal(snapshot)
-			if err != nil || len(snapshot.Entries) != 1 || strings.Contains(string(raw), "qualification") {
+			if err != nil || len(snapshot.Entries) != 1 || snapshot.Entries[0].EvidenceKind != unclassifiedSustained || strings.Contains(string(raw), "qualification") {
 				t.Fatal("audit leaked into snapshot")
 			}
 		}

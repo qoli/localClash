@@ -181,6 +181,9 @@ func acknowledgeRewardSnapshot(response mihomoapi.Response, snapshot smartextern
 	if err != nil || ack.Model != snapshot.Model || ack.Mode != snapshot.Mode || ack.Identity != snapshot.Identity || ack.Revision != snapshot.Revision {
 		return ack, errors.New("external reward controller did not acknowledge the requested runtime and revision")
 	}
+	if !ack.SupportsEvidenceScope && slices.ContainsFunc(snapshot.Entries, func(e smartexternal.Entry) bool { return e.EvidenceKind != "" }) {
+		return ack, errors.New("external reward controller did not acknowledge scoped evidence support")
+	}
 	var policyVersion string
 	if snapshot.RequestPolicy != nil {
 		policyVersion = snapshot.RequestPolicy.Version

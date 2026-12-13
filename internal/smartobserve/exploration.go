@@ -2,9 +2,10 @@ package smartobserve
 
 import "slices"
 
+// DialStats covers ordinary awarded preferences and exploration separately.
 // Only selections with a recorded winner have receipts. A fallback is an
 // alternate winner, not necessarily a failure of the first dial.
-type ExplorationStats struct {
+type DialStats struct {
 	Selections                     int            `json:"selections"`
 	Fallbacks                      int            `json:"fallbacks"`
 	DuplicateReceipts              int            `json:"duplicate_receipts"`
@@ -42,27 +43,41 @@ func (s *TimingSummary) finish() {
 	s.values = nil
 }
 
-type trialCollector struct {
+type dialCollector struct {
+	ordinary  bool
+	fallbacks []Event
 	seen      map[string]bool
-	protocols map[string]*ExplorationStats
+	protocols map[string]*DialStats
 }
 
-func (t *trialCollector) add(e Event) {
+func (t *dialCollector) add(e Event, includeRows bool) {
 	r := e.ExternalReward
-	if r == nil || r.Applied || e.Event != "external_reward_selected" || (e.Network != "tcp" && e.Network != "udp") {
+	if r == nil || e.Event != "external_reward_selected" || (e.Network != "tcp" && e.Network != "udp") {
 		return
 	}
 	c := r.SelectionComparison
-	if c == nil || !c.Trial || (r.WinnerRecheck != "alternative_trial" && r.WinnerRecheck != "preferred_dial_fallback") {
+	if c == nil || t.ordinary == c.Trial {
+		return
+	}
+	fallback := r.WinnerRecheck == "preferred_dial_fallback"
+	if fallback {
+		if r.Applied {
+			return
+		}
+	} else if t.ordinary {
+		if !isAppliedSelection(e) {
+			return
+		}
+	} else if r.Applied || r.WinnerRecheck != "alternative_trial" {
 		return
 	}
 	if t.seen == nil {
 		t.seen = map[string]bool{}
-		t.protocols = map[string]*ExplorationStats{}
+		t.protocols = map[string]*DialStats{}
 	}
 	s := t.protocols[e.Network]
 	if s == nil {
-		s = &ExplorationStats{FallbackReasons: map[string]int{}}
+		s = &DialStats{FallbackReasons: map[string]int{}}
 		t.protocols[e.Network] = s
 	}
 	key := digest([]string{e.ID, e.CoreVersion, e.Network})
@@ -72,11 +87,14 @@ func (t *trialCollector) add(e Event) {
 	}
 	t.seen[key] = true
 	s.Selections++
-	if r.WinnerRecheck == "alternative_trial" {
+	if !fallback {
 		s.PreferredSelection.add(c.SelectionElapsedMS)
 		return
 	}
 	s.Fallbacks++
+	if includeRows && t.ordinary {
+		t.fallbacks = append(t.fallbacks, e)
+	}
 	reason := c.FallbackReason
 	switch reason {
 	case "preferred_error", "preferred_request_error", "preferred_attempt_timeout", "preferred_canceled", "preferred_cooldown", "preferred_race_lost":
@@ -89,7 +107,7 @@ func (t *trialCollector) add(e Event) {
 	s.FallbackStart.add(c.FallbackElapsedMS)
 }
 
-func (t *trialCollector) finish() map[string]*ExplorationStats {
+func (t *dialCollector) finish() map[string]*DialStats {
 	for _, s := range t.protocols {
 		s.PreferredSelection.finish()
 		s.FallbackSelection.finish()

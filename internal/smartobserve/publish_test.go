@@ -235,4 +235,13 @@ func TestRequestPolicyAcknowledgement(t *testing.T) {
 			t.Errorf("revision accepted with acknowledged policy %q: %v", tc.version, err)
 		}
 	}
+
+	snapshot.Entries = []smartexternal.Entry{{EvidenceKind: unclassifiedSustained}}
+	if _, err := acknowledgeRewardSnapshot(mihomoapi.Response{JSON: ack}, snapshot); err == nil {
+		t.Fatal("accepted missing evidence support")
+	}
+	ack.SupportsEvidenceScope = true
+	if _, err := acknowledgeRewardSnapshot(mihomoapi.Response{JSON: ack}, snapshot); err != nil {
+		t.Fatal(err)
+	}
 }
