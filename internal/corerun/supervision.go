@@ -421,6 +421,11 @@ func recoverMissingRuntimeLocked(ctx context.Context, opts SupervisionCheckOptio
 			"actual_config_sha256":    configSHA,
 		})
 	}
+	if err := prepareAutomatic(runOpts, cache.CoreVersion); err != nil {
+		result.Action = "blocked"
+		result.Reason = "automatic_pool_unavailable"
+		return recordSupervisionNoticeLocked(opts.WorkDir, state, now, result.Reason, map[string]any{"error": err.Error()})
+	}
 	attempt := state.Attempts + 1
 	result.Action = "restart_attempt"
 	result.Attempt = attempt

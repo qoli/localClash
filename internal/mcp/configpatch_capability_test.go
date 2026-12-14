@@ -29,6 +29,9 @@ func TestConfigPatchPreservesPoolProvidersForUnrelatedChanges(t *testing.T) {
 			paths := setupMCPPlanFixture(t)
 			dir := filepath.Dir(paths.subscription)
 			profile := filepath.Join(dir, runtimeprofile.DefaultPath)
+			if _, err := runtimeprofile.Configure(profile, "", runtimeprofile.CoreSmart); err != nil {
+				t.Fatal(err)
+			}
 			if err := runtimeprofile.SetPoolsEnabled(profile, true); err != nil {
 				t.Fatal(err)
 			}

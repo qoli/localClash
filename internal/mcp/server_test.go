@@ -1257,6 +1257,9 @@ func stubMihomoCandidateTest(t *testing.T, server *Server) {
 func TestToolsCallSubscriptionsRefreshPreparesQualifiedProviders(t *testing.T) {
 	dir := t.TempDir()
 	profile := filepath.Join(dir, runtimeprofile.DefaultPath)
+	if _, err := runtimeprofile.Configure(profile, "", runtimeprofile.CoreSmart); err != nil {
+		t.Fatal(err)
+	}
 	if err := runtimeprofile.SetPoolsEnabled(profile, true); err != nil {
 		t.Fatal(err)
 	}
@@ -1404,28 +1407,51 @@ sources:
 		t.Fatalf("automatic provider health check = %+v", auto)
 	}
 
-	if err := runtimeprofile.SetPoolsEnabled(profile, false); err != nil {
-		t.Fatal(err)
-	}
 	server.preparePools = func(context.Context, poollaunch.Options, localconfig.Config, map[string]any) ([]capability.Result, error) {
-		t.Fatal("disabled pools invoked qualification through MCP")
+		t.Fatal("inactive pools invoked qualification through MCP")
 		return nil, nil
 	}
-	resp = callHandleWithServer(t, server, map[string]any{
-		"jsonrpc": "2.0",
-		"id":      2,
-		"method":  "tools/call",
-		"params": map[string]any{
-			"name":      "subscriptions_refresh",
-			"arguments": map[string]any{"background": false},
-		},
-	})
-	if resp.Error != nil {
-		t.Fatalf("subscriptions_refresh with disabled pools: %+v", resp.Error)
-	}
-	config = readMCPYAML(t, generated)
-	if config[poolcontract.DisabledKey] != true || config["proxy-providers"] != nil {
-		t.Fatalf("MCP refresh reintroduced managed providers: %v", config["proxy-providers"])
+	for _, tc := range []struct {
+		core    string
+		enabled bool
+	}{
+		{runtimeprofile.CoreMeta, true},
+		{runtimeprofile.CoreSmart, false},
+	} {
+		if _, err := runtimeprofile.Configure(profile, "", tc.core); err != nil {
+			t.Fatal(err)
+		}
+		if err := runtimeprofile.SetPoolsEnabled(profile, tc.enabled); err != nil {
+			t.Fatal(err)
+		}
+		resp = callHandleWithServer(t, server, map[string]any{
+			"jsonrpc": "2.0",
+			"id":      2,
+			"method":  "tools/call",
+			"params": map[string]any{
+				"name":      "subscriptions_refresh",
+				"arguments": map[string]any{"background": false},
+			},
+		})
+		if resp.Error != nil {
+			t.Fatalf("subscriptions_refresh with %s: %+v", tc.core, resp.Error)
+		}
+		config = readMCPYAML(t, generated)
+		if config["proxy-providers"] != nil {
+			t.Fatalf("MCP refresh reintroduced managed providers for %s", tc.core)
+		}
+		if tc.core == runtimeprofile.CoreSmart {
+			if config[poolcontract.DisabledKey] != true {
+				t.Fatal("missing disabled pool marker for Smart")
+			}
+			continue
+		}
+		for _, name := range []string{"⚡ 自动选择", "ChatGPT-available"} {
+			group := findMCPProxyGroup(t, config, name)
+			if group["type"] != "url-test" || !reflect.DeepEqual(group["proxies"], []any{"US 01", "JP 01"}) || group["use"] != nil {
+				t.Fatalf("Meta projection for %s = %v", name, group)
+			}
+		}
 	}
 }
 

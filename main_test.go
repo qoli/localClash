@@ -482,6 +482,9 @@ custom_rules:
 func TestRunProductConfigRenderUsesQualifiedCapabilitySnapshot(t *testing.T) {
 	dir := t.TempDir()
 	t.Chdir(dir)
+	if _, err := runtimeprofile.Configure(filepath.Join(dir, runtimeprofile.DefaultPath), "", runtimeprofile.CoreSmart); err != nil {
+		t.Fatal(err)
+	}
 	if err := runtimeprofile.SetPoolsEnabled(filepath.Join(dir, runtimeprofile.DefaultPath), true); err != nil {
 		t.Fatal(err)
 	}
@@ -548,10 +551,13 @@ func TestRunProductPoolsCanDisableWithRetiredYouTubeSelection(t *testing.T) {
 	t.Chdir(dir)
 	t.Setenv("LOCALCLASH_WORKDIR", dir)
 	profilePath := filepath.Join(dir, runtimeprofile.DefaultPath)
+	if _, err := runtimeprofile.Configure(profilePath, "", runtimeprofile.CoreSmart); err != nil {
+		t.Fatal(err)
+	}
 	if err := runtimeprofile.SetPoolOptions(profilePath, true, true); err != nil {
 		t.Fatal(err)
 	}
-	writeMainExecutableCore(t, filepath.Join(dir, runtimeprofile.MetaCorePath), "Mihomo retired-pool fixture")
+	writeMainExecutableCore(t, filepath.Join(dir, runtimeprofile.SmartCorePath), "Mihomo retired-pool fixture")
 	writeMainTestFile(t, filepath.Join(dir, "subscription.gob"), `proxies:
   - name: US 01
     type: ss
@@ -620,6 +626,9 @@ func TestRunProductPoolsEnhancedFilterDoesNotPrepareOrReloadPools(t *testing.T) 
 	t.Chdir(dir)
 	t.Setenv("LOCALCLASH_WORKDIR", dir)
 	profilePath := filepath.Join(dir, runtimeprofile.DefaultPath)
+	if _, err := runtimeprofile.Configure(profilePath, "", runtimeprofile.CoreSmart); err != nil {
+		t.Fatal(err)
+	}
 	if err := runtimeprofile.SetPoolOptions(profilePath, true, false); err != nil {
 		t.Fatal(err)
 	}
@@ -650,6 +659,9 @@ func TestRunProductSubscriptionRefreshBuildsCapabilityForFollowingRender(t *test
 	t.Chdir(dir)
 	t.Setenv("LOCALCLASH_WORKDIR", dir)
 	profilePath := filepath.Join(dir, runtimeprofile.DefaultPath)
+	if _, err := runtimeprofile.Configure(profilePath, "", runtimeprofile.CoreSmart); err != nil {
+		t.Fatal(err)
+	}
 	output := captureStdout(t, func() error { return run([]string{"config", "pools", "--json"}) })
 	var poolReadback struct {
 		OK     bool              `json:"ok"`
@@ -758,10 +770,22 @@ custom_rules:
 	}
 
 	prepareCalled = false
-	core := filepath.Join(dir, runtimeprofile.MetaCorePath)
+	t.Run("Meta skips qualification with the Smart preference enabled", func(t *testing.T) {
+		if _, err := runtimeprofile.Configure(profilePath, "", runtimeprofile.CoreMeta); err != nil {
+			t.Fatal(err)
+		}
+		phase := filepath.Join(dir, "update-phase")
+		t.Setenv("LOCALCLASH_UPDATE_PHASE_FILE", phase)
+		captureStdout(t, func() error { return run([]string{"subscription", "refresh", "--json"}) })
+		if _, err := os.Stat(phase); !os.IsNotExist(err) || prepareCalled {
+			t.Fatal("Meta started or reported the pool phase")
+		}
+	})
+
+	core := filepath.Join(dir, runtimeprofile.SmartCorePath)
 	writeMainExecutableCore(t, core, "Mihomo Meta fixture")
 	// Older Core versions saved enabled pools by omitting the setting.
-	writeMainTestFile(t, profilePath, `{"version":2,"mode":"normal","core":"meta"}`)
+	writeMainTestFile(t, profilePath, `{"version":2,"mode":"normal","core":"smart"}`)
 	if _, err := captureStdoutAllowError(t, func() error {
 		return run([]string{"config", "pools", "--enabled", "false", "--json"})
 	}); err != nil {
@@ -791,6 +815,9 @@ func TestRunProductSubscriptionRefreshRebuildsTemplateOwnedGroupsBeforeCapabilit
 		CorePath:            filepath.Join(dir, "mihomo"),
 		RuntimeProfilePath:  filepath.Join(dir, runtimeprofile.DefaultPath),
 	}}
+	if _, err := runtimeprofile.Configure(state.Paths.RuntimeProfilePath, "", runtimeprofile.CoreSmart); err != nil {
+		t.Fatal(err)
+	}
 	if err := runtimeprofile.SetPoolsEnabled(state.Paths.RuntimeProfilePath, true); err != nil {
 		t.Fatal(err)
 	}
@@ -1005,11 +1032,14 @@ func TestApplyTemplateTransactionRestoresPriorIntentAndRegistryWhenCapabilityRef
 		SubscriptionPath:    filepath.Join(dir, "subscription.gob"),
 		SubscriptionRuntime: filepath.Join(runtimeRoot, "subscriptions"),
 		MihomoRuntimeDir:    filepath.Join(runtimeRoot, "mihomo"),
-		CorePath:            filepath.Join(dir, "bin", "lc-mihomo-meta"),
+		CorePath:            filepath.Join(dir, "bin", "lc-mihomo-smart"),
 		PacksSelectionPath:  filepath.Join(dir, "localclash-packs.gob"),
 		RuntimeProfilePath:  filepath.Join(dir, "localclash-runtime.json"),
 	}}
-	writeMainExecutableCore(t, filepath.Join(dir, runtimeprofile.MetaCorePath), "Mihomo template fixture")
+	writeMainExecutableCore(t, filepath.Join(dir, runtimeprofile.SmartCorePath), "Mihomo template fixture")
+	if _, err := runtimeprofile.Configure(state.Paths.RuntimeProfilePath, "", runtimeprofile.CoreSmart); err != nil {
+		t.Fatal(err)
+	}
 	if err := runtimeprofile.SetPoolsEnabled(state.Paths.RuntimeProfilePath, true); err != nil {
 		t.Fatal(err)
 	}
@@ -1074,7 +1104,7 @@ func TestApplyTemplateTransactionRestoresPriorIntentAndRegistryWhenCapabilityRef
 		Version:                1,
 		Template:               policytemplate.TemplateLocalClashDefault,
 		RuntimeProfile:         runtimeprofile.ModeRouter,
-		Core:                   runtimeprofile.CoreMeta,
+		Core:                   runtimeprofile.CoreSmart,
 		AllowOverwriteModified: true,
 		ResetPatches:           true,
 		RefreshSubscription:    true,

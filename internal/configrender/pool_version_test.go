@@ -8,6 +8,7 @@ import (
 
 	"localclash/internal/poolcontract"
 	"localclash/internal/rules"
+	"localclash/internal/runtimeprofile"
 )
 
 func TestNewQualificationNeverReferencesLegacyProviderFiles(t *testing.T) {
@@ -35,7 +36,11 @@ func TestNewQualificationNeverReferencesLegacyProviderFiles(t *testing.T) {
 			}
 			enabled := true
 			selection := rules.Selection{Version: 1, RequiredTargets: []string{"Service"}, ProxyGroups: map[string]rules.ProxyGroup{"Service": {Auto: true, PoolCapability: pool.Capability}}}
-			result, err := Render(Options{Source: source, OutputPath: filepath.Join(paths.dir, "config.yaml"), Selection: &selection, PoolsEnabled: &enabled, RulesCacheDir: paths.cacheDir, Force: true})
+			profile := filepath.Join(paths.dir, runtimeprofile.DefaultPath)
+			if _, err := runtimeprofile.Configure(profile, "", runtimeprofile.CoreSmart); err != nil {
+				t.Fatal(err)
+			}
+			result, err := Render(Options{Source: source, RuntimeProfilePath: profile, OutputPath: filepath.Join(paths.dir, "config.yaml"), Selection: &selection, PoolsEnabled: &enabled, RulesCacheDir: paths.cacheDir, Force: true})
 			if err != nil {
 				t.Fatal(err)
 			}

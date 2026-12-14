@@ -49,9 +49,11 @@ func run(ctx context.Context, args []string) error {
 			EnhancedFilter            bool `json:"enhanced_filter"`
 			EnhancedChatGPTStreaming  bool `json:"enhanced_chatgpt_streaming"`
 			AutomaticPool             bool `json:"automatic_pool"`
+			SmartAutomaticPool        bool `json:"smart_auto_pool"`
+			DefaultTestSeconds        int  `json:"default_test_seconds"`
 			CommunicationTestProtocol int  `json:"communication_test_protocol"`
 			HistoryRetest             bool `json:"history_retest"`
-		}{SMTPPool: true, EnhancedFilter: true, EnhancedChatGPTStreaming: true, CommunicationTestProtocol: poolprepare.ProtocolVersion, HistoryRetest: true})
+		}{SmartAutomaticPool: true, DefaultTestSeconds: int(poolprepare.DefaultTestDuration / time.Second), SMTPPool: true, EnhancedFilter: true, EnhancedChatGPTStreaming: true, CommunicationTestProtocol: poolprepare.ProtocolVersion, HistoryRetest: true})
 	case "prepare":
 		budget := testBudgetFlags(flags)
 		core := flags.String("core", "", "Mihomo executable")
@@ -111,8 +113,12 @@ func run(ctx context.Context, args []string) error {
 		if args[0] == "schedule" {
 			return schedule(ctx, *workDir, *period, *enhancedFilter, selectedBudget)
 		}
+		_, autoErr := refreshAutomatic(ctx, *workDir)
+		if errors.Is(autoErr, poolprepare.ErrNoHealthHistory) {
+			autoErr = nil
+		}
 		results, err := refresh(ctx, *workDir, *enhancedFilter, time.Time{}, selectedBudget)
-		return errors.Join(json.NewEncoder(os.Stdout).Encode(results), err)
+		return errors.Join(json.NewEncoder(os.Stdout).Encode(results), err, autoErr)
 	default:
 		return fmt.Errorf("unknown localclash-pools command %q", args[0])
 	}
@@ -228,6 +234,13 @@ func schedule(ctx context.Context, workDir, period string, enhancedFilter bool, 
 		}
 	}
 	status.Refreshing, status.StartedAt = false, nil
+	autoCtx, stop := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		scheduleAutomatic(autoCtx, workDir)
+	}()
+	defer func() { stop(); <-done }()
 	for {
 		status.EnhancedFilter = enhancedFilter
 		status.NextRunAt = &due

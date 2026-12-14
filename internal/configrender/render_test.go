@@ -1055,14 +1055,14 @@ func TestRenderChatGPTSmartUsesMeasuredCountryWithLegacyPolicy(t *testing.T) {
 				t.Fatal(err)
 			}
 			config := readTestYAML(t, opts.OutputPath)
-			provider := config["proxy-providers"].(map[string]any)[pool.Provider].(map[string]any)
 			group := proxyGroupFromConfig(t, config, "ChatGPT-available")
 			if core == runtimeprofile.CoreMeta {
-				if provider["override"] != nil || group["policy-priority"] != nil || group["type"] != "url-test" {
-					t.Fatalf("Meta provider = %v, group = %v", provider, group)
+				if config["proxy-providers"] != nil || group["use"] != nil || group["policy-priority"] != nil || group["type"] != "url-test" || len(testStringSlice(group["proxies"])) == 0 {
+					t.Fatalf("Meta group = %v", group)
 				}
 				return
 			}
+			provider := config["proxy-providers"].(map[string]any)[pool.Provider].(map[string]any)
 			want := `\\x20\\[Statsig US\\]\\z:5;\\x20\\[Statsig JP\\]\\z:4;\\x20\\[Statsig SG\\]\\z:3;\\x20\\[Statsig TW\\]\\z:2;\\x20\\[Statsig [A-Z]{2}\\]\\z:1`
 			if group["type"] != "smart" || group["policy-priority"] != want {
 				t.Fatalf("Smart group = %v, want measured country rules %s", group, want)

@@ -85,7 +85,9 @@ func ProviderData(pool Pool, input Input, qualified []string, statsigCountries m
 		proxies = []map[string]any{Reject()}
 	}
 	document := providerDocument{Proxies: proxies}
-	if registered, ok := Lookup(pool.Capability); ok {
+	if pool == Automatic() {
+		document.QualificationVersion = pool.QualificationVersion
+	} else if registered, ok := Lookup(pool.Capability); ok {
 		document.QualificationVersion = registered.QualificationVersion
 	}
 	data, err := json.Marshal(document)

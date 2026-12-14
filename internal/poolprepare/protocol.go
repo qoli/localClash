@@ -9,7 +9,7 @@ import (
 )
 
 const ProtocolVersion = 1
-const DefaultTestDuration = 15 * time.Minute
+const DefaultTestDuration = 10 * time.Minute
 
 // Budget bounds elapsed time for one complete run, including discovery,
 // ordering and all probe steps. Exhausting the candidates ends the run early.

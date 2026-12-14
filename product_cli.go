@@ -303,13 +303,6 @@ type productSubscriptionRefreshStatus struct {
 }
 
 func refreshProductCapabilities(ctx context.Context, state appinit.RuntimeState, subscriptionDoc map[string]any, logOutput io.Writer) ([]capability.Result, error) {
-	// The one-click updater can release its foreground view once the subscription
-	// merge succeeds, before the pool worker starts qualifying candidates.
-	if path := os.Getenv("LOCALCLASH_UPDATE_PHASE_FILE"); path != "" {
-		if err := os.WriteFile(path, []byte("pools\n"), 0o600); err != nil {
-			fmt.Fprintf(logOutput, "could not report update progress: %v\n", err)
-		}
-	}
 	configPath := productWorkspacePath(state, "localclash-intent.json")
 	config, err := localconfig.Load(configPath)
 	if err != nil {
@@ -319,8 +312,15 @@ func refreshProductCapabilities(ctx context.Context, state appinit.RuntimeState,
 		return nil, err
 	}
 	profile, _, err := runtimeprofile.Load(state.Paths.RuntimeProfilePath)
-	if err != nil || profile.PoolsDisabled {
+	if err != nil || !profile.PoolsEnabled() {
 		return nil, err
+	}
+	// The one-click updater can release its foreground view once the subscription
+	// merge succeeds, before the pool worker starts qualifying candidates.
+	if path := os.Getenv("LOCALCLASH_UPDATE_PHASE_FILE"); path != "" {
+		if err := os.WriteFile(path, []byte("pools\n"), 0o600); err != nil {
+			fmt.Fprintf(logOutput, "could not report update progress: %v\n", err)
+		}
 	}
 	started := time.Now()
 	writeProductCapabilityStage(logOutput, "started", started, nil, nil)
@@ -1562,6 +1562,7 @@ func subscriptionStatusOptions(state appinit.RuntimeState) subscriptions.StatusO
 
 func configRenderOptions(state appinit.RuntimeState) configrender.Options {
 	return configrender.Options{
+		StagedCore:         os.Getenv(stagedMihomoEnv),
 		SourcePath:         state.Paths.SubscriptionPath,
 		OutputPath:         state.Paths.GeneratedConfig,
 		PacksSelectionPath: state.Paths.PacksSelectionPath,

@@ -14,6 +14,7 @@ import (
 
 	"localclash/internal/mihomoapi"
 	"localclash/internal/mihomotest"
+	"localclash/internal/poolcontract"
 	"localclash/internal/runtimeprofile"
 	"localclash/internal/runtimesupervision"
 )
@@ -268,6 +269,9 @@ func Restart(ctx context.Context, opts RestartOptions) (RestartResult, error) {
 			stage(RestartStageEvent{Stage: "config_test", Event: "error", Error: result.Error})
 			return nil
 		}
+		if err := prepareAutomatic(runOpts, validation.CoreVersion); err != nil {
+			return err
+		}
 		var restartErr error
 		result, restartErr = restartValidatedLocked(ctx, opts, startOpts, runOpts, result, validation, stage, totalStarted)
 		return restartErr
@@ -483,6 +487,25 @@ func hotReloadLocked(ctx context.Context, opts RestartOptions, runOpts Options, 
 		result.Error = err.Error()
 		result.Timings.TotalMS = elapsedMS(totalStarted)
 		stage(RestartStageEvent{Stage: "hot_reload", Event: "error", DurationMS: elapsedMS(reloadStarted), Error: err.Error()})
+		return result, nil
+	}
+	// The process may still be using a different Smart version after an update.
+	input, err := poolcontract.ReadAutomatic(configPath)
+	if err == nil && input.Revision != "" {
+		var running struct {
+			Version string `json:"version"`
+		}
+		if err = client.ReadJSON(ctx, "/version", &running); err == nil {
+			err = poolcontract.CheckFallbackVersion(running.Version)
+		}
+		if err == nil {
+			err = poolcontract.SeedAutomatic(runOpts.WorkDir, input)
+		}
+	}
+	if err != nil {
+		result.Error = fmt.Sprintf("prepare Smart automatic selection: %v", err)
+		result.Timings.TotalMS = elapsedMS(totalStarted)
+		stage(RestartStageEvent{Stage: "hot_reload", Event: "error", DurationMS: elapsedMS(reloadStarted), Error: result.Error})
 		return result, nil
 	}
 	supervision, err := prepareHotReloadSupervisionLocked(ctx, runOpts, validationCachePath(opts.ValidationCachePath, runOpts.WorkDir), status.PID, actual)

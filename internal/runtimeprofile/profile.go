@@ -60,6 +60,12 @@ type File struct {
 	Smart                SmartOptions       `yaml:"-" json:"-"`
 }
 
+// PoolsEnabled is the effective setting. Keep the Smart preference across a
+// switch to Meta, where only the base URL-test projection is supported.
+func (f File) PoolsEnabled() bool {
+	return f.Core == CoreSmart && !f.PoolsDisabled
+}
+
 type Profile struct {
 	Path           string         `yaml:"path,omitempty" json:"path,omitempty"`
 	Description    string         `yaml:"description,omitempty" json:"description,omitempty"`

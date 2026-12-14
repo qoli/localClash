@@ -40,6 +40,7 @@ type Options struct {
 	RulesCacheDir      string
 	RuntimeProfilePath string
 	PoolsEnabled       *bool
+	StagedCore         string `json:"-"`
 	CustomSitesProxy   string
 	CustomSitesDirect  string
 	CustomSitesReject  string
@@ -151,10 +152,13 @@ func Render(opts Options) (Result, error) {
 	finish(nil, map[string]any{"proxy_count": len(proxyNames)})
 	requiredTargets := dnsProxyGroupReferences(profile.Mihomo["dns"])
 
-	poolsEnabled := !runtimeFile.PoolsDisabled
+	smart := runtimeFile.Core == runtimeprofile.CoreSmart
+	poolsEnabled := runtimeFile.PoolsEnabled()
 	if opts.PoolsEnabled != nil {
-		poolsEnabled = *opts.PoolsEnabled
+		poolsEnabled = smart && *opts.PoolsEnabled
 	}
+	var input poolcontract.Input
+	var selectableNames []string
 	var fragment *rulespkg.Fragment
 	var selection *rulespkg.Selection
 	if opts.Selection != nil || opts.PacksSelectionPath != "" {
@@ -187,15 +191,15 @@ func Render(opts Options) (Result, error) {
 			}
 			selection = &customSelection
 		}
-		input, err := poolcontract.FromSubscription(source)
+		input, err = poolcontract.FromSubscription(source)
 		if err != nil {
 			return Result{}, err
 		}
-		selectableNames, err := proxyprobe.SelectableNames(input.Proxies)
+		selectableNames, err = proxyprobe.SelectableNames(input.Proxies)
 		if err != nil {
 			return Result{}, err
 		}
-		selection = withoutInactivePools(selection, poolsEnabled, selectableNames)
+		selection = projectGroups(selection, smart, poolsEnabled, selectableNames)
 		selection = selectionWithRequiredTargets(selection, requiredTargets)
 		renderedFragment, renderStats, err := rulespkg.RenderSelectionWithStats(*selection, opts.RulesCacheDir, proxyNames)
 		if err != nil {
@@ -220,23 +224,26 @@ func Render(opts Options) (Result, error) {
 		finish(err, nil)
 		return Result{}, err
 	}
-	if err := configurePools(dynamic, source, selection, poolsEnabled, runtimeFile.Core == runtimeprofile.CoreSmart); err != nil {
+	if err := configurePools(dynamic, input, selection, poolsEnabled, smart); err != nil {
 		finish(err, nil)
 		return Result{}, err
 	}
 	finish(nil, nil)
 
-	if runtimeFile.Core == runtimeprofile.CoreSmart {
+	if smart {
 		finish = stage("apply_smart_core_groups", nil)
 		if err := applySmartCoreProxyGroups(dynamic, runtimeFile.Smart, selection); err != nil {
 			finish(err, nil)
 			return Result{}, err
 		}
+		if poolsEnabled && selection != nil && selection.ProxyGroups[poolcontract.AutomaticGroup].Auto {
+			configureAutomatic(dynamic, opts, input, selectableNames)
+		}
 		finish(nil, nil)
 	}
 	finish = stage("apply_runtime_profile", map[string]any{"runtime_mode": runtimeFile.Mode, "core": runtimeFile.Core})
 	rendered := runtimeprofile.BuildConfig(profile, dynamic)
-	if runtimeFile.Core == runtimeprofile.CoreSmart {
+	if smart {
 		applySmartRuntimeDefaults(rendered)
 	}
 	finish(nil, nil)
@@ -736,13 +743,26 @@ func buildDynamicConfig(proxies []any, fragment *rulespkg.Fragment, fallbackTarg
 	return config, nil
 }
 
-// Empty optional groups and their selector references are removed by the normal
-// renderer, including selections retained by a rolled-back upgrade.
-func withoutInactivePools(selection *rulespkg.Selection, poolsEnabled bool, names []string) *rulespkg.Selection {
+// Project on a copy so switching cores never rewrites the user's template.
+func projectGroups(selection *rulespkg.Selection, smart, poolsEnabled bool, names []string) *rulespkg.Selection {
 	copy := *selection
 	copy.ProxyGroups = maps.Clone(selection.ProxyGroups)
+	if !smart {
+		copy.PolicyGroups = maps.Clone(selection.PolicyGroups)
+		for name, group := range copy.PolicyGroups {
+			if group.Smart {
+				group.Auto, group.Smart = true, false
+				copy.PolicyGroups[name] = group
+			}
+		}
+	}
 	for name, group := range copy.ProxyGroups {
-		if group.PoolCapability == poolcontract.RetiredAutoCapability {
+		if !smart && group.Smart {
+			group.Auto, group.Smart = true, false
+			copy.ProxyGroups[name] = group
+		}
+		_, servicePool := poolcontract.Lookup(group.PoolCapability)
+		if group.PoolCapability == poolcontract.RetiredAutoCapability || (!smart && servicePool) {
 			group.PoolCapability = ""
 			group.Nodes = slices.Clone(names)
 			copy.ProxyGroups[name] = group
@@ -755,7 +775,10 @@ func withoutInactivePools(selection *rulespkg.Selection, poolsEnabled bool, name
 	return &copy
 }
 
-func configurePools(dynamic, source map[string]any, selection *rulespkg.Selection, enabled, smart bool) error {
+func configurePools(dynamic map[string]any, input poolcontract.Input, selection *rulespkg.Selection, enabled, smart bool) error {
+	if !smart {
+		return nil
+	}
 	if !enabled {
 		dynamic[poolcontract.DisabledKey] = true
 	}
@@ -774,20 +797,12 @@ func configurePools(dynamic, source map[string]any, selection *rulespkg.Selectio
 	if len(pools) == 0 {
 		return nil
 	}
-	input, err := poolcontract.FromSubscription(source)
-	if err != nil {
-		return err
-	}
 	if !enabled {
 		return disablePoolGroups(pools, poolGroups, input.Proxies)
 	}
 	providers := make(map[string]any, len(pools))
 	for i, pool := range pools {
-		provider := map[string]any{
-			"type":    "file",
-			"path":    "./" + filepath.ToSlash(pool.Path(input.Revision)),
-			"payload": []map[string]any{poolcontract.Reject()},
-		}
+		provider := fileProvider(pool, input.Revision)
 		groupType := stringValue(poolGroups[i]["type"])
 		if pool.Capability == poolcontract.SMTPCapability && groupType == "url-test" {
 			group := poolGroups[i]
@@ -800,7 +815,7 @@ func configurePools(dynamic, source map[string]any, selection *rulespkg.Selectio
 				"lazy":            false,
 				"expected-status": status,
 			}
-		} else if smart && poolcontract.IsChatGPT(pool.Capability) && (groupType == "url-test" || groupType == "smart") {
+		} else if poolcontract.IsChatGPT(pool.Capability) && (groupType == "url-test" || groupType == "smart") {
 			provider["override"] = map[string]any{"override-expr": []string{poolcontract.ChatGPTSmartOverride}}
 		} else if providers[pool.Provider] != nil {
 			continue

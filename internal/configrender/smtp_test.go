@@ -27,8 +27,9 @@ func TestSMTPPoolRendering(t *testing.T) {
 		name, core, groupType string
 		enabled, enhanced     bool
 	}{
-		{name: "disabled", core: runtimeprofile.CoreMeta},
-		{name: "disabled_enhanced", core: runtimeprofile.CoreMeta, enhanced: true},
+		{name: "disabled", core: runtimeprofile.CoreSmart},
+		{name: "disabled_enhanced", core: runtimeprofile.CoreSmart, enhanced: true},
+		{name: "meta_disabled", core: runtimeprofile.CoreMeta},
 		{name: "meta", core: runtimeprofile.CoreMeta, groupType: "url-test", enabled: true},
 		{name: "smart_enhanced", core: runtimeprofile.CoreSmart, groupType: "smart", enabled: true, enhanced: true},
 	} {
@@ -51,8 +52,15 @@ func TestSMTPPoolRendering(t *testing.T) {
 			doc := readTestYAML(t, opts.OutputPath)
 			choices := testStringSlice(proxyGroupFromConfig(t, doc, "SMTP")["proxies"])
 			want := []string{"Auto", "DIRECT"}
-			if tc.enabled {
+			if tc.enabled || tc.core == runtimeprofile.CoreMeta {
 				want = append(want, "SMTP exits")
+			}
+			if tc.core == runtimeprofile.CoreMeta {
+				group := proxyGroupFromConfig(t, doc, "SMTP exits")
+				if !slices.Equal(choices, want) || doc["proxy-providers"] != nil || group["use"] != nil || group["type"] != "url-test" || len(testStringSlice(group["proxies"])) == 0 {
+					t.Fatalf("Meta SMTP projection choices=%v group=%v", choices, group)
+				}
+				return
 			}
 			providers, _ := doc["proxy-providers"].(map[string]any)
 			provider, hasProvider := providers[pool.Provider]

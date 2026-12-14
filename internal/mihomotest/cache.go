@@ -14,6 +14,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"localclash/internal/poolcontract"
 )
 
 const (
@@ -130,6 +132,17 @@ func ValidateCached(ctx context.Context, opts ValidationOptions) (ValidationResu
 		}
 	}
 
+	// A previous Smart binary can pass -t while silently dropping fallback-group.
+	// Check before issuing a new validation proof. Activation also checks cached proofs.
+	if !poolcontract.SupportsFallback(metadata.CoreVersion) {
+		input, err := poolcontract.ReadAutomatic(opts.ConfigPath)
+		if err == nil && input.Revision != "" {
+			err = poolcontract.CheckFallbackVersion(metadata.CoreVersion)
+		}
+		if err != nil {
+			return ValidationResult{Enabled: true, CachePath: opts.CachePath, ConfigPath: opts.ConfigPath, CorePath: opts.CorePath, Error: err.Error()}, err
+		}
+	}
 	result := ValidationResult{
 		Enabled:       true,
 		CachePath:     opts.CachePath,
@@ -416,7 +429,7 @@ func inputMetadata(ctx context.Context, opts ValidationOptions, inspector *Statu
 	if inspector != nil {
 		version, digest, err = inspector.identify(ctx, opts.CorePath, coreInfo, entries)
 	} else {
-		version, err = coreVersion(ctx, opts.CorePath)
+		version, err = CoreVersion(ctx, opts.CorePath)
 	}
 	if err != nil {
 		return validationInputMetadata{}, err
@@ -451,7 +464,7 @@ func (s *StatusInspector) identify(ctx context.Context, path string, info os.Fil
 	digest, hashErr := sha256File(executable)
 	if hashErr != nil {
 		// Executing a binary can be permitted even when it cannot be read.
-		version, err := coreVersion(ctx, path)
+		version, err := CoreVersion(ctx, path)
 		return version, "", err
 	}
 	version := ""
@@ -466,7 +479,7 @@ func (s *StatusInspector) identify(ctx context.Context, path string, info os.Fil
 		}
 	}
 	if version == "" {
-		version, err = coreVersion(ctx, path)
+		version, err = CoreVersion(ctx, path)
 		if err != nil {
 			return "", "", err
 		}
@@ -601,7 +614,8 @@ func sha256File(path string) (string, error) {
 	return hex.EncodeToString(hash.Sum(nil)), nil
 }
 
-func coreVersion(ctx context.Context, corePath string) (string, error) {
+// CoreVersion queries the actual binary with a bounded -v probe.
+func CoreVersion(ctx context.Context, corePath string) (string, error) {
 	runCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	output, err := exec.CommandContext(runCtx, corePath, "-v").CombinedOutput()

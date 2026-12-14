@@ -1,6 +1,7 @@
 package corerun
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -12,6 +13,8 @@ import (
 	"sync"
 	"time"
 
+	"localclash/internal/mihomotest"
+	"localclash/internal/poolcontract"
 	"localclash/internal/runtimeprofile"
 )
 
@@ -25,9 +28,29 @@ type Options struct {
 
 var datedMihomoLogPattern = regexp.MustCompile(`^mihomo-\d{4}-\d{2}-\d{2}\.log$`)
 
+func prepareAutomatic(opts Options, version string) error {
+	input, err := poolcontract.ReadAutomatic(opts.ConfigPath)
+	if err != nil || input.Revision == "" {
+		return err
+	}
+	if version == "" {
+		version, err = mihomotest.CoreVersion(context.Background(), opts.CorePath)
+		if err != nil {
+			return err
+		}
+	}
+	if err := poolcontract.CheckFallbackVersion(version); err != nil {
+		return err
+	}
+	return poolcontract.SeedAutomatic(opts.WorkDir, input)
+}
+
 func Run(opts Options) error {
 	opts = normalizeOptions(opts)
 	if err := opts.validate(); err != nil {
+		return err
+	}
+	if err := prepareAutomatic(opts, ""); err != nil {
 		return err
 	}
 	if err := os.MkdirAll(opts.WorkDir, 0o755); err != nil {

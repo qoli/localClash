@@ -21,6 +21,7 @@ import (
 	"localclash/internal/mihomoapi"
 	"localclash/internal/poolcontract"
 	"localclash/internal/poolprepare"
+	"localclash/internal/runtimeprofile"
 	"localclash/internal/runtimesupervision"
 
 	"gopkg.in/yaml.v3"
@@ -100,6 +101,9 @@ func readActiveRuntime(workDir string) (*activeRuntime, []byte, error) {
 	state, err := runtimesupervision.Read(workDir)
 	if err != nil {
 		return nil, nil, fmt.Errorf("read active Mihomo generation: %w", err)
+	}
+	if filepath.Base(state.CorePath) != runtimeprofile.ManagedSmartCoreName {
+		return nil, nil, errors.New("qualified pool refresh requires the Smart core")
 	}
 	if state.State != runtimesupervision.StateRunning {
 		return nil, nil, errors.New("managed Mihomo is not running")
@@ -210,6 +214,9 @@ func (live *activeRuntime) requestJSON(ctx context.Context, method, prefix, name
 }
 
 func (live *activeRuntime) update(ctx context.Context, pool poolcontract.Pool, expected []string) error {
+	if pool == poolcontract.Automatic() {
+		return live.awaitAutomatic(ctx, pool, expected)
+	}
 	_, err := live.client.Request(ctx, mihomoapi.RequestOptions{Method: http.MethodPut, Path: providerPath(pool)})
 	if err != nil {
 		return err
@@ -267,6 +274,9 @@ func publish(ctx context.Context, live *activeRuntime, pool poolcontract.Pool, p
 func verifyPoolInputs(previous, current runtimesupervision.State, config []byte, pool poolcontract.Pool, revision string) error {
 	if current.CoreSHA256 != previous.CoreSHA256 {
 		return errors.New("Mihomo core changed during pool qualification")
+	}
+	if pool == poolcontract.Automatic() && (current.ConfigSHA256 != previous.ConfigSHA256 || current.PID != previous.PID || current.BootID != previous.BootID) {
+		return errors.New("Mihomo generation changed during Smart automatic selection")
 	}
 	if current.ConfigSHA256 == previous.ConfigSHA256 {
 		return nil

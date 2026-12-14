@@ -2546,7 +2546,7 @@ func (s *Server) evaluateLocalClashAfterRefresh(ctx context.Context, configPath,
 	})
 	finish = startTaskStage(ctx, "evaluate_localclash_impact.qualify_capability", map[string]any{"proxy_count": len(subscriptionNodes)})
 	profile, _, err := runtimeprofile.Load(presetPath)
-	if err == nil && !profile.PoolsDisabled {
+	if err == nil && profile.PoolsEnabled() {
 		impact.Capabilities, err = s.preparePools(ctx, poollaunch.Options{
 			Workspace: s.workspaceRoot(),
 			Core:      corePath,

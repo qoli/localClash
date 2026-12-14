@@ -23,9 +23,18 @@ import (
 )
 
 type poolConfigStatus struct {
-	EnhancedFilter bool `json:"enhanced_filter"`
-	Enabled        bool `json:"enabled"`
-	Reloaded       bool `json:"reloaded"`
+	Supported      bool   `json:"supported"`
+	Core           string `json:"core"`
+	EnhancedFilter bool   `json:"enhanced_filter"`
+	Enabled        bool   `json:"enabled"`
+	Reloaded       bool   `json:"reloaded"`
+}
+
+func poolStatus(profile runtimeprofile.File) poolConfigStatus {
+	return poolConfigStatus{
+		Supported: profile.Core == runtimeprofile.CoreSmart, Core: profile.Core,
+		Enabled: profile.PoolsEnabled(), EnhancedFilter: profile.EnhancedFilter,
+	}
 }
 
 func runProductPools(args []string, state appinit.RuntimeState) error {
@@ -55,7 +64,7 @@ func runProductPools(args []string, state appinit.RuntimeState) error {
 		if err != nil {
 			return err
 		}
-		return printProductOK(productEnvelope{OK: true, Summary: "Pool capability settings read.", Status: poolConfigStatus{Enabled: !profile.PoolsDisabled, EnhancedFilter: profile.EnhancedFilter}})
+		return printProductOK(productEnvelope{OK: true, Summary: "Pool capability settings read.", Status: poolStatus(profile)})
 	}
 
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -68,8 +77,13 @@ func runProductPools(args []string, state appinit.RuntimeState) error {
 		if err != nil {
 			return err
 		}
-		status.Enabled = !profile.PoolsDisabled
-		status.EnhancedFilter = profile.EnhancedFilter
+		status = poolStatus(profile)
+		if !status.Supported {
+			if (enabled != nil && *enabled) || enhanced != nil {
+				return errors.New("qualified pools require the Smart core")
+			}
+			return nil
+		}
 		if enabled != nil {
 			status.Enabled = *enabled
 		}
@@ -135,10 +149,15 @@ func configureProductPools(ctx context.Context, state appinit.RuntimeState, enab
 		profiles := make([]string, 0, len(selection.ProxyGroups))
 		for _, group := range selection.ProxyGroups {
 			if group.PoolCapability != poolcontract.RetiredYouTubeBulkCapability && group.PoolCapability != poolcontract.RetiredAutoCapability {
-				profiles = append(profiles, group.PoolCapability)
+				profile := group.PoolCapability
+				if pool, ok := poolcontract.ResolveGroup(profile, group.SmartPriority); ok {
+					profile = pool.Capability
+				}
+				profiles = append(profiles, profile)
 			}
 		}
 		if _, err := poollaunch.PrepareProfiles(ctx, poollaunch.Options{
+			Enhanced:  enhanced,
 			Workspace: productWorkspaceRoot(state),
 			Core:      paths.CorePath,
 			Runtime:   paths.MihomoRuntimeDir,

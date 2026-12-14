@@ -11,6 +11,22 @@
 - Mihomo 負責候選出口之間的實際選路、網絡品質、失敗回饋與恢復。
 - 原始訂閱仍由 localClash 管理。測試輸出是指定分組的候選，不能改寫訂閱或一般分流意圖。
 
+## Smart 與 Meta 投射
+
+線路池只在 Smart 生效。LuCI 啟用線路池時同步啟動更新排程，預設每 15 分鐘
+複檢服務資格。切到 Meta 時暫停排程，將模板中的自動選擇、Smart 組與服務資格組
+投射為 URL Test。手動選擇、分流目標與明確的 DIRECT 保留，切回 Smart 時沿用原偏好。
+
+支援 `fallback-group` 的 Smart 核心另有一項每分鐘執行的自動選擇工作，與服務通信測試
+各自運行。它從 `🌐 全量选择` 的既有健康檢查讀取最近三分鐘內的結果，要求指定 URL 的
+最新測量成功。依五分鐘內的成功率、延遲中位數、Smart 權重與名稱排序，同一連線的
+別名只佔一個位置。已入選出口比較延遲時享有 10% 緩衝，減少小幅波動引起的更換。
+
+`⚡ 自动选择` 的主要候選最多 200 條。全量組持續檢查所有可選出口，只有主組沒有可用
+候選或撥號失敗時才接手。Smart 自行決定每次連線要嘗試的出口數量。未確認核心支援、
+停用線路池或使用者已縮小自動組範圍時，維持原候選。自動選擇的健康資料不授予
+ChatGPT 或 SMTP 資格，也不會啟動額外探測。
+
 ## 固定 interface
 
 `CommunicationTest` 提供 `Definition`、`Order`、`Probe`。
@@ -55,7 +71,7 @@ UUID 不作為跨輪永久身分。別名保留，但相同連線只測一次；
 
 ## 額度與交付
 
-每項通信測試統一使用時間上限，預設為 **15 分鐘 wall clock**，包含來源讀取、預排序、
+每項通信測試統一使用時間上限，預設為 **10 分鐘**，包含來源讀取、預排序、
 等待排程、所有通信步驟及 fallback。單出口總逾時仍受剩餘整輪時間約束。
 
 候選全部測完就提前結束，記錄為 `candidates_exhausted`；同一出口本輪只測一次，
@@ -76,7 +92,7 @@ SMTP 維持 10 秒並驗證 STARTTLS 憑證與 TLS 後 EHLO。
 
 ## 入口與證據
 
-`localclash-pools prepare|refresh|schedule` 共用相同執行器，以 `--test-time-budget 15m`
+`localclash-pools prepare|refresh|schedule` 共用相同執行器，以 `--test-time-budget 10m`
 設定時間上限。排程間隔 `--period` 與測試時間上限是不同設定。`prepare` 即使已有同版本
 provider，也會重新測試。
 
@@ -86,7 +102,7 @@ provider，也會重新測試。
 這些都是本機產物，不能加入版本控制。
 
 舊 `network.doh.qualified.v1` 意圖會解析為全部可選出口分組，保留名稱、服務引用及
-Smart 地區規則；不再建立 provider 或啟動通用資格探測。舊 bulk 相容處理維持退役。
+Smart 地區規則。舊通用探測及 bulk 資格都維持退役。
 ChatGPT／SMTP qualification version 已更新，舊檔案不構成本輪通過證據。
 Provider 檔案路徑包含 qualification version（`<provider>.qN.yaml`），因為 Mihomo
 不會判讀 localClash 的資格 metadata。新契約首次渲染在完成通信測試前只能使用明確

@@ -34,6 +34,18 @@ func TestChatGPTCountryStrategiesRenderIndependentProvidersForStoredAndNewIntent
 				t.Fatal(err)
 			}
 			doc := readTestYAML(t, opts.OutputPath)
+			if core == runtimeprofile.CoreMeta {
+				if doc["proxy-providers"] != nil || doc[poolcontract.RevisionKey] != nil {
+					t.Fatal("Meta acquired a qualified provider")
+				}
+				for _, name := range []string{"renamed-US", "renamed-TW"} {
+					group := proxyGroupFromConfig(t, doc, name)
+					if group["type"] != "url-test" || group["use"] != nil || len(testStringSlice(group["proxies"])) == 0 {
+						t.Fatalf("unexpected Meta group: %v", group)
+					}
+				}
+				continue
+			}
 			providers := doc["proxy-providers"].(map[string]any)
 			if len(providers) != 2 || providers["localclash-qualified-chatgpt"] != nil {
 				t.Fatalf("legacy=%t core=%s: strategies still share their provider: %v", legacy, core, providers)
