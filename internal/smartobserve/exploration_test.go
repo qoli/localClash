@@ -161,3 +161,82 @@ func TestReplayRankTimingAndUDPTrialIdentity(t *testing.T) {
 		t.Fatal(d)
 	}
 }
+
+func TestReplayUDPOrderAndLatency(t *testing.T) {
+	var records []logarchive.Record
+	add := func(minute int, ms int64, before, reason string) selectionTestReceipt {
+		at := capabilityClock.Add(time.Duration(minute) * time.Minute)
+		c := &smartexternal.SelectionComparison{Trial: true, UDPPreferredID: "p", UDPWinnerID: "p", PreferredAttemptMS: &ms, FallbackReason: reason}
+		if before != "" {
+			c.UDPFirstBeforeID = before
+			c.UDPDeprioritized = 2
+		}
+		r := selectionTestReceiptAt(at, "test.example", c)
+		r.Applied, r.WinnerRecheck, r.Network = false, "alternative_trial", "udp"
+		if reason != "" {
+			r.WinnerRecheck = "preferred_dial_fallback"
+			c.UDPWinnerID = "other"
+		}
+		return r
+	}
+	store := func(r selectionTestReceipt) {
+		records = append(records, selectionTestRecord(t, r, ExternalRewardPrefix, r.At))
+	}
+	// Out of order and across a configuration reload. Compare against the
+	// preferred ID, even when the fallback winner equals the old first choice.
+	changed := add(5, 500, "other", "preferred_attempt_timeout")
+	changed.ConfigurationID = "new"
+	store(changed)
+	store(changed)
+	store(add(0, 450, "", ""))
+	store(add(1, 490, "", ""))
+	store(add(2, 10, "", ""))
+	store(add(3, 500, "", "preferred_attempt_timeout"))
+	store(add(4, 470, "p", ""))
+	legacy := add(6, 490, "", "")
+	legacy.SelectionComparison.UDPDeprioritized = 1
+	store(legacy)
+	isolated := add(7, 450, "", "")
+	isolated.RuntimeID = "different"
+	store(isolated)
+	isolated.RuntimeID = "runtime"
+	isolated.Chains = []string{"exit", "different"}
+	store(isolated)
+	isolated.Chains = []string{"exit", "smart"}
+	isolated.SelectionComparison.UDPPreferredID = "different"
+	isolated.SelectionComparison.UDPWinnerID = "different"
+	store(isolated)
+	// At this instant the last timeout is exactly two hours old.
+	store(add(125, 460, "", ""))
+	result, err := ReplayRewards(writeDecisionArchive(t, records), "", ReplayOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := result.Exploration["udp"]
+	if d == nil || d.UDPDeferred != 3 || d.DuplicateReceipts != 1 || d.UDPOrder == nil || *d.UDPOrder != (UDPOrderStats{Changed: 1, Unchanged: 1, Unknown: 1, ChangedFallbacks: 1}) {
+		t.Fatalf("order %+v", d)
+	}
+	if len(d.UDPLatency) != 2 {
+		t.Fatal(d.UDPLatency)
+	}
+	for i, s := range d.UDPLatency {
+		if s.Endpoints != 1 || s.PreferredWins != 2+i || s.Timeouts != 1 || s.OtherFallbacks != 0 || s.Success.Samples != 2+i || *s.Success.P50 != 470 || *s.Success.P95 != 490 {
+			t.Fatalf("shadow %+v", s)
+		}
+	}
+}
+
+func TestUDPLatencyUsesOnlyEarlierMeasuredWins(t *testing.T) {
+	slow, zero := int64(450), int64(0)
+	at := capabilityClock
+	rows := []udpAttempt{
+		{at: at, timeout: true, fallback: true}, {at: at, elapsed: &slow}, {at: at, elapsed: &slow}, {at: at},
+		{at: at.Add(time.Second), elapsed: &zero}, {at: at.Add(time.Second), elapsed: &zero},
+		{at: at.Add(2 * time.Second), elapsed: &slow},
+		{at: at.Add(3 * time.Second), fallback: true},
+	}
+	s := summarizeUDPLatency(map[udpEndpoint][]udpAttempt{{}: rows})[0]
+	if s.PreferredWins != 0 || s.Timeouts != 0 || s.OtherFallbacks != 1 {
+		t.Fatal(s)
+	}
+}

@@ -7,18 +7,20 @@ import "slices"
 // alternate winner, not necessarily a failure of the first dial.
 type DialStats struct {
 	// Conditional on a delivered channel. Requests with no winner have no receipt.
-	RankChanged                    *RankDialStats `json:"rank_changed,omitempty"`
-	RankUnchanged                  *RankDialStats `json:"rank_unchanged,omitempty"`
-	UDPIdentified                  int            `json:"udp_identified_trials,omitempty"`
-	UDPDeferred                    int            `json:"udp_trials_with_deprioritized_candidates,omitempty"`
-	Selections                     int            `json:"selections"`
-	Fallbacks                      int            `json:"fallbacks"`
-	DuplicateReceipts              int            `json:"duplicate_receipts"`
-	FallbackReasons                map[string]int `json:"fallback_reasons"`
-	PreferredSelection             TimingSummary  `json:"preferred_selection_ms"`
-	FallbackSelection              TimingSummary  `json:"fallback_selection_ms"`
-	PreferredAttemptBeforeFallback TimingSummary  `json:"preferred_attempt_before_fallback_ms"`
-	FallbackStart                  TimingSummary  `json:"fallback_start_ms"`
+	RankChanged                    *RankDialStats    `json:"rank_changed,omitempty"`
+	RankUnchanged                  *RankDialStats    `json:"rank_unchanged,omitempty"`
+	UDPIdentified                  int               `json:"udp_identified_trials,omitempty"`
+	UDPDeferred                    int               `json:"udp_trials_with_deprioritized_candidates,omitempty"`
+	UDPOrder                       *UDPOrderStats    `json:"udp_deprioritization,omitempty"`
+	UDPLatency                     []UDPLatencyStats `json:"udp_latency_shadow,omitempty"`
+	Selections                     int               `json:"selections"`
+	Fallbacks                      int               `json:"fallbacks"`
+	DuplicateReceipts              int               `json:"duplicate_receipts"`
+	FallbackReasons                map[string]int    `json:"fallback_reasons"`
+	PreferredSelection             TimingSummary     `json:"preferred_selection_ms"`
+	FallbackSelection              TimingSummary     `json:"fallback_selection_ms"`
+	PreferredAttemptBeforeFallback TimingSummary     `json:"preferred_attempt_before_fallback_ms"`
+	FallbackStart                  TimingSummary     `json:"fallback_start_ms"`
 }
 
 // Percentiles use nearest rank over measured samples only. Missing legacy
@@ -88,6 +90,7 @@ func summarizePreferredDelivery(protocols map[string]*DialStats, rows []Selectio
 }
 
 type dialCollector struct {
+	udp       map[udpEndpoint][]udpAttempt
 	ordinary  bool
 	fallbacks []Event
 	seen      map[string]bool
@@ -148,9 +151,24 @@ func (t *dialCollector) add(e Event, includeRows bool) {
 	} else if e.Network == "udp" {
 		if c.UDPPreferredID != "" && c.UDPWinnerID != "" {
 			s.UDPIdentified++
+			t.recordUDPAttempt(e, fallback)
 		}
 		if c.UDPDeprioritized > 0 {
 			s.UDPDeferred++
+			if s.UDPOrder == nil {
+				s.UDPOrder = &UDPOrderStats{}
+			}
+			switch {
+			case c.UDPFirstBeforeID == "" || c.UDPPreferredID == "":
+				s.UDPOrder.Unknown++
+			case c.UDPFirstBeforeID == c.UDPPreferredID:
+				s.UDPOrder.Unchanged++
+			default:
+				s.UDPOrder.Changed++
+				if fallback {
+					s.UDPOrder.ChangedFallbacks++
+				}
+			}
 		}
 	}
 	if !fallback {
@@ -174,6 +192,9 @@ func (t *dialCollector) add(e Event, includeRows bool) {
 }
 
 func (t *dialCollector) finish() map[string]*DialStats {
+	if len(t.udp) > 0 {
+		t.protocols["udp"].UDPLatency = summarizeUDPLatency(t.udp)
+	}
 	for _, s := range t.protocols {
 		for _, b := range []*RankDialStats{s.RankChanged, s.RankUnchanged} {
 			if b != nil {
