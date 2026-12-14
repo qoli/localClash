@@ -42,7 +42,7 @@ func chatGPTSmartGroups(config []byte, provider string) ([]string, error) {
 
 // Weight hints are optional by construction: only request them when this
 // provider is actually consumed by a loaded Smart group.
-func weightGroupFor(config []byte, provider string) string {
+func weightGroups(config []byte) map[string]string {
 	var loaded struct {
 		Groups []struct {
 			Name string   `yaml:"name"`
@@ -51,14 +51,20 @@ func weightGroupFor(config []byte, provider string) string {
 		} `yaml:"proxy-groups"`
 	}
 	if yaml.Unmarshal(config, &loaded) != nil {
-		return ""
+		return nil
 	}
+	groups := make(map[string]string)
 	for _, group := range loaded.Groups {
-		if group.Type == "smart" && slices.Contains(group.Use, provider) {
-			return group.Name
+		if group.Type != "smart" {
+			continue
+		}
+		for _, provider := range group.Use {
+			if _, found := groups[provider]; !found {
+				groups[provider] = group.Name
+			}
 		}
 	}
-	return ""
+	return groups
 }
 
 type chatGPTFixedSelection struct {

@@ -3,6 +3,7 @@ package poolprepare
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -12,6 +13,52 @@ import (
 	"localclash/internal/capability"
 	"localclash/internal/poolcontract"
 )
+
+func TestLivePreparationPublishesOnlyThroughRuntime(t *testing.T) {
+	pool, _ := poolcontract.Lookup(poolcontract.SMTPCapability)
+	input, reader := automaticInventory(t, time.Now(), 2)
+	runtime := t.TempDir()
+	path := filepath.Join(runtime, pool.Path(input.Revision))
+	opts := Options{
+		RuntimeDir: runtime, Reader: reader, Transport: inertTransport{},
+		Live: &LiveProviders{WeightGroups: map[string]string{pool.Provider: poolcontract.FullGroup}},
+	}
+	prepare := func() ([]capability.Result, error) {
+		return Prepare(t.Context(), input, []poolcontract.Pool{pool}, opts)
+	}
+	if _, err := prepare(); err == nil {
+		t.Fatal("missing live publisher must not fall back to offline publication")
+	}
+	rejected := errors.New("runtime changed")
+	calls := 0
+	opts.Live.Publish = func(p poolcontract.Pool, got string, result capability.Result) error {
+		calls++
+		if p != pool || got != path || result.Probed != 2 {
+			t.Fatalf("publisher received %v, %s, %d probes", p, got, result.Probed)
+		}
+		var run RunResult
+		if err := json.Unmarshal(result.CommunicationTest, &run); err != nil {
+			t.Fatal(err)
+		}
+		want := SourceSpec{Kind: "mihomo", HistoryProvider: pool.Provider, WeightGroup: poolcontract.FullGroup}
+		if run.Definition.Source != want {
+			t.Fatalf("source = %+v, want %+v", run.Definition.Source, want)
+		}
+		if calls == 1 {
+			return rejected
+		}
+		return nil
+	}
+	if results, err := prepare(); !errors.Is(err, rejected) || len(results) != 0 {
+		t.Fatalf("failed publication: %d results, %v", len(results), err)
+	}
+	if results, err := prepare(); err != nil || len(results) != 1 || results[0].SnapshotPath != path || calls != 2 {
+		t.Fatalf("second publication: calls=%d, results=%d, err=%v", calls, len(results), err)
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("offline writer touched a live provider: %v", err)
+	}
+}
 
 func TestPrepareRetestsEvenACurrentProviderAndPreservesItOnInfrastructureFailure(t *testing.T) {
 	pool, _ := poolcontract.Lookup(poolcontract.SMTPCapability)

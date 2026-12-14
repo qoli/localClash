@@ -14,7 +14,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"time"
 
 	"localclash/internal/capability"
 	"localclash/internal/corerun"
@@ -33,7 +32,7 @@ type activeRuntime struct {
 	client  *mihomoapi.Client
 }
 
-func refresh(ctx context.Context, workDir string, enhancedFilter bool, since time.Time, budgets ...poolprepare.Budget) ([]capability.Result, error) {
+func refresh(ctx context.Context, workDir string, enhancedFilter bool, budgets ...poolprepare.Budget) ([]capability.Result, error) {
 	live, data, err := readActiveRuntime(workDir)
 	if err != nil {
 		return nil, err
@@ -48,7 +47,7 @@ func refresh(ctx context.Context, workDir string, enhancedFilter bool, since tim
 			return nil, err
 		}
 	}
-	return rebuild(ctx, input, pools, live, data, enhancedFilter, since, budgets...)
+	return rebuild(ctx, input, pools, live, data, enhancedFilter, budgets...)
 }
 
 func decodePoolConfig(data []byte) (poolcontract.Input, []poolcontract.Pool, error) {

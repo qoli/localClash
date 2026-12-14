@@ -17,7 +17,6 @@ import (
 	"localclash/internal/capability"
 	"localclash/internal/poolcontract"
 	"localclash/internal/poolprepare"
-	"localclash/internal/runtimesupervision"
 
 	"gopkg.in/yaml.v3"
 )
@@ -117,49 +116,28 @@ func run(ctx context.Context, args []string) error {
 		if errors.Is(autoErr, poolprepare.ErrNoHealthHistory) {
 			autoErr = nil
 		}
-		results, err := refresh(ctx, *workDir, *enhancedFilter, time.Time{}, selectedBudget)
+		results, err := refresh(ctx, *workDir, *enhancedFilter, selectedBudget)
 		return errors.Join(json.NewEncoder(os.Stdout).Encode(results), err, autoErr)
 	default:
 		return fmt.Errorf("unknown localclash-pools command %q", args[0])
 	}
 }
 
-func rebuild(ctx context.Context, input poolcontract.Input, pools []poolcontract.Pool, live *activeRuntime, config []byte, enhancedFilter bool, since time.Time, budgets ...poolprepare.Budget) ([]capability.Result, error) {
-	workDir := live.workDir
-	parent := filepath.Join(workDir, poolcontract.Directory)
-	var results []capability.Result
-	err := runtimesupervision.WithLock(parent, func() error {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		stage, err := os.MkdirTemp(filepath.Dir(workDir), ".pool-probe-")
-		if err != nil {
-			return err
-		}
-		defer os.RemoveAll(stage)
-		opts := poolprepare.Options{CorePath: live.state.LauncherPath, RuntimeDir: workDir, ProbeDir: stage, EnhancedFilter: enhancedFilter, Reader: live.client, Source: poolprepare.SourceSpec{Kind: "mihomo"}}
-		if len(budgets) > 0 {
-			opts.Budget = budgets[0]
-		}
-		var failures error
-		for _, pool := range pools {
-			path := filepath.Join(workDir, pool.Path(input.Revision))
-			opts.Source.WeightGroup = weightGroupFor(config, pool.Provider)
-			opts.Source.HistoryProvider = pool.Provider
-			result, err := poolprepare.Qualify(ctx, pool, input, opts)
-			if err == nil && result.ShouldPublish() {
-				err = publish(ctx, live, pool, path, input, result)
-				result.SnapshotPath = path
-			}
-			if err != nil {
-				failures = errors.Join(failures, fmt.Errorf("%s: %w", pool.Provider, err))
-				continue
-			}
-			results = append(results, result)
-		}
-		return failures
-	})
-	return results, err
+func rebuild(ctx context.Context, input poolcontract.Input, pools []poolcontract.Pool, live *activeRuntime, config []byte, enhancedFilter bool, budgets ...poolprepare.Budget) ([]capability.Result, error) {
+	opts := poolprepare.Options{
+		CorePath: live.state.LauncherPath, RuntimeDir: live.workDir,
+		EnhancedFilter: enhancedFilter, Reader: live.client,
+		Live: &poolprepare.LiveProviders{
+			WeightGroups: weightGroups(config),
+			Publish: func(pool poolcontract.Pool, path string, result capability.Result) error {
+				return publish(ctx, live, pool, path, input, result)
+			},
+		},
+	}
+	if len(budgets) > 0 {
+		opts.Budget = budgets[0]
+	}
+	return poolprepare.Prepare(ctx, input, pools, opts)
 }
 
 func nextRun(now time.Time, period string) (time.Time, error) {
@@ -263,8 +241,7 @@ func schedule(ctx context.Context, workDir, period string, enhancedFilter bool, 
 		if err := writeScheduleStatus(statusPath, status); err != nil {
 			return err
 		}
-		var since time.Time
-		results, err := refresh(ctx, workDir, enhancedFilter, since, budgets...)
+		results, err := refresh(ctx, workDir, enhancedFilter, budgets...)
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}

@@ -16,6 +16,13 @@ import (
 
 const DefaultConcurrency = 16
 
+// LiveProviders binds a running core's history and weight sources to its
+// generation-checked publisher. Offline preparation writes files directly.
+type LiveProviders struct {
+	WeightGroups map[string]string
+	Publish      func(poolcontract.Pool, string, capability.Result) error
+}
+
 type Options struct {
 	CorePath       string
 	RuntimeDir     string
@@ -28,12 +35,16 @@ type Options struct {
 	Reader         JSONReader
 	Transport      TransportFactory
 	ProbeSlots     chan struct{}
+	Live           *LiveProviders
 }
 
 // Prepare publishes each successfully qualified pool and returns its result.
 // Every requested preparation executes fresh communication tests. Previously
 // prepared providers and history are never accepted as this run's evidence.
 func Prepare(ctx context.Context, input poolcontract.Input, pools []poolcontract.Pool, opts Options) ([]capability.Result, error) {
+	if opts.Live != nil && (opts.Reader == nil || opts.Live.Publish == nil) {
+		return nil, errors.New("live pool preparation requires a controller reader and publisher")
+	}
 	parent := filepath.Join(opts.RuntimeDir, poolcontract.Directory)
 	var results []capability.Result
 	err := runtimesupervision.WithLock(parent, func() error {
@@ -65,14 +76,24 @@ func Prepare(ctx context.Context, input poolcontract.Input, pools []poolcontract
 			}
 			probeOpts.ProbeSlots = make(chan struct{}, concurrency)
 		}
+		// Start all service budgets together. Share the probe limit across
+		// services, then publish serially in configuration order.
 		qualifyPreparations(pending, func(pool poolcontract.Pool) (capability.Result, error) {
-			return Qualify(ctx, pool, input, probeOpts)
+			job := probeOpts
+			if opts.Live != nil {
+				job.Source = SourceSpec{Kind: "mihomo", HistoryProvider: pool.Provider, WeightGroup: opts.Live.WeightGroups[pool.Provider]}
+			}
+			return Qualify(ctx, pool, input, job)
 		})
 		var failures error
 		for _, item := range pending {
 			result, err := item.result, item.err
 			if err == nil && result.ShouldPublish() {
-				err = writeProvider(item, input)
+				if opts.Live != nil {
+					err = opts.Live.Publish(item.pool, item.path, result)
+				} else {
+					err = writeProvider(item, input)
+				}
 				result.SnapshotPath = item.path
 			}
 			if err != nil {
