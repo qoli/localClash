@@ -363,7 +363,7 @@ Mihomo 接受的 apply 快照格式。兩者的版本獨立，Mihomo 不讀取�
 必須與發布版本相符。舊核心不接收新欄位，沒有規則的快照保留全額加分。
 支援與否、實際接收的策略版本、持久開關和單次選線的 `applied` 各自獨立。
 
-核心先依出口與協定取得最佳有效證據，再套用本次請求的用途倍率。
+核心先按請求範圍及短期重用情況調整各份證據，再依出口與協定選出最高有效分，最後套用用途倍率。
 候選權重為 `原生權重 × (1 + 有效加分 × 用途倍率)`。例如出口加分 8%，
 下載使用 8%，一般請求使用 4%，通訊使用 2%。發布的 2% 門檻只在縮放前檢查。
 原生候選資格、輪試預算、手動固定、撤銷及到期時間均維持原義。
@@ -380,10 +380,30 @@ Mihomo 接受的 apply 快照格式。兩者的版本獨立，Mihomo 不讀取�
 
 成功回執上的 `request_purpose`、`request_factor`、`request_policy_version` 對應當次請求。
 `effective_points` 已包含倍率。比較同批候選的 `unweighted_first`、`full_reward_first`
-及 `weighted_first` 可分別核對原生排序、全額加分排序和實際倍率排序。
+及 `weighted_first` 可分別核對原生排序、已調整範圍及重用但未縮放用途的排序和實際倍率排序。
 若降權讓原生路徑接手，額外的 `external_reward_observed` 以
 `winner_recheck=request_policy_native` 記錄撥號前的變化，鏈中只有群組。
 這類紀錄沒有選中出口，回放時單列於 `request_policy_native_by_purpose`。
+
+### 未分類證據的重用
+
+核心支援 `supports_evidence_scope` 時，未分類證據在同來源且同主機、僅同主機、
+僅同來源、皆不相同四種情況下，範圍倍率依序為 1、0.75、0.5、0。
+已分類頻寬證據用於 `general`，且已知來源和主機都不同時，範圍倍率為 0.25。
+
+協商 `supports_bandwidth_proof_id` 後，Core 在快照附上 `bandwidth_proof_id`。
+同一份證據跨 revision 延續計數。同一來源對同一目的主機的 `general` 請求，
+若已在過去 30 秒使用該份跨主機未分類證據至少三次，這次額外乘 0.5。
+例如原本 8% 的加分先乘範圍 0.5、重用 0.5、用途 0.5，最後加分 1%。
+只有普通首選建立通道或成功交由替補時才計次。輪試、單純查詢及交回原生選路均不計。
+程序最多保留 4096 筆，換配置或停用時清除。缺少證據 ID 時沿用原先倍率。
+
+`selection_comparison.preferred_evidence.reuse` 記錄同一證據的先前使用次數、
+同來源與用途對同一目的的次數和實際折扣。`weights` 提供同一優先層的候選數、
+原生前兩名差距 `native_lead`、原生第一名和加分勝者的原生權重差 `native_gap`，
+以及兩者在另一種排序中的名次。`before_repeat_first` 保留套用途倍率但不打重用折扣的首位。
+`displaced_evidence` 可用來辨識同一出口改用另一份證據。折扣讓原生路徑接手時，
+`repeat_native_handoffs` 單列撥號前觀測，可能與用途降權接手重疊。
 
 ### 舊相對公式與選路邊界
 
@@ -393,7 +413,18 @@ Mihomo 接受的 apply 快照格式。兩者的版本獨立，Mihomo 不讀取�
 
 有效加分採兩分鐘半衰期，從比較所用最舊速率樣本起計，五分鐘到期。當兩者區間重疊或新樣本顯示優勢消失，舊公式對照分歸零。核心已確認的同範圍劣化立即停用該證據。外部得分只乘在合資格候選的原生權重上，倍率為 1 + 有效加分；試用與加分選擇只服務當次新請求。
 
-Smart 在 apply 快照有效期間，依 Smart 群組及協定計數，換 Host／裝置／上層網站群組不重置輪試預算。沒有下載樣本的服務也可試用，每十個新請求給一個健康替代出口優先撥號的機會。已有一份獨立下載的候選可取得一次確認，其他機會依試用次序輪替。已手動固定的 Smart 群組維持人工選擇。TCP 首選失敗或使用一半剩餘撥號時間後開放原生候選，UDP 沿用封包通道候選重試。`external_reward_selected` 記錄成功建立通道的出口與 alternative_trial、relative_advantage 或 preferred_dial_fallback，實際交付量由 TrafficSample 核對。debug 日誌的 `Relative request` 帶有該範圍的新請求序號與快照 revision，`Relative trial` 和 `Relative trial choice` 可核對輪試當時的合資格出口數、原出口與替代出口。
+Smart 在 apply 快照有效期間，依 Smart 群組及協定計數，換 Host／裝置／上層網站群組不重置輪試預算。沒有下載樣本的服務也可試用，每十個新請求給一個健康替代出口優先撥號的機會。已有一份獨立下載的候選可取得一次確認，其他機會依試用次序輪替。已手動固定的 Smart 群組維持人工選擇。TCP 首選失敗時立即開放原生候選，普通加分等待上限為剩餘撥號時間的一半，UDP 沿用封包通道候選重試。`external_reward_selected` 記錄成功建立通道的出口與 alternative_trial、relative_advantage 或 preferred_dial_fallback，實際交付量由 TrafficSample 核對。debug 日誌的 `Relative request` 帶有該範圍的新請求序號與快照 revision，`Relative trial` 和 `Relative trial choice` 可核對輪試當時的合資格出口數、原出口與替代出口。
+
+TCP 輪試取剩餘撥號時間一半與先行上限的較小值。預設上限為 2000 ms。
+同一配置、Smart 群組及節點取最近 30 分鐘至多 16 筆有完整兩秒先行預算的結果。
+至少 8 筆後，首選競速落敗率達 40% 時降至 1750 ms，達 60% 時降至 1500 ms。
+只計首選交付和 `preferred_race_lost`，明確傳輸錯誤及預算不足的請求不計入。
+縮短後的結果不回填基準，連續三次符合條件的縮短排程有結果後，下一次恢復原上限重測。
+開放替補時首選仍可勝出，原撥號期限不變。
+
+`selection_comparison.tcp_trial_wait` 記錄基準筆數、落敗數、是否重測、上限和排程等待時間。
+`exploration.tcp.tcp_trial_wait_by_cap_ms` 按上限匯總實際選路耗時和預算不足的筆數。
+提前啟動替補的時間不等於節省的連線時間。
 
 預設自動選擇的地區倍率自香港起依序為 1.05、1.04、1.03、1.02、1.01、1.00。模板以 policy-priority-sort-only 告知 Smart 僅用地區做排序，其他含顯式分層偏好的群組使用自己的設定。
 
@@ -411,7 +442,8 @@ Core 在 apply 快照取得 controller 正確身份與 revision 確認後，產�
 `in_snapshot` 區分實際發佈條目與未合資格的診斷列。未確認或拒收的快照不記為已發布。
 新版以 `scoring_model` 區別正式分數和舊比較資料。有合格帶寬證據時，
 `bandwidth` 單獨保存窗口數、實收量、時間、速率、可信度、相對增幅、事件 ID 和發布門檻。
-這些欄位只進入本機稽核，不進入 Mihomo PUT。無對手的正分和跌破門檻的證據也會保存。
+完整稽核保存在本機。支援證據 ID 的 Mihomo 另收取同一份證據的識別碼。
+無對手的正分和跌破門檻的證據也會保存。
 缺乏合格證據時，保留舊比較可供解釋零分，以及退出有證據狀態的轉移；持續沒有證據的中性列不逐輪複製。
 發布狀態的 `decision_entries_without_comparisons` 記錄該輪未輸出的列數。
 
@@ -474,6 +506,15 @@ localclash logs replay-rewards --archive-dir /path/to/offline-archive-copy --eve
 `lookback_only` 列不混入區間內快照的變分計數。`complete_audit_snapshots`／
 `incomplete_audit_snapshots` 以實際見到的摘要對帳，沒有摘要的完整 entry 另列，
 不能宣稱整個觀測期間的所有發布都已覆蓋。
+
+`selection_groups` 重用已分配的流量窗口，分別列出全部普通加分成功回執和改選子集。
+`by_proof` 以已確認套用、稽核完整的快照關聯獨立證據，缺資料的回執計入
+`ungrouped_receipts`。`by_request` 按同一流量範圍合併相鄰不足 30 秒的回執，
+遇日誌缺口另起一組。每組在每個時距只計一次，部分回執未知的組別另計
+`mixed_known_and_unknown`。兩個角度的流量不可相加。使用 `--events` 可查看每份
+證據的請求分組與回退數。回退時僅記錄原首選的使用，替補流量不歸入該證據。
+`ordinary_dials` 的 `rank_influence` 匯總可比較的候選權重、折扣及首位變化。
+舊回執缺少這些觀測時不推斷替代排名或實際收益。
 
 舊封存沒有決策證據時，預設只回報缺口，不自動換算。明確要求重建舊相對公式時才使用下列命令。
 

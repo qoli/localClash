@@ -127,6 +127,18 @@ func TestMaintainedRewardDialReceipts(t *testing.T) {
 	if result.SelectionOutcomes.AppliedReceipts != 2 || len(result.OrdinaryFallbacks) != 9 {
 		t.Fatal("unexpected ordinary attribution")
 	}
+	for network, n := range map[string]int{"tcp": 6, "udp": 5} {
+		i := result.OrdinaryDials[network].Influence
+		if i == nil || i.WeightSamples != n || i.RankChanges != n || i.ReuseSamples != n ||
+			i.MaxNativeRank != 2 || i.MeanNativeGap <= 0 || i.LeadSamples != n || i.MeanNativeLead != i.MeanNativeGap || i.Discounted != 0 {
+			t.Fatalf("%s producer influence: %+v", network, i)
+		}
+	}
+	wait := result.Exploration["tcp"].TCPWaits[2000]
+	if wait == nil || wait.Selections != 6 || wait.BudgetLimited != 6 || wait.RaceLosses != 1 ||
+		len(result.Exploration["udp"].TCPWaits) != 0 {
+		t.Fatalf("producer wait: %+v", wait)
+	}
 	for _, e := range result.OrdinaryFallbacks {
 		a := e.ExternalReward
 		p := a.SelectionComparison.PreferredEvidence

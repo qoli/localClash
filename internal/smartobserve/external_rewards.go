@@ -192,6 +192,11 @@ func (a *AdviceEngine) update(dir string, now time.Time, controller *smartextern
 					kind = "known_bandwidth"
 				}
 				candidates[i].EvidenceKind = kind
+				// The profile ID can outlive a delivery. Only send the
+				// immutable audit ID to controllers that accept this field.
+				if controller.SupportsProofID {
+					candidates[i].ProofID = candidates[i].Evidence.ID
+				}
 			}
 		}
 	}

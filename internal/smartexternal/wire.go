@@ -21,6 +21,7 @@ type Identity struct {
 }
 
 type Entry struct {
+	ProofID          string    `json:"bandwidth_proof_id,omitempty"`
 	EvidenceKind     string    `json:"evidence_kind,omitempty"`
 	ConfirmationFlow uint64    `json:"confirmation_flow,omitempty"`
 	ID               string    `json:"id"`
@@ -73,6 +74,7 @@ type EvaluatedEntry struct {
 }
 
 type Status struct {
+	SupportsProofID       bool   `json:"supports_bandwidth_proof_id,omitempty"`
 	SupportsEvidenceScope bool   `json:"supports_evidence_scope,omitempty"`
 	SnapshotMode          string `json:"snapshot_mode,omitempty"`
 	SchemaVersion         int    `json:"schema_version"`
@@ -107,17 +109,58 @@ func Invalidated(e Entry, r Revocation, now time.Time) bool {
 // PreferredEvidence describes the original preference, even if another
 // exit won the dial. Never attach source IPs or evidence hosts to a receipt.
 type PreferredEvidence struct {
-	EntryID         string  `json:"entry_id"`
-	Kind            string  `json:"kind"`
-	SameSource      bool    `json:"same_source"`
-	SameHost        bool    `json:"same_host"`
-	ScopeFactor     float64 `json:"scope_factor"`
-	EffectivePoints float64 `json:"effective_points"`
+	Reuse           *ProofReuse `json:"reuse,omitempty"`
+	EntryID         string      `json:"entry_id"`
+	Kind            string      `json:"kind"`
+	SameSource      bool        `json:"same_source"`
+	SameHost        bool        `json:"same_host"`
+	ScopeFactor     float64     `json:"scope_factor"`
+	EffectivePoints float64     `json:"effective_points"`
+}
+
+// ProofReuse counts delivered ordinary preferences in the preceding 30s.
+// DestinationUses also requires the same source, purpose and destination.
+type ProofReuse struct {
+	ProofID         string  `json:"proof_id"`
+	Uses            int     `json:"prior_uses_30s"`
+	DestinationUses int     `json:"prior_destination_uses_30s"`
+	Factor          float64 `json:"factor"`
+}
+
+// RankWeights compares the same eligible policy tier before dialing. Ranks
+// are one-based, with the original order breaking ties in both rankings.
+type RankWeights struct {
+	Candidates              int                `json:"candidates"`
+	NativeFirst             float64            `json:"native_first_weight"`
+	NativeSecond            *float64           `json:"native_second_weight,omitempty"`
+	NativeLead              *float64           `json:"native_lead,omitempty"`
+	NativeFirstScore        float64            `json:"native_first_score"`
+	WeightedFirstNative     float64            `json:"weighted_first_native_weight"`
+	NativeGap               float64            `json:"native_gap"`
+	WeightedFirstScore      float64            `json:"weighted_first_score"`
+	WeightedFirstNativeRank int                `json:"weighted_first_native_rank"`
+	NativeFirstWeightedRank int                `json:"native_first_weighted_rank"`
+	BeforeRepeatFirst       string             `json:"before_repeat_first"`
+	BeforeRepeatNative      float64            `json:"before_repeat_native_weight"`
+	BeforeRepeatScore       float64            `json:"before_repeat_score"`
+	DisplacedEvidence       *PreferredEvidence `json:"displaced_evidence,omitempty"`
+}
+
+// TCPTrialWait describes the schedule chosen before dialing, not the
+// measured time at which a fallback started.
+type TCPTrialWait struct {
+	Samples     int   `json:"samples"`
+	RaceLosses  int   `json:"race_losses"`
+	Recheck     bool  `json:"recheck"`
+	CapMS       int64 `json:"cap_ms"`
+	HeadStartMS int64 `json:"head_start_ms"`
 }
 
 // SelectionComparison describes one decision using the candidates and cache
 // already inspected for this request. Rankings are pre-dial preferences.
 type SelectionComparison struct {
+	Weights *RankWeights  `json:"weights,omitempty"`
+	TCPWait *TCPTrialWait `json:"tcp_trial_wait,omitempty"`
 	// UDPPreferredID is the first choice after deprioritization.
 	UDPFirstBeforeID  string             `json:"udp_first_before_id,omitempty"`
 	UDPPreferredID    string             `json:"udp_preferred_id,omitempty"`

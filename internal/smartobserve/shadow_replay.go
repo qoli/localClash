@@ -158,6 +158,10 @@ func ReplayQuality(archive, inputsDir string, options ShadowReplayOptions) (Shad
 		out.RecordedReference.Rows = nil
 		out.RecordedReference.AuditSnapshots = nil
 		out.RecordedReference.SelectionOutcomes.Rows = nil
+		out.RecordedReference.OrdinaryFallbacks = nil
+		if g := out.RecordedReference.SelectionGroups; g != nil {
+			g.Proofs = nil
+		}
 	}
 	return out, err
 }

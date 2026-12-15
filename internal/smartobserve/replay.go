@@ -39,8 +39,10 @@ type ReplayRow struct {
 }
 
 type ReplayResult struct {
-	PublishedCoverage *PublishedCoverage    `json:"published_bandwidth_coverage,omitempty"`
-	OrdinaryDials     map[string]*DialStats `json:"ordinary_dials,omitempty"`
+	RepeatNativeHandoffs int                   `json:"repeat_native_handoffs,omitempty"`
+	SelectionGroups      *SelectionGroups      `json:"selection_groups,omitempty"`
+	PublishedCoverage    *PublishedCoverage    `json:"published_bandwidth_coverage,omitempty"`
+	OrdinaryDials        map[string]*DialStats `json:"ordinary_dials,omitempty"`
 	// Fallbacks have the actual exit's entry ID, which may be empty. Do not
 	// require a join to its reward decision to expose the preferred proof.
 	OrdinaryFallbacks []Event               `json:"ordinary_fallbacks,omitempty"`
@@ -252,17 +254,23 @@ func replayRewards(dir, servicesDir string, options ReplayOptions, outcomeTraffi
 		}
 		// A native handoff is a ranking observation without a selected exit.
 		// It cannot be joined to traffic or counted as an applied receipt.
-		if e.Event == "external_reward_observed" && inRange(e.At) && isRequestPolicyHandoff(*e) && !seenNative[e.ID] {
-			seenNative[e.ID] = true
-			if out.RequestPolicyNative == nil {
-				out.RequestPolicyNative = map[string]int{}
+		if e.Event == "external_reward_observed" && inRange(e.At) && !seenNative[e.ID] {
+			if repeatNativeHandoff(*e) {
+				seenNative[e.ID] = true
+				out.RepeatNativeHandoffs++
 			}
-			out.RequestPolicyNative[e.ExternalReward.RequestPurpose]++
+			if isRequestPolicyHandoff(*e) {
+				seenNative[e.ID] = true
+				if out.RequestPolicyNative == nil {
+					out.RequestPolicyNative = map[string]int{}
+				}
+				out.RequestPolicyNative[e.ExternalReward.RequestPurpose]++
+			}
 		}
 		if e.ExternalReward != nil && e.Event == "external_reward_selected" && inRange(e.At) {
 			out.SelectedReceipts++
 			trials.add(*e, false)
-			ordinary.add(*e, options.IncludeRows)
+			ordinary.add(*e, true)
 			key := decisionKey(smartexternal.Identity{RuntimeID: e.RuntimeID, ConfigurationID: e.ConfigurationID, CoreVersion: e.CoreVersion}, e.ExternalReward.Revision, e.ExternalReward.EntryID)
 			receipts[key] = append(receipts[key], *e)
 			if c := e.ExternalReward.SelectionComparison; c != nil && c.RankChanged {
@@ -289,7 +297,9 @@ func replayRewards(dir, servicesDir string, options ReplayOptions, outcomeTraffi
 	}
 	out.Exploration = trials.finish()
 	out.OrdinaryDials = ordinary.finish()
-	out.OrdinaryFallbacks = ordinary.fallbacks
+	if options.IncludeRows {
+		out.OrdinaryFallbacks = ordinary.fallbacks
+	}
 	selections := appliedSelectionReceipts(applied)
 	outcomes := newSelectionOutcomeCollector(selections, len(applied)-len(selections), gaps, archiveEnd, options.Until)
 	if readTraffic {
@@ -339,6 +349,7 @@ func replayRewards(dir, servicesDir string, options ReplayOptions, outcomeTraffi
 	coverage := replaySnapshotCoverage(manifests, decisions, complete)
 	if !options.Reconstruct {
 		out.PublishedCoverage = publishedCoverage(coverage, complete, options)
+		out.SelectionGroups = outcomes.groups(selections, ordinary.fallbacks, publishedProofIndex(complete, coverage), options.IncludeRows)
 	}
 	if options.CompareCoverage {
 		resolver, err := loadServiceResolver(servicesDir)

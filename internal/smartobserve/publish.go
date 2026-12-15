@@ -184,6 +184,9 @@ func acknowledgeRewardSnapshot(response mihomoapi.Response, snapshot smartextern
 	if !ack.SupportsEvidenceScope && slices.ContainsFunc(snapshot.Entries, func(e smartexternal.Entry) bool { return e.EvidenceKind != "" }) {
 		return ack, errors.New("external reward controller did not acknowledge scoped evidence support")
 	}
+	if !ack.SupportsProofID && slices.ContainsFunc(snapshot.Entries, func(e smartexternal.Entry) bool { return e.ProofID != "" }) {
+		return ack, errors.New("external reward controller did not acknowledge bandwidth proof IDs")
+	}
 	var policyVersion string
 	if snapshot.RequestPolicy != nil {
 		policyVersion = snapshot.RequestPolicy.Version

@@ -128,8 +128,9 @@ func TestUnclassifiedRequiresPurposeAndScopeSupport(t *testing.T) {
 	putStoredEvents(t, dir, e)
 	engine := new(AdviceEngine)
 	status := smartexternal.Status{Identity: smartexternal.Identity{CoreVersion: e.CoreVersion, RuntimeID: e.Traffic.RuntimeID, ConfigurationID: e.Traffic.ConfigurationID}}
-	for _, flags := range [][2]bool{{false, false}, {true, false}, {false, true}, {true, true}, {true, false}} {
+	for _, flags := range [][3]bool{{}, {true, false, true}, {false, true, true}, {true, true, false}, {true, true, true}, {true, true, false}, {true, false, false}} {
 		status.SupportsRequestPolicy, status.SupportsEvidenceScope = flags[0], flags[1]
+		status.SupportsProofID = flags[2]
 		supported := flags[0] && flags[1]
 		a, err := engine.UpdateForController(dir, e.ReceivedAt, status)
 		if err != nil || len(a.BandwidthRows) != 1 {
@@ -147,6 +148,10 @@ func TestUnclassifiedRequiresPurposeAndScopeSupport(t *testing.T) {
 			raw, err := json.Marshal(snapshot)
 			if err != nil || len(snapshot.Entries) != 1 || snapshot.Entries[0].EvidenceKind != unclassifiedSustained || strings.Contains(string(raw), "qualification") {
 				t.Fatal("audit leaked into snapshot")
+			}
+			if got := snapshot.Entries[0].ProofID; flags[2] && (got == "" || got != row.Bandwidth.ProofID) ||
+				!flags[2] && (got != "" || strings.Contains(string(raw), "bandwidth_proof_id")) {
+				t.Fatal("proof ID must match the audit and be negotiated independently")
 			}
 		}
 	}

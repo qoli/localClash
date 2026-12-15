@@ -94,6 +94,12 @@ func TestReplaySelectionOutcomesUseFullScopeAndDoNotReuseWindows(t *testing.T) {
 		t.Fatal(err)
 	}
 	r := got.SelectionOutcomes
+	g := got.SelectionGroups
+	if g == nil || g.All.ByRequest.Groups != 1 || g.All.ByRequest.Largest != 2 ||
+		g.All.ByProof.Unmatched != 2 || g.RankChanged.ByRequest.Groups != 1 ||
+		*g.All.ByRequest.Horizons[0].DownloadBytes != 120 || *g.All.ByRequest.Horizons[1].DownloadBytes != 360 {
+		t.Fatalf("grouping reused intervals or treated old receipts as proof: %+v", g)
+	}
 	if r.AppliedReceipts != 2 || r.DuplicateReceipts != 1 || r.IncompleteBatches != 0 || len(r.Rows) != 2 {
 		t.Fatalf("wrong applied receipt or batch count: %+v", r)
 	}

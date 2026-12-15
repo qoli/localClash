@@ -244,4 +244,12 @@ func TestRequestPolicyAcknowledgement(t *testing.T) {
 	if _, err := acknowledgeRewardSnapshot(mihomoapi.Response{JSON: ack}, snapshot); err != nil {
 		t.Fatal(err)
 	}
+	snapshot.Entries[0].ProofID = digest("proof")
+	if _, err := acknowledgeRewardSnapshot(mihomoapi.Response{JSON: ack}, snapshot); err == nil {
+		t.Fatal("accepted missing proof ID support")
+	}
+	ack.SupportsProofID = true
+	if _, err := acknowledgeRewardSnapshot(mihomoapi.Response{JSON: ack}, snapshot); err != nil {
+		t.Fatal(err)
+	}
 }

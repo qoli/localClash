@@ -6,6 +6,8 @@ import "slices"
 // Only selections with a recorded winner have receipts. A fallback is an
 // alternate winner, not necessarily a failure of the first dial.
 type DialStats struct {
+	Influence *RankInfluence          `json:"rank_influence,omitempty"`
+	TCPWaits  map[int64]*TCPWaitStats `json:"tcp_trial_wait_by_cap_ms,omitempty"`
 	// Conditional on a delivered channel. Requests with no winner have no receipt.
 	RankChanged                    *RankDialStats    `json:"rank_changed,omitempty"`
 	RankUnchanged                  *RankDialStats    `json:"rank_unchanged,omitempty"`
@@ -135,6 +137,12 @@ func (t *dialCollector) add(e Event, includeRows bool) {
 	t.seen[key] = true
 	s.Selections++
 	if t.ordinary {
+		if c.Weights != nil || c.PreferredEvidence != nil && c.PreferredEvidence.Reuse != nil {
+			if s.Influence == nil {
+				s.Influence = new(RankInfluence)
+			}
+			s.Influence.add(c)
+		}
 		bucket := &s.RankUnchanged
 		if c.RankChanged {
 			bucket = &s.RankChanged
@@ -148,6 +156,8 @@ func (t *dialCollector) add(e Event, includeRows bool) {
 			b.PreferredWins++
 		}
 		b.Elapsed.add(c.SelectionElapsedMS)
+	} else if e.Network == "tcp" {
+		s.addTCPWait(c, fallback)
 	} else if e.Network == "udp" {
 		if c.UDPPreferredID != "" && c.UDPWinnerID != "" {
 			s.UDPIdentified++
@@ -196,6 +206,10 @@ func (t *dialCollector) finish() map[string]*DialStats {
 		t.protocols["udp"].UDPLatency = summarizeUDPLatency(t.udp)
 	}
 	for _, s := range t.protocols {
+		for _, w := range s.TCPWaits {
+			w.HeadStart.finish()
+			w.Elapsed.finish()
+		}
 		for _, b := range []*RankDialStats{s.RankChanged, s.RankUnchanged} {
 			if b != nil {
 				b.PreferredShare = float64(b.PreferredWins) / float64(b.Selections)
