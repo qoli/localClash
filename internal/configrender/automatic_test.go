@@ -28,7 +28,7 @@ func TestSmartAutomaticProjectionAndMetaRoundTrip(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	const supported = "smart-ud7c67333617e-pb55facfc4ffd"
+	const supported = "smart-ud7c67333617e-pcba9399b0557"
 	const older = "smart-ud7c67333617e-p48ef9b33d8c4"
 	const auto = poolcontract.AutomaticGroup
 	const manual = "🎯 手动选择"
@@ -84,8 +84,14 @@ func TestSmartAutomaticProjectionAndMetaRoundTrip(t *testing.T) {
 	assertBase(render("smart"), "smart", full)
 	writeCore(core, older)
 	assertBase(render("smart"), "smart", full)
+	writeCore(core, "smart-ud7c67333617e-pcba9399b0557-extra")
+	assertBase(render("smart"), "smart", full)
 	writeCore(core, supported)
 	doc := render("smart")
+	writeCore(core, "smart-ud7c67333617e-pb55facfc4ffd")
+	if got := render("smart"); !reflect.DeepEqual(got, doc) {
+		t.Fatal("previously verified Smart fallback projection changed")
+	}
 	main := proxyGroupFromConfig(t, doc, auto)
 	backup := proxyGroupFromConfig(t, doc, poolcontract.FullGroup)
 	if main["proxies"] != nil || !slices.Equal(testStringSlice(main["use"]), []string{poolcontract.Automatic().Provider}) ||

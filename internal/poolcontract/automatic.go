@@ -37,7 +37,14 @@ func SupportsFallback(version string) bool {
 	if len(fields) >= 3 && fields[0] == "Mihomo" && fields[1] == "Meta" {
 		fields = fields[2:]
 	}
-	return len(fields) > 0 && fields[0] == "smart-ud7c67333617e-pb55facfc4ffd"
+	if len(fields) == 0 {
+		return false
+	}
+	switch fields[0] {
+	case "smart-ud7c67333617e-pb55facfc4ffd", "smart-ud7c67333617e-pcba9399b0557":
+		return true
+	}
+	return false
 }
 
 // AutomaticInput recognizes only our generated provider. The retired DoH pool
