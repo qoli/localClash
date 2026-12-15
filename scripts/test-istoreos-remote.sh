@@ -22,6 +22,7 @@ for arg in "$@"; do
 		exit 0
 	fi
 done
+case "$*" in *'sh -s -- wan-router') cat >/dev/null; exit 44 ;; esac
 bash -c "${!#}"
 EOF
 cat > "$tmp_dir/bin/qemu-system-x86_64" <<'EOF'
@@ -38,10 +39,25 @@ export PATH="$tmp_dir/bin:$PATH"
 runner="$repo_root/scripts/istoreos-test-env.sh"
 
 "$runner" start > "$tmp_dir/start.out"
-grep -Fq 'remote-host:start' "$tmp_dir/start.out"
+grep -Fxq 'remote-host:start-wg' "$tmp_dir/start.out"
 grep -Fq '127.0.0.1:18089:127.0.0.1:18089' "$MOCK_SSH_TRACE"
 grep -Fq '127.0.0.1:12223:127.0.0.1:12223' "$MOCK_SSH_TRACE"
 grep -Fq 'ExitOnForwardFailure=yes' "$MOCK_SSH_TRACE"
+
+"$runner" bootstrap > "$tmp_dir/bootstrap.out"
+grep -Fxq 'remote-host:bootstrap' "$tmp_dir/bootstrap.out"
+if grep -q 'remote-host:wait' "$tmp_dir/bootstrap.out"; then
+	printf 'bootstrap must allow console setup before LuCI is reachable\n' >&2; exit 1
+fi
+"$runner" wan-install > "$tmp_dir/install.out"
+grep -Fxq 'remote-host:wait' "$tmp_dir/install.out"
+grep -Fxq 'remote-host:wan-install' "$tmp_dir/install.out"
+for command in wait wan-check; do
+	if "$runner" "$command" > "$tmp_dir/not-ready.out" 2>&1; then
+		printf 'missing upstream WAN unexpectedly passed %s\n' "$command" >&2; exit 1
+	fi
+	grep -Fq 'WireGuard WAN not verified' "$tmp_dir/not-ready.out"
+done
 
 if MOCK_FAIL_SSH=1 "$runner" start > "$tmp_dir/ssh-fail.out" 2>&1; then
 	printf 'unreachable remote host unexpectedly succeeded\n' >&2; exit 1

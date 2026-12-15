@@ -13,6 +13,7 @@ commands:
 
 The subscription configuration is streamed directly from router SSH to guest
 SSH. It is never written to a host file or printed by this script.
+Both commands first verify the WireGuard WAN and upstream LocalClash bypass.
 
 Environment:
   LOCALCLASH_ROUTER_SSH             default root@192.168.6.1
@@ -52,7 +53,8 @@ guest_ssh_port="${LOCALCLASH_ISTOREOS_SSH_PORT:-12223}"
 guest_workdir="${LOCALCLASH_ISTOREOS_WORKDIR:-/root/localclash}"
 guest_core="${LOCALCLASH_ISTOREOS_CORE:-/usr/local/bin/localclash}"
 guest_helper="${LOCALCLASH_ISTOREOS_HELPER:-/usr/libexec/rpcd/localclash}"
-guest_known_hosts="${LOCALCLASH_ISTOREOS_KNOWN_HOSTS:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/.runtime/istoreos-qemu/known_hosts}"
+guest_state="${LOCALCLASH_ISTOREOS_STATE_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/.runtime/istoreos-qemu}"
+guest_known_hosts="${LOCALCLASH_ISTOREOS_KNOWN_HOSTS:-$guest_state/known_hosts}"
 ssh_connect_timeout="${LOCALCLASH_SSH_CONNECT_TIMEOUT:-8}"
 ssh_log_level="${LOCALCLASH_SSH_LOG_LEVEL:-ERROR}"
 router_subscription="${router_workdir}/localclash-subscriptions.json"
@@ -129,8 +131,10 @@ assert_update_ready() {
 }
 
 case "${1:-}" in
-	subscription-sync) subscription_sync ;;
-	assert-update-ready) assert_update_ready ;;
+	subscription-sync|assert-update-ready)
+		bash "$(dirname "${BASH_SOURCE[0]}")/istoreos-wan-check.sh"
+		if [ "$1" = subscription-sync ]; then subscription_sync; else assert_update_ready; fi
+		;;
 	-h | --help | help) usage ;;
 	*) usage >&2; exit 2 ;;
 esac

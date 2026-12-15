@@ -24,8 +24,10 @@ overlay_path="${runtime_dir}/istoreos-test.qcow2"
 pid_path="${runtime_dir}/qemu.pid"
 monitor_path="${runtime_dir}/qemu-monitor.sock"
 serial_path="${runtime_dir}/serial-console.sock"
+lan_path="${runtime_dir}/lan-client.sock"
 qemu_log_path="${runtime_dir}/qemu.log"
 known_hosts_path="${runtime_dir}/known_hosts"
+wan_stamp="${runtime_dir}/wireguard/provisioned"
 
 luci_port="${LOCALCLASH_ISTOREOS_LUCI_PORT:-18089}"
 ssh_port="${LOCALCLASH_ISTOREOS_SSH_PORT:-12223}"
@@ -48,7 +50,9 @@ usage: scripts/istoreos-qemu-host.sh <command>
 
 commands:
   prepare   Prepare the pinned firmware and the shared router's writable disk
-  start     Start or reuse the single persistent iStoreOS router VM
+  start     Start or reuse the provisioned WireGuard router
+  bootstrap Start with isolated NICs for management and WAN provisioning
+  wan-install  Provision the isolated router from its private iMac profile
   wait      Wait until the LuCI HTTP endpoint answers
   status    Show the VM process and local endpoints
   console   Attach to the iStoreOS serial console (exit with Ctrl-C)
@@ -62,6 +66,7 @@ Local endpoints:
   Controller: http://127.0.0.1:${controller_port}/
   VNC:        vnc://127.0.0.1:$((5900 + vnc_display))
   DNS oracle: 127.0.0.1:${dns_port} (UDP/TCP on this host)
+  Native LAN: ${lan_path} (Ethernet, normal boot only)
 
 The single router environment stays under (per-run clones are not supported):
   ${runtime_dir}
@@ -77,7 +82,7 @@ need_command() {
 
 sha256_file() {
 	if command -v shasum >/dev/null 2>&1; then
-		shasum -a 256 "$1" | awk '{print $1}'
+		LC_ALL=C shasum -a 256 "$1" | awk '{print $1}'
 	else
 		sha256sum "$1" | awk '{print $1}'
 	fi
@@ -148,16 +153,70 @@ prepare() {
 	"$qemu_img" info --backing-chain "$overlay_path"
 }
 
+wan_identity() {
+	local profile="${runtime_dir}/wireguard/client.conf"
+	[ -f "$profile" ] && [ ! -L "$profile" ] && [ -f "$overlay_path" ] || return 1
+	# A new overlay (including reset) or a changed profile requires provisioning.
+	printf 'wireguard-with-lan-port-v1\n'
+	stat -f '%i:%B' "$overlay_path" || return 1
+	sha256_file "$profile"
+}
+
+isolated() {
+	local pid
+	pid="$(read_pid)" || return 1
+	case "$(ps -ww -p "$pid" -o command=)" in
+		*"$overlay_path"*'user,id=wan,restrict=on,'*'user,id=lan,restrict=on,'*) return 0 ;;
+		*) return 1 ;;
+	esac
+}
+
+install_wan() {
+	local identity result
+	is_running && isolated || { printf 'WAN setup requires an isolated bootstrap.\n' >&2; return 1; }
+	umask 077
+	rm -f "$wan_stamp"
+	identity="$(wan_identity)"
+	# The controller streams the installer, never the private profile.
+	result="$(bash -s -- "$runtime_dir" "$ssh_port")"
+	[ "$result" = guest-wan-installed ] || { printf 'Incomplete WAN installation.\n' >&2; return 1; }
+	is_running && isolated && [ "$identity" = "$(wan_identity)" ] || {
+		printf 'VM or profile changed during WAN setup.\n' >&2; return 1
+	}
+	printf '%s\n' "$identity" > "${wan_stamp}.tmp"
+	mv "${wan_stamp}.tmp" "$wan_stamp"
+	printf 'WireGuard WAN provisioned. Stop the isolated VM, then run start and wait.\n'
+}
+
 start() {
+	local restrict=off identity
+	if [ "$1" = bootstrap ]; then
+		restrict=on
+	elif ! identity="$(wan_identity)" || [ ! -s "$wan_stamp" ] || [ "$identity" != "$(cat "$wan_stamp")" ]; then
+		printf 'WireGuard WAN has not been provisioned for this disk and profile. Use bootstrap and wan-install first.\n' >&2
+		return 1
+	fi
 	need_command "$qemu_system"
 	is_running && {
+		if isolated; then
+			[ "$restrict" = on ] || { printf 'Stop the isolated VM before start.\n' >&2; return 1; }
+		else
+			[ "$restrict" = off ] || { printf 'Stop the running VM before bootstrap.\n' >&2; return 1; }
+		fi
 		printf 'iStoreOS VM is already running (pid %s)\n' "$(read_pid)"
 		return 0
 	}
 	[ -f "$overlay_path" ] || prepare
-	rm -f "$pid_path" "$monitor_path"
+	umask 077
+	rm -f "$pid_path" "$monitor_path" "$lan_path"
 	: > "$qemu_log_path"
 
+	# Management slirp stays restricted. Give the peer its own br-lan port:
+	# a QEMU hub also feeds the peer's unicast TCP sessions to slirp.
+	local lan="user,id=lan,restrict=on,ipv6=off,net=192.168.101.0/24,host=192.168.101.2,dhcpstart=192.168.101.100"
+	lan+=",hostfwd=tcp:127.0.0.1:${luci_port}-192.168.101.1:80,hostfwd=tcp:127.0.0.1:${ssh_port}-192.168.101.1:22"
+	lan+=",hostfwd=tcp:127.0.0.1:${mcp_port}-192.168.101.1:8765,hostfwd=tcp:127.0.0.1:${controller_port}-192.168.101.1:9090"
+	lan+=",hostfwd=udp:127.0.0.1:${dns_port}-192.168.101.1:53,hostfwd=tcp:127.0.0.1:${dns_port}-192.168.101.1:53"
 	# Match UTM 5.0.9's Intel HVF defaults: x2APIC interrupt remapping
 	# avoids APIC MMIO exits holding QEMU's global lock; keep guest RAM resident.
 	# CPU model/flags remain machine-local (the iMac profile uses Haswell).
@@ -168,9 +227,9 @@ start() {
 		-smp 2 \
 		-m 2048 \
 		-drive "file=${overlay_path},format=qcow2,if=ide,index=0,media=disk" \
-		-netdev user,id=wan,net=10.0.2.0/24,host=10.0.2.2,dhcpstart=10.0.2.15 \
+		-netdev "user,id=wan,restrict=${restrict},ipv6=off,net=10.0.2.0/24,host=10.0.2.2,dhcpstart=10.0.2.15" \
 		-device virtio-net-pci,netdev=wan,mac=02:16:3e:1a:b3:20 \
-		-netdev "user,id=lan,net=192.168.101.0/24,host=192.168.101.2,dhcpstart=192.168.101.100,hostfwd=tcp:127.0.0.1:${luci_port}-192.168.101.1:80,hostfwd=tcp:127.0.0.1:${ssh_port}-192.168.101.1:22,hostfwd=tcp:127.0.0.1:${mcp_port}-192.168.101.1:8765,hostfwd=tcp:127.0.0.1:${controller_port}-192.168.101.1:9090,hostfwd=udp:127.0.0.1:${dns_port}-192.168.101.1:53,hostfwd=tcp:127.0.0.1:${dns_port}-192.168.101.1:53" \
+		-netdev "$lan" \
 		-device virtio-net-pci,netdev=lan,mac=02:16:3e:1a:b3:21 \
 		-serial "unix:${serial_path},server=on,wait=off" \
 		-monitor "unix:${monitor_path},server=on,wait=off" \
@@ -180,6 +239,12 @@ start() {
 		-pidfile "$pid_path" \
 		-D "$qemu_log_path"
 	)
+	if [ "$restrict" = off ]; then
+		qemu_args+=(
+			-netdev "stream,id=lan-peer,server=on,addr.type=unix,addr.path=${lan_path}"
+			-device virtio-net-pci,netdev=lan-peer,mac=02:16:3e:1a:b3:22
+		)
+	fi
 	if [ "$accelerator" = hvf ]; then
 		qemu_args+=(-device intel-iommu,intremap=on,eim=on,dma-translation=off)
 		qemu_args+=(-overcommit mem-lock=on)
@@ -211,6 +276,7 @@ wait_ready() {
 status() {
 	if is_running; then
 		printf 'state: running (pid %s)\n' "$(read_pid)"
+		if isolated; then printf 'network: isolated bootstrap\n'; else printf 'network: run wan-check to verify WireGuard\n'; fi
 	else
 		printf 'state: stopped\n'
 	fi
@@ -223,6 +289,7 @@ status() {
 	printf 'Controller: http://127.0.0.1:%s/\n' "$controller_port"
 	printf 'VNC: vnc://127.0.0.1:%s\n' "$((5900 + vnc_display))"
 	printf 'DNS oracle: 127.0.0.1:%s (UDP/TCP on this host)\n' "$dns_port"
+	if [ -S "$lan_path" ] && is_running; then printf 'Native LAN: %s\n' "$lan_path"; fi
 }
 
 console() {
@@ -267,7 +334,7 @@ stop() {
 		printf 'VM did not stop after 30 seconds; leaving pid %s running\n' "$pid" >&2
 		exit 1
 	fi
-	rm -f "$pid_path" "$monitor_path"
+	rm -f "$pid_path" "$monitor_path" "$lan_path"
 	printf 'Stopped iStoreOS VM\n'
 }
 
@@ -275,14 +342,15 @@ reset_overlay() {
 	stop
 	[ -f "$base_path" ] || prepare
 	rm -f "$overlay_path"
-	rm -f "$known_hosts_path"
+	rm -f "$known_hosts_path" "$wan_stamp"
 	(cd "$runtime_dir" && "$qemu_img" create -f qcow2 -F raw -b istoreos-base.img "$overlay_path")
 	printf 'Reset writable overlay; immutable firmware base was preserved\n'
 }
 
 case "${1:-}" in
 	prepare) prepare ;;
-	start) start ;;
+	start|start-wg|bootstrap) start "$1" ;;
+	wan-install) install_wan ;;
 	wait) wait_ready ;;
 	status) status ;;
 	console) console ;;

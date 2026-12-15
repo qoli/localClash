@@ -76,7 +76,8 @@ UTM 5.0.9 的 interrupt-remapping IOMMU（不啟用 DMA translation）及 memory
 
 管理 LAN 固定為 `192.168.101.1/24`，Mac Studio 的 LuCI／SSH 入口仍為
 `127.0.0.1:18089`／`12223`，透過 VM 腳本管理的 SSH tunnel 連至 iMac loopback。
-`start`／`wait` 會接通轉發；只需恢復管理連線時使用 `tunnel`。
+`start` 會接通轉發。每次驗收先執行 `wait`，同時確認管理入口和 WireGuard WAN。
+只需恢復管理連線時使用 `tunnel`。
 MCP／Controller／VNC 同樣只經 loopback 轉發。管理轉發不提供 LAN client、DNS 或 UDP 的資料面。
 DNS 專用的 UDP／TCP `15353` 只綁定 iMac loopback，轉發至 guest LAN 的 `53`；
 可由 iMac 原生 client 驗證 guest DNS 回應，不能據此宣稱完整 LAN 透明接管已驗收。
@@ -86,14 +87,66 @@ iMac 原生 guest SSH 使用宿主 `.runtime/istoreos-qemu/id_ed25519` 的專用
 實際 listener 核對。不要繞經 Mac Studio 的雙重反向轉發作為最終 native 資料面。
 guest reset 後需重新完成管理授權與 VM 專用 host-key 信任，再執行正向驗收。
 重置後若回到韌體預設的 `192.168.100.1`，由 VM serial console 將 `network.lan.ipaddr`
-設為 `192.168.101.1`，提交 UCI 並 reload network，再執行 VM 腳本的 `wait`。
+設為 `192.168.101.1`，提交 UCI 並 reload network，再完成以下隔離安裝。
 
-涉及路由、DNS 或接管時，使用已打通的非透明代理 WAN；外部 client 與受控 endpoint 使用
-iMac 上的原生程序（由 VM 腳本 `host-exec` 執行）或既有實體設備。
-VM 內 `10.0.2.2` 及 `192.168.101.2` 的宿主端現在是 iMac，不能把 Mac Studio
-的 loopback 服務當成同一個 endpoint。確認真實 TCP、UDP、DNS 或應用請求確實經過受測 VM，
-並在 endpoint 或回應端核對結果。若現有單 VM 拓撲不能提供所需的獨立資料面 oracle，
-該項記為 `NOT_RUN`，不以 guest 內自測取代，也不自行增加 VM。
+### WireGuard WAN
+
+宿主所在的網絡已有上游 LocalClash 透明代理。guest 的 `eth0` 使用固定 IPv4，
+只允許帶 WireGuard 標記的 UDP 到指定端點。預設路由及自動 DNS 只來自
+`wg_istore_wan`。兩個 QEMU user backend 都關閉 IPv6，管理端始終限制外連。
+上游同名介面須保持 `localclash_bypass`，不得為測試更動正式路由器。
+
+遷移後先比對兩端的 `scripts/istoreos-qemu-host.sh`，確保 iMac 已安裝同版宿主腳本。
+保留 iMac 的 `.runtime/istoreos-qemu/wireguard/client.conf`（`0600`），不將它傳回
+Mac Studio、不寫入證據、不輸出任何金鑰。首次安裝、重置、更換磁碟或設定、修復時，
+在共用 VM 停止後執行以下步驟。完整保留產品 workspace 時無須 reset。
+
+```bash
+vm=scripts/istoreos-test-env.sh
+"$vm" bootstrap
+# 若為全新映像，在隔離模式完成管理 IP、SSH 授權及專用 host-key 信任
+"$vm" wan-install
+"$vm" stop
+"$vm" start
+"$vm" wait
+```
+
+[安裝腳本](../../../scripts/istoreos-wan-install.sh)只在隔離模式從 iMac 讀取設定，
+以 guest UCI 與 fw4 持久化，失敗時保留隔離。平時直接用 `start`、`wait`。
+[WAN 檢查](../../../scripts/istoreos-wan-check.sh)比對兩端 peer、握手、路由、
+實際防漏規則、公網 DNS、可信 HTTPS 回應及上游 TCP、mangle、DNS 旁路計數增量。
+允許接管使用的 `utun` 策略表，未標記 IPv6 必須無法出網。每次網絡狀態轉移後
+執行 `"$vm" wan-check`。訂閱同步、更新前檢查會自動重驗。
+異常時保留錯誤並停止正向驗收，禁止退回宿主 NAT 或僅以 LuCI 可用判定成功。
+
+### 原生 LAN 用戶端
+
+管理轉發接 `eth1`，獨立測試埠 `eth2` 經私有 Unix socket 連到 iMac 的
+[原生測試用戶端](../../../scripts/istoreos-lan-probe/)。兩個埠分別接入同一個
+`br-lan`。勿用 QEMU hub 混接管理 slirp，否則會向用戶端的 TCP 連線插入額外回包。
+用戶端以 `192.168.101.50` 經 `192.168.101.1` 送出乙太網路封包，只接受 guest
+LAN MAC 的回應。它不使用 macOS 預設路由、DNS 或顯式代理。一次執行一項。
+
+在 Mac Studio 選定本輪 `run_id`，若 iMac 的 Go 不在 PATH，將
+`LOCALCLASH_ISTOREOS_GO` 設為已核對的 iMac Go 執行檔絕對路徑。以下建置與探測皆在 iMac 執行。
+
+```bash
+vm=scripts/istoreos-test-env.sh
+scripts/istoreos-lan-probe/build.sh "$run_id"
+probe=".runtime/istoreos-acceptance/$run_id/lan-client/probe"
+"$vm" host-exec "$probe" -probe control
+"$vm" host-exec "$probe" -probe dns -transport udp
+"$vm" host-exec "$probe" -probe dns -transport tcp
+"$vm" host-exec "$probe" -probe gstatic -hold 3s
+"$vm" host-exec "$probe" -probe trace
+```
+
+以 `control` 檢查可直出的可信 HTTPS 內容，`gstatic` 驗證 HTTPS 204，
+`trace` 比對出口雜湊。搭配 `-hold` 時另從 controller 核對同一來源 IP、來源埠、
+連線類型及群組。對照停止、啟用、恢復結果。TCP／UDP 的 DNS 回應僅證明該 DNS 路徑。
+一般 UDP 轉交或其他不具備獨立 oracle 的契約仍記為 `NOT_RUN`。
+其他受控 endpoint 使用 iMac 原生程序或既有實體設備，確認真實請求與回應。
+禁止借用 `10.0.2.2` 或管理轉發繞過防漏規則。
 
 ### 真實產品現場
 

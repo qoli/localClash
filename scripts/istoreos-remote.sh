@@ -20,6 +20,9 @@ usage: scripts/istoreos-test-env.sh <command> [arguments]
 
 The single persistent iStoreOS VM runs on ${remote_host}.
   prepare | start | wait | status | console | stop | reset
+  bootstrap                      Boot isolated for management and WAN setup
+  wan-install                    Restore WireGuard in the isolated guest
+  wan-check                      Require live WireGuard and upstream bypass
   tunnel                         Connect local management ports through SSH
   disconnect                     Close this environment's SSH tunnel
   host-exec <command> [args...]   Execute a native command on the iMac host
@@ -95,7 +98,16 @@ command="${1:-}"
 [ "$#" -eq 0 ] || shift
 case "$command" in
 	prepare|console) host_run "$command" "$@" ;;
-	start|wait) host_run "$command" "$@"; tunnel_start ;;
+	# A pre-WireGuard remote launcher must reject this command, not boot
+	# an unprotected disk with its legacy "start" implementation.
+	start) host_run start-wg "$@"; tunnel_start ;;
+	bootstrap) host_run bootstrap; tunnel_start ;;
+	wait) host_run wait; tunnel_start; bash "${repo_root}/scripts/istoreos-wan-check.sh" ;;
+	wan-check) bash "${repo_root}/scripts/istoreos-wan-check.sh" ;;
+	wan-install)
+		host_run wait
+		host_run wan-install < "${repo_root}/scripts/istoreos-wan-install.sh"
+		;;
 	status)
 		host_run status
 		printf 'host: %s\nevidence: %s\n' "$remote_host" "$evidence_root"
