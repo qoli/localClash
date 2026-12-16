@@ -78,7 +78,8 @@ type BandwidthReplayFrame struct {
 }
 
 type BandwidthReplayRow struct {
-	ExitID string `json:"exit_id"`
+	EndpointID string `json:"endpoint_id,omitempty"`
+	ExitID     string `json:"exit_id"`
 	smartexternal.Identity
 	Network                  string                           `json:"network"`
 	Chains                   []string                         `json:"chains"`
@@ -229,8 +230,8 @@ func newBandwidthReplay(events, gaps, withdrawals []Event, decisions []ReplayRow
 	for _, row := range decisions {
 		if !row.LookbackOnly && row.ScoringModel != bandwidthModel && (row.Snapshot == nil || row.Snapshot.ScoringModel == "" || row.Snapshot.ScoringModel == smartexternal.RelativeModel) {
 			for _, host := range row.Hosts {
-				if scopeMatchesFilter(DeliveryScope{Identity: row.Identity, SourceIP: row.SourceIP, Service: row.Service, Network: row.Network, AddressFamily: row.AddressFamily, Chains: row.Chains}, host, f) {
-					r.recorded[capabilityExitID(row.Identity, row.Network, row.Chains)] = true
+				if scopeMatchesFilter(DeliveryScope{EndpointID: row.EndpointID, Identity: row.Identity, SourceIP: row.SourceIP, Service: row.Service, Network: row.Network, AddressFamily: row.AddressFamily, Chains: row.Chains}, host, f) {
+					r.recorded[capabilityExitID(row.Identity, row.Network, row.Chains, row.EndpointID)] = true
 				}
 			}
 		}
@@ -304,11 +305,15 @@ func (r *bandwidthReplay) addFrame(frame ShadowQuality, in shadowInputs, f Filte
 		}
 	}
 
+	revokedFor := indexRevocations(allRevocations)
 	rows := map[string]*BandwidthReplayRow{}
-	rowFor := func(id smartexternal.Identity, network string, chains []string) *BandwidthReplayRow {
-		key := capabilityExitID(id, network, chains)
+	rowFor := func(id smartexternal.Identity, network string, chains []string, endpoint string) *BandwidthReplayRow {
+		if endpoint != "" {
+			r.report.Basis = "common_30s_receipt_clocks_by_verified_endpoint_and_protocol_or_legacy_chain"
+		}
+		key := capabilityExitID(id, network, chains, endpoint)
 		if rows[key] == nil {
-			row := BandwidthReplayRow{ExitID: key, Identity: id, Network: network, Chains: chains,
+			row := BandwidthReplayRow{ExitID: key, EndpointID: endpoint, Identity: id, Network: network, Chains: chains,
 				RecordedRelativeDecision: r.recorded[key], Scores: map[string]*BandwidthReplayScore{}}
 			for _, model := range r.report.Models {
 				row.Scores[model.Model] = nil
@@ -322,14 +327,14 @@ func (r *bandwidthReplay) addFrame(frame ShadowQuality, in shadowInputs, f Filte
 		if len(old.Chains) < 2 || old.Eligibility != "eligible" && old.Eligibility != "needs_comparison" && old.Eligibility != "awaiting_revalidation" {
 			continue
 		}
-		scope := DeliveryScope{Identity: old.Identity, SourceIP: old.SourceIP, Service: old.Service, Network: old.Network, AddressFamily: old.AddressFamily, Chains: old.Chains}
+		scope := DeliveryScope{EndpointID: old.EndpointID, Identity: old.Identity, SourceIP: old.SourceIP, Service: old.Service, Network: old.Network, AddressFamily: old.AddressFamily, Chains: old.Chains}
 		if scopeMatchesFilter(scope, old.Hosts[0], f) {
-			rowFor(old.Identity, old.Network, old.Chains).set(smartexternal.RelativeModel, BandwidthReplayScore{Points: old.Points})
+			rowFor(old.Identity, old.Network, old.Chains, old.EndpointID).set(smartexternal.RelativeModel, BandwidthReplayScore{Points: old.Points})
 		}
 	}
 	for _, score := range frame.CapabilityScoring.Rows {
 		if score.ProxyEligible {
-			rowFor(score.Identity, score.Network, score.Chains).set(capabilityReplayModel, BandwidthReplayScore{Points: score.NetPoints / 100})
+			rowFor(score.Identity, score.Network, score.Chains, score.EndpointID).set(capabilityReplayModel, BandwidthReplayScore{Points: score.NetPoints / 100})
 		}
 	}
 	// Candidate absence alone cannot distinguish a neutral observation from a
@@ -343,7 +348,7 @@ func (r *bandwidthReplay) addFrame(frame ShadowQuality, in shadowInputs, f Filte
 			for _, w := range e.Traffic.Windows {
 				if !w.At.After(now) && now.Before(w.At.Add(smartexternal.Lifetime)) && bandwidthTickDuration(w) > 0 && !crossesShadowGap(w.Start, w.At, r.gaps) {
 					id := smartexternal.Identity{RuntimeID: e.Traffic.RuntimeID, ConfigurationID: e.Traffic.ConfigurationID, CoreVersion: e.CoreVersion}
-					row := rowFor(id, e.Network, e.Traffic.Chains)
+					row := rowFor(id, e.Network, e.Traffic.Chains, e.Traffic.EndpointID)
 					row.set(bandwidthModel, BandwidthReplayScore{})
 					row.set(bandwidthTieredDecayModel, BandwidthReplayScore{})
 					for _, model := range bandwidthHistoryModels {
@@ -371,7 +376,7 @@ func (r *bandwidthReplay) addFrame(frame ShadowQuality, in shadowInputs, f Filte
 		}
 		for _, c := range ranked {
 			if c.Points > 0 && scopeMatchesFilter(c.scope(), c.Hosts[0], f) {
-				rowFor(c.Identity, c.Network, c.Chains).set(model.Model, bandwidthReplayScoreFor(c, c.Points, false))
+				rowFor(c.Identity, c.Network, c.Chains, c.EndpointID).set(model.Model, bandwidthReplayScoreFor(c, c.Points, false))
 			}
 		}
 	}
@@ -381,7 +386,7 @@ func (r *bandwidthReplay) addFrame(frame ShadowQuality, in shadowInputs, f Filte
 	}
 	for _, c := range fresh {
 		if c.Points > 0 && scopeMatchesFilter(c.scope(), c.Hosts[0], f) {
-			row := rowFor(c.Identity, c.Network, c.Chains)
+			row := rowFor(c.Identity, c.Network, c.Chains, c.EndpointID)
 			for _, model := range bandwidthHistoryModels {
 				row.set(model.name, bandwidthReplayScoreFor(c, c.Points, false))
 			}
@@ -402,13 +407,13 @@ func (r *bandwidthReplay) addFrame(frame ShadowQuality, in shadowInputs, f Filte
 		for i, model := range bandwidthHistoryModels {
 			curve := slices.DeleteFunc(history.curves[i], func(p rankedBandwidthProof) bool {
 				c := p.candidate
-				return !now.Before(c.Evidence.EvidenceAt.Add(bandwidthHistoryLifetime)) || r.failed(c) || replayRevoked(c, allRevocations[c.Identity], now)
+				return !now.Before(c.Evidence.EvidenceAt.Add(bandwidthHistoryLifetime)) || r.failed(c) || replayRevoked(c, revokedFor(c.Identity, c.EndpointID), now)
 			})
 			history.curves[i] = curve
 			if len(curve) > 0 {
 				c := curve[0].candidate
 				points := bandwidthHistoryWeight * c.RawPoints * math.Exp2(-float64(now.Sub(c.Evidence.EvidenceAt))/float64(model.halfLife))
-				rowFor(c.Identity, c.Network, c.Chains).set(model.name, bandwidthReplayScoreFor(c, points, true))
+				rowFor(c.Identity, c.Network, c.Chains, c.EndpointID).set(model.name, bandwidthReplayScoreFor(c, points, true))
 				valid = true
 			}
 		}
@@ -521,7 +526,7 @@ func (r *bandwidthReplay) failed(c BandwidthCandidate) bool {
 			continue
 		}
 		if sameEvidencePath(failure.Scope, scope) && intersectsHosts(failure.Hosts, c.Hosts) ||
-			failure.FailureScope == "exit_confirmed" && failure.Scope.Identity == scope.Identity && failure.Scope.Network == scope.Network && slices.Equal(failure.Scope.Chains, scope.Chains) {
+			failure.FailureScope == "exit_confirmed" && sameDeliveryExit(failure.Scope, scope) {
 			return true
 		}
 	}

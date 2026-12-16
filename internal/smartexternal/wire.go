@@ -2,8 +2,10 @@
 package smartexternal
 
 import (
+	"encoding/hex"
 	"math"
 	"slices"
+	"strings"
 	"time"
 )
 
@@ -14,6 +16,15 @@ const HalfLife = 2 * time.Minute
 const Lifetime = 5 * time.Minute
 const Path = "/smart/external-rewards"
 
+// A syntactically valid ID is only used when the controller advertises support.
+func ValidEndpointID(id string) bool {
+	if len(id) != 64 || strings.ToLower(id) != id {
+		return false
+	}
+	_, err := hex.DecodeString(id)
+	return err == nil
+}
+
 type Identity struct {
 	RuntimeID       string `json:"runtime_id"`
 	ConfigurationID string `json:"configuration_id"`
@@ -21,6 +32,7 @@ type Identity struct {
 }
 
 type Entry struct {
+	EndpointID       string    `json:"endpoint_id,omitempty"`
 	ProofID          string    `json:"bandwidth_proof_id,omitempty"`
 	EvidenceKind     string    `json:"evidence_kind,omitempty"`
 	ConfirmationFlow uint64    `json:"confirmation_flow,omitempty"`
@@ -43,6 +55,7 @@ type Entry struct {
 }
 
 type Revocation struct {
+	EndpointID    string    `json:"endpoint_id,omitempty"`
 	SourceIP      string    `json:"source_ip"`
 	AddressFamily string    `json:"address_family"`
 	Destination   string    `json:"destination"`
@@ -56,6 +69,7 @@ type Revocation struct {
 }
 
 type Snapshot struct {
+	EndpointMode  bool   `json:"endpoint_mode,omitempty"`
 	SchemaVersion int    `json:"schema_version"`
 	Model         string `json:"model"`
 	Mode          string `json:"mode"`
@@ -74,6 +88,7 @@ type EvaluatedEntry struct {
 }
 
 type Status struct {
+	SupportsEndpointID    bool   `json:"supports_endpoint_id,omitempty"`
 	SupportsProofID       bool   `json:"supports_bandwidth_proof_id,omitempty"`
 	SupportsEvidenceScope bool   `json:"supports_evidence_scope,omitempty"`
 	SnapshotMode          string `json:"snapshot_mode,omitempty"`
@@ -103,7 +118,11 @@ func Effective(e Entry, asOf, now time.Time) float64 {
 // Invalidated matches only an exact known request scope. Earlier proof cannot
 // regain its bonus merely because a hold elapsed or a late reply arrived.
 func Invalidated(e Entry, r Revocation, now time.Time) bool {
-	return e.SourceIP == r.SourceIP && e.Network == r.Network && e.AddressFamily == r.AddressFamily && slices.Contains(e.Hosts, r.Destination) && slices.Contains(e.Chains, r.Node) && slices.Contains(e.Chains, r.Group) && (e.EvidenceStart.Before(r.At) || now.Before(r.Until))
+	sameExit := slices.Contains(e.Chains, r.Node) && slices.Contains(e.Chains, r.Group)
+	if e.EndpointID != "" || r.EndpointID != "" {
+		sameExit = e.EndpointID == r.EndpointID
+	}
+	return sameExit && e.SourceIP == r.SourceIP && e.Network == r.Network && e.AddressFamily == r.AddressFamily && slices.Contains(e.Hosts, r.Destination) && (e.EvidenceStart.Before(r.At) || now.Before(r.Until))
 }
 
 // PreferredEvidence describes the original preference, even if another

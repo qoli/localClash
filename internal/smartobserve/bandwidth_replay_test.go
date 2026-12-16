@@ -9,7 +9,7 @@ import (
 )
 
 func replayExit(frame BandwidthReplayFrame, id smartexternal.Identity, network string, chain ...string) *BandwidthReplayRow {
-	key := capabilityExitID(id, network, chain)
+	key := capabilityExitID(id, network, chain, "")
 	for _, row := range frame.Rows {
 		if row.ExitID == key {
 			return &row

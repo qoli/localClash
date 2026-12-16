@@ -12,9 +12,13 @@ import (
 )
 
 var skippedRuntimeNames = map[string]bool{
-	"logs":       true,
-	"mihomo.log": true,
-	"ui":         true,
+	// Runtime-only Smart state must neither leave the live directory nor
+	// invalidate the config-test attestation on every history checkpoint.
+	"smart-endpoint.key":          true,
+	"smart-endpoint-history.json": true,
+	"logs":                        true,
+	"mihomo.log":                  true,
+	"ui":                          true,
 }
 
 func SnapshotRuntimeDir(sourceDir, tempPattern string) (string, func(), error) {
@@ -73,7 +77,7 @@ func copyRuntimeArtifacts(sourceDir, targetDir string) error {
 }
 
 func shouldSkipRuntimeName(name string) bool {
-	return skippedRuntimeNames[name] || strings.HasPrefix(name, "cache.db")
+	return skippedRuntimeNames[name] || strings.HasPrefix(name, "cache.db") || strings.HasPrefix(name, ".endpoint-key-") || strings.HasPrefix(name, ".smart-history-")
 }
 
 func copyRuntimeDir(sourceDir, targetDir string) error {

@@ -48,17 +48,20 @@ type BandwidthComparisonEvidence struct {
 }
 
 func (c BandwidthCandidate) scope() DeliveryScope {
-	return DeliveryScope{Identity: c.Identity, SourceIP: c.SourceIP, Service: c.Service, Network: c.Network, AddressFamily: c.AddressFamily, Chains: c.Chains}
+	return DeliveryScope{EndpointID: c.EndpointID, Identity: c.Identity, SourceIP: c.SourceIP, Service: c.Service, Network: c.Network, AddressFamily: c.AddressFamily, Chains: c.Chains}
 }
 
 // Keep entry IDs stable across scoring models for the same request scope.
-func rewardProfileID(id smartexternal.Identity, serviceMap, source, service, network, family string, chains []string) string {
+func rewardProfileID(id smartexternal.Identity, serviceMap, source, service, network, family string, chains []string, endpoint string) string {
+	if endpoint != "" {
+		return digest([]any{"endpoint-v1", endpoint, serviceMap, source, service, network, family})
+	}
 	return digest([]any{id.RuntimeID, id.ConfigurationID, id.CoreVersion, serviceMap, source, service, network, family, chains})
 }
 
 func validBandwidthScope(e Event, service string) bool {
 	t := e.Traffic
-	if t == nil || t.RuntimeID == "" || t.ConfigurationID == "" || e.CoreVersion == "" || service == "" || len(t.Chains) < 2 {
+	if t == nil || t.RuntimeID == "" || (t.EndpointID == "" && t.ConfigurationID == "") || (t.EndpointID != "" && !smartexternal.ValidEndpointID(t.EndpointID)) || e.CoreVersion == "" || service == "" || len(t.Chains) < 2 {
 		return false
 	}
 	ip, err := netip.ParseAddr(e.SourceIP)
@@ -84,6 +87,10 @@ type bandwidthTick struct {
 	measured   time.Duration
 	receivedAt time.Time
 	eventID    string
+	cell       *TrafficSample
+	otherIDs   []string
+	seenCells  map[string]bool
+	producers  [][2]uint64
 }
 
 type bandwidthCandidateProfile struct {
@@ -114,6 +121,7 @@ func buildBandwidthCandidates(batches map[string][]Event, resolver serviceResolv
 // Keep all qualified demonstrations available for offline evaluation with a
 // different decay. Entry.Points still reports the short-lived applied value.
 func collectBandwidthCandidates(batches map[string][]Event, resolver serviceResolver, roles HostRolePolicy, now time.Time, revocations map[smartexternal.Identity][]smartexternal.Revocation) []BandwidthCandidate {
+	revokedFor := indexRevocations(revocations)
 	profiles := map[string]*bandwidthCandidateProfile{}
 	policy := defaultRequestPolicy()
 	for _, parts := range batches {
@@ -133,24 +141,24 @@ func collectBandwidthCandidates(batches map[string][]Event, resolver serviceReso
 			}
 			t := e.Traffic
 			identity := smartexternal.Identity{RuntimeID: t.RuntimeID, ConfigurationID: t.ConfigurationID, CoreVersion: e.CoreVersion}
-			profileID := rewardProfileID(identity, resolver.hash, e.SourceIP, service, e.Network, e.AddressFamily, t.Chains)
+			profileID := rewardProfileID(identity, resolver.hash, e.SourceIP, service, e.Network, e.AddressFamily, t.Chains, t.EndpointID)
 			id := digest([]string{profileID, e.Destination})
-			p := profiles[id]
+			segment := producerSegment(id, identity, t.EndpointID)
+			p := profiles[segment]
 			if p == nil {
-				p = &bandwidthCandidateProfile{unclassified: unclassified, identity: identity, ticks: map[uint64]bandwidthTick{}, entry: smartexternal.Entry{ID: id, SourceIP: e.SourceIP, Service: service, ServiceMapSHA256: resolver.hash,
+				p = &bandwidthCandidateProfile{unclassified: unclassified, identity: identity, ticks: map[uint64]bandwidthTick{}, entry: smartexternal.Entry{EndpointID: t.EndpointID, ID: id, SourceIP: e.SourceIP, Service: service, ServiceMapSHA256: resolver.hash,
 					Network: e.Network, AddressFamily: e.AddressFamily, Chains: slices.Clone(t.Chains), Hosts: []string{e.Destination}}}
-				profiles[id] = p
+				profiles[segment] = p
 			}
 			for _, w := range t.Windows {
 				if w.At.After(now) {
 					continue
 				}
-				if _, duplicate := p.ticks[w.Sequence]; duplicate {
-					// The producer emits one cell per exact scope and tick.
-					p.ticks[w.Sequence] = bandwidthTick{TrafficWindow: TrafficWindow{Sequence: w.Sequence}}
-					continue
+				tick := bandwidthTick{TrafficWindow: w, measured: bandwidthTickDuration(w), receivedAt: ready, eventID: e.ID, cell: t}
+				if old, duplicate := p.ticks[w.Sequence]; duplicate {
+					tick = mergeEndpointTick(old, tick)
 				}
-				p.ticks[w.Sequence] = bandwidthTick{TrafficWindow: w, measured: bandwidthTickDuration(w), receivedAt: ready, eventID: e.ID}
+				p.ticks[w.Sequence] = tick
 			}
 		}
 	}
@@ -162,7 +170,7 @@ func collectBandwidthCandidates(batches map[string][]Event, resolver serviceReso
 	var out []BandwidthCandidate
 	for _, id := range ids {
 		p := profiles[id]
-		validFrom, onHold := bandwidthRevocationBoundary(p.entry, revocations[p.identity], now)
+		validFrom, onHold := bandwidthRevocationBoundary(p.entry, revokedFor(p.identity, p.entry.EndpointID), now)
 		if onHold {
 			continue
 		}
@@ -302,6 +310,7 @@ func bandwidthDemonstration(p *bandwidthCandidateProfile, span []bandwidthTick, 
 	for _, w := range span {
 		proof.ReceivedAt = maxTime(proof.ReceivedAt, w.receivedAt)
 		proof.EventIDs = append(proof.EventIDs, w.eventID)
+		proof.EventIDs = append(proof.EventIDs, w.otherIDs...)
 	}
 	proof.EventIDs = sortedUnique(proof.EventIDs)
 	proof.Duration = elapsed.String()
@@ -310,6 +319,13 @@ func bandwidthDemonstration(p *bandwidthCandidateProfile, span []bandwidthTick, 
 	proof.FreshEligible = proof.Freshness.Factor > 0
 	proof.FreshMBPerSecond = proof.BytesPerSecond / 1e6 * proof.Freshness.Factor
 	entry := p.entry
+	identity := p.identity
+	if entry.EndpointID != "" {
+		// Events may span a rename/reload. The last contributing cell supplies
+		// diagnostic labels. Every contributing event ID stays in the proof.
+		entry.Chains = slices.Clone(last.cell.Chains)
+		identity.ConfigurationID = last.cell.ConfigurationID
+	}
 	entry.RawPoints, entry.Points = raw, raw*proof.Freshness.Factor
 	entry.BurstRate = rates[len(rates)-1] / 1e6
 	if proof.Ticks > 1 && qualification != unclassifiedRepeated {
@@ -318,7 +334,7 @@ func bandwidthDemonstration(p *bandwidthCandidateProfile, span []bandwidthTick, 
 	}
 	entry.EvidenceStart, entry.EvidenceAt, entry.ExpiresAt = proof.Start, proof.EvidenceAt, proof.ExpiresAt
 	entry.EventIDs = proof.EventIDs
-	return BandwidthCandidate{Identity: p.identity, Entry: entry, Evidence: proof, ScoringBytesPerSecond: scoringRate, Confidence: confidence, Qualification: qualification, validFrom: validFrom}, true
+	return BandwidthCandidate{Identity: identity, Entry: entry, Evidence: proof, ScoringBytesPerSecond: scoringRate, Confidence: confidence, Qualification: qualification, validFrom: validFrom}, true
 }
 
 func scoreBandwidthCandidates(candidates []BandwidthCandidate, now time.Time) []BandwidthCandidate {
@@ -334,13 +350,13 @@ func rankBandwidthCandidates(candidates []BandwidthCandidate, now time.Time, tie
 		if p.Points <= 0 || p.AddressFamily == "unknown" || p.Qualification != "" {
 			continue
 		}
-		key := digest([]any{p.Identity, p.SourceIP, p.Service, p.ServiceMapSHA256, p.Network, p.AddressFamily, p.Chains[1:], p.Hosts[0], p.Evidence.Ticks})
+		key := peerScope(p.Entry, p.Identity, p.Hosts[0], p.Evidence.Ticks)
 		keys[i] = key
 		if groups[key] == nil {
 			groups[key] = map[string]*BandwidthCandidate{}
 		}
 		peers := groups[key]
-		node := p.Chains[0]
+		node := exitKey(p.Entry)
 		if strongerBandwidthPeer(p, peers[node]) {
 			peers[node] = p
 		}
@@ -353,7 +369,7 @@ func rankBandwidthCandidates(candidates []BandwidthCandidate, now time.Time, tie
 		var peer *BandwidthCandidate
 		peers := groups[keys[i]]
 		for node, other := range peers {
-			if node != p.Chains[0] && comparableBandwidthEvidence(p.Evidence, other.Evidence) && strongerBandwidthPeer(other, peer) {
+			if node != exitKey(p.Entry) && comparableBandwidthEvidence(p.Evidence, other.Evidence) && strongerBandwidthPeer(other, peer) {
 				peer = other
 			}
 		}
@@ -423,4 +439,57 @@ func bandwidthDecayFactor(at, now time.Time, halfLife time.Duration) float64 {
 		return 0
 	}
 	return math.Exp2(-now.Sub(at).Seconds() / halfLife.Seconds())
+}
+
+// A managed exit may legitimately appear in two pools during the same tick.
+// Combine unique cells once, under the producer's original measurement clock.
+// An identical scope, a clock mismatch, or overlapping producer IDs cannot
+// establish independent delivery. Preserve the legacy duplicate rejection.
+func mergeEndpointTick(a, b bandwidthTick) bandwidthTick {
+	invalid := bandwidthTick{TrafficWindow: TrafficWindow{Sequence: b.Sequence}}
+	if a.measured == 0 || b.measured != a.measured || a.cell == nil || b.cell == nil ||
+		a.cell.EndpointID == "" || a.cell.EndpointID != b.cell.EndpointID || a.cell.BatchSequence != b.cell.BatchSequence ||
+		!a.Start.Equal(b.Start) || !a.At.Equal(b.At) || b.Download > math.MaxInt64-a.Download {
+		return invalid
+	}
+	key := func(t *TrafficSample) string { return digest([]any{t.ConfigurationID, t.Chains}) }
+	if a.seenCells == nil {
+		a.seenCells = map[string]bool{key(a.cell): true}
+	}
+	k := key(b.cell)
+	if a.seenCells[k] || a.eventID == b.eventID || slices.Contains(a.otherIDs, b.eventID) {
+		return invalid
+	}
+	a.seenCells[k] = true
+	if b.Download == 0 {
+		return a
+	}
+	if a.Download == 0 {
+		b.seenCells = a.seenCells
+		return b
+	}
+	if a.FirstFlow == 0 || b.FirstFlow == 0 || a.LastFlow < a.FirstFlow || b.LastFlow < b.FirstFlow {
+		return invalid
+	}
+	// Preserve individual ranges so a third disjoint cell between two existing
+	// ranges gives the same result in every batch order.
+	if len(a.producers) == 0 {
+		a.producers = append(a.producers, [2]uint64{a.FirstFlow, a.LastFlow})
+	}
+	for _, r := range a.producers {
+		if r[0] <= b.LastFlow && b.FirstFlow <= r[1] {
+			return invalid
+		}
+	}
+	a.producers = append(a.producers, [2]uint64{b.FirstFlow, b.LastFlow})
+	a.FirstFlow = min(a.FirstFlow, b.FirstFlow)
+	a.LastFlow = max(a.LastFlow, b.LastFlow)
+	if b.eventID < a.eventID {
+		a.eventID, b.eventID = b.eventID, a.eventID
+		a.cell = b.cell
+	}
+	a.otherIDs = append(a.otherIDs, b.eventID)
+	a.Download += b.Download
+	a.receivedAt = maxTime(a.receivedAt, b.receivedAt)
+	return a
 }

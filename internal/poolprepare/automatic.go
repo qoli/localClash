@@ -11,6 +11,7 @@ import (
 
 	"localclash/internal/poolcontract"
 	"localclash/internal/proxyprobe"
+	"localclash/internal/smartexternal"
 )
 
 // AutomaticSelection is a membership decision, never a service qualification.
@@ -23,6 +24,8 @@ type AutomaticSelection struct {
 var ErrNoHealthHistory = errors.New("waiting for fresh Smart health history")
 
 type availability struct {
+	endpoint        string
+	delivery        *deliveryHistory
 	name            string
 	success, total  int
 	latency, weight float64
@@ -80,8 +83,10 @@ func SelectAutomatic(ctx context.Context, input poolcontract.Input, reader JSONR
 	var snapshot struct {
 		Proxies map[string]struct {
 			runtimeProxy
-			FallbackGroup string   `json:"fallbackGroup"`
-			FallbackOn    []string `json:"fallbackOn"`
+			Endpoint      string           `json:"smartEndpointID"`
+			Delivery      *deliveryHistory `json:"smartHistory"`
+			FallbackGroup string           `json:"fallbackGroup"`
+			FallbackOn    []string         `json:"fallbackOn"`
 		} `json:"proxies"`
 	}
 	if err := reader.ReadJSON(ctx, "/proxies", &snapshot); err != nil {
@@ -141,6 +146,12 @@ func SelectAutomatic(ctx context.Context, input poolcontract.Input, reader JSONR
 				continue
 			}
 			score.name = name
+			if smartexternal.ValidEndpointID(p.Endpoint) {
+				score.endpoint = p.Endpoint
+				if p.Delivery.valid() {
+					score.delivery = p.Delivery
+				}
+			}
 			if w := source.weights[name]; !math.IsNaN(w) && !math.IsInf(w, 0) {
 				score.weight = w
 			}
@@ -159,10 +170,5 @@ func SelectAutomatic(ctx context.Context, input poolcontract.Input, reader JSONR
 	if len(ranked) == 0 && (unknown || len(source.candidates) == 0) {
 		return result, ErrNoHealthHistory
 	}
-	slices.SortFunc(ranked, compareAvailability)
-	result.Eligible = len(ranked)
-	for _, node := range ranked[:min(len(ranked), poolcontract.AutomaticLimit)] {
-		result.Names = append(result.Names, node.name)
-	}
-	return result, nil
+	return automaticMembership(ranked, poolcontract.AutomaticLimit), nil
 }

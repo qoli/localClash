@@ -48,6 +48,7 @@ func compareBandwidthCoverage(snapshots []ReplaySnapshot, traffic, withdrawals [
 		}
 		advice := buildAdvice(recent, resolver, s.At, rev)
 		advice.scoreBandwidth(buildBandwidthCandidates(recent, resolver, roles, s.At, rev))
+		advice.forController(smartexternal.Status{Identity: s.Identity, SupportsEndpointID: s.EndpointMode})
 		var known, extra bool
 		for _, row := range advice.BandwidthRows {
 			if row.Identity != s.Identity || row.Bandwidth == nil || row.Eligibility != "eligible" {

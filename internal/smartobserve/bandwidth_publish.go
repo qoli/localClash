@@ -57,12 +57,13 @@ func (r *AdviceResult) scoreBandwidth(candidates []BandwidthCandidate) {
 		// but cannot create an award, even when there is no qualified host.
 		row.Points, row.RawPoints = 0, 0
 		c, ok := index[row.ID]
-		if ok && c.Identity == row.Identity && row.Eligibility != "scope_unknown" && row.Eligibility != "not_proxy_evidence" {
+		if ok && (c.Identity == row.Identity || c.EndpointID != "" && c.EndpointID == row.EndpointID && c.RuntimeID == row.RuntimeID) && row.Eligibility != "scope_unknown" && row.Eligibility != "not_proxy_evidence" {
 			confirm := row.ConfirmationFlow
 			// Store one proof for the actual award, without repeating it for
 			// each unrelated legacy comparison.
 			row.Comparison, row.Comparisons = nil, nil
 			row.Entry = c.Entry
+			row.Identity = c.Identity
 			row.ConfirmationFlow = confirm
 			row.Eligibility = "eligible"
 			row.Bandwidth = &BandwidthAudit{

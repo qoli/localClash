@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"net/netip"
 	"time"
+
+	"localclash/internal/smartexternal"
 )
 
 // Separate from the flow/lifecycle markers so older collectors can ignore it.
@@ -26,6 +28,7 @@ type TrafficWindow struct {
 }
 
 type TrafficSample struct {
+	EndpointID      string          `json:"endpoint_id,omitempty"`
 	RuntimeID       string          `json:"runtime_id"`
 	ConfigurationID string          `json:"configuration_id,omitempty"`
 	BatchSequence   uint64          `json:"batch_sequence"`
@@ -43,6 +46,9 @@ func parseTraffic(data string, received time.Time, source string) (*Event, error
 	t := e.Traffic
 	if e.Event != "traffic_sample" || e.CoreVersion == "" || t == nil || t.RuntimeID == "" || t.BatchSequence == 0 || t.PartCount == 0 || t.PartIndex >= t.PartCount || t.Windows == nil {
 		return nil, errors.New("traffic sample lacks version, runtime, batch or parts")
+	}
+	if t.EndpointID != "" && !smartexternal.ValidEndpointID(t.EndpointID) {
+		return nil, errors.New("traffic sample has invalid endpoint ID")
 	}
 	if e.SourceIP != "" {
 		ip, err := netip.ParseAddr(e.SourceIP)

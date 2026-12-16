@@ -142,6 +142,7 @@ func (p HostRolePolicy) match(raw string) HostRoleMatch {
 }
 
 type DeliveryScope struct {
+	EndpointID string `json:"endpoint_id,omitempty"`
 	smartexternal.Identity
 	SourceIP      string   `json:"source_ip"`
 	Service       string   `json:"service"`
@@ -203,6 +204,9 @@ func validateDeliveryDemand(d *DeliveryDemand) error {
 	}
 	d.Host = host
 	s := &d.Scope
+	if s.EndpointID != "" && !smartexternal.ValidEndpointID(s.EndpointID) {
+		return errors.New("invalid delivery demand endpoint ID")
+	}
 	ip, err := netip.ParseAddr(s.SourceIP)
 	if err != nil || s.RuntimeID == "" || s.ConfigurationID == "" || s.CoreVersion == "" || s.Service == "" || len(s.Chains) == 0 ||
 		(s.Network != "tcp" && s.Network != "udp") || (s.AddressFamily != "ipv4" && s.AddressFamily != "ipv6" && s.AddressFamily != "unknown") {

@@ -98,6 +98,8 @@ func TestReuseTransactionBindsRuntimeInputs(t *testing.T) {
 	// Re-rendering equal bytes and changing the live cache do not affect the validated snapshot.
 	writeTestFile(t, config, "mode: rule\n", 0o600)
 	writeTestFile(t, filepath.Join(work, "cache.db"), "live-only", 0o600)
+	writeTestFile(t, filepath.Join(work, "smart-endpoint.key"), "live-only-key", 0600)
+	writeTestFile(t, filepath.Join(work, "smart-endpoint-history.json"), "live-only-state", 0600)
 	if got, ok := ReuseTransactionTest(opts, result); !ok || !got.Cached || got.CacheHitMode != "update_transaction" {
 		t.Fatal("identical inputs did not reuse the transaction")
 	}

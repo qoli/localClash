@@ -23,6 +23,7 @@ type AdviceEngine struct {
 }
 
 type AdviceResult struct {
+	EndpointMode  bool         `json:"endpoint_mode,omitempty"`
 	ScoringModel  string       `json:"scoring_model,omitempty"`
 	BandwidthRows []AdviceRow  `json:"bandwidth_rows,omitempty"`
 	SchemaVersion int          `json:"schema_version"`
@@ -40,9 +41,10 @@ type AdviceResult struct {
 }
 
 type AdviceRow struct {
-	Bandwidth   *BandwidthAudit      `json:"bandwidth,omitempty"`
-	Comparison  *RelativeComparison  `json:"comparison,omitempty"`
-	Comparisons []RelativeComparison `json:"comparisons,omitempty"`
+	EvidenceOrigin *smartexternal.Identity `json:"evidence_origin,omitempty"`
+	Bandwidth      *BandwidthAudit         `json:"bandwidth,omitempty"`
+	Comparison     *RelativeComparison     `json:"comparison,omitempty"`
+	Comparisons    []RelativeComparison    `json:"comparisons,omitempty"`
 	smartexternal.Identity
 	smartexternal.Entry
 	Eligibility string          `json:"eligibility"`
@@ -201,11 +203,16 @@ func (a *AdviceEngine) update(dir string, now time.Time, controller *smartextern
 		}
 	}
 	out.scoreBandwidth(candidates)
+	if controller != nil {
+		out.forController(*controller)
+	}
 	out.LoadedBatches = loaded
 	return out, nil
 }
 
 type adviceProfile struct {
+	endpoint, profileID                          string
+	latest                                       time.Time
 	identity                                     smartexternal.Identity
 	source, service, serviceMap, network, family string
 	chains                                       []string
@@ -245,6 +252,7 @@ func completeRewardBatch(parts []Event) bool {
 
 func buildAdvice(batches map[string][]Event, resolver serviceResolver, now time.Time, revocations map[smartexternal.Identity][]smartexternal.Revocation) AdviceResult {
 	out := AdviceResult{SchemaVersion: 1, Model: smartexternal.Model, AdvisoryOnly: true, AsOf: now, HalfLife: smartexternal.HalfLife.String(), Lifetime: smartexternal.Lifetime.String(), Rows: []AdviceRow{}, TrafficGaps: []TrafficGap{}}
+	revokedFor := indexRevocations(revocations)
 	profiles := map[string]*adviceProfile{}
 	previousBatch := map[string]uint64{}
 	keys := make([]string, 0, len(batches))
@@ -272,11 +280,21 @@ func buildAdvice(batches map[string][]Event, resolver serviceResolver, now time.
 				continue
 			}
 			identity := smartexternal.Identity{RuntimeID: t.RuntimeID, ConfigurationID: e.Traffic.ConfigurationID, CoreVersion: e.CoreVersion}
-			id := rewardProfileID(identity, resolver.hash, e.SourceIP, service, e.Network, e.AddressFamily, e.Traffic.Chains)
+			endpoint := e.Traffic.EndpointID
+			if endpoint != "" && !validBandwidthScope(e, service) {
+				continue
+			}
+			profileID := rewardProfileID(identity, resolver.hash, e.SourceIP, service, e.Network, e.AddressFamily, e.Traffic.Chains, endpoint)
+			id := producerSegment(profileID, identity, endpoint)
 			p := profiles[id]
 			if p == nil {
-				p = &adviceProfile{identity: identity, source: e.SourceIP, service: service, serviceMap: resolver.hash, network: e.Network, family: e.AddressFamily, chains: e.Traffic.Chains, windows: map[uint64]*BandwidthRewardEvidence{}, hosts: map[string]bool{}}
+				p = &adviceProfile{endpoint: endpoint, profileID: profileID, identity: identity, source: e.SourceIP, service: service, serviceMap: resolver.hash, network: e.Network, family: e.AddressFamily, chains: e.Traffic.Chains, windows: map[uint64]*BandwidthRewardEvidence{}, hosts: map[string]bool{}}
 				profiles[id] = p
+			}
+			if endpoint != "" && e.At.After(p.latest) {
+				p.identity = identity
+				p.chains = e.Traffic.Chains
+				p.latest = e.At
 			}
 			p.hosts[e.Destination] = true
 			for _, w := range e.Traffic.Windows {
@@ -302,7 +320,7 @@ func buildAdvice(batches map[string][]Event, resolver serviceResolver, now time.
 			}
 		}
 	}
-	for id, p := range profiles {
+	for _, p := range profiles {
 		seqs := make([]uint64, 0, len(p.windows))
 		for seq := range p.windows {
 			seqs = append(seqs, seq)
@@ -373,10 +391,11 @@ func buildAdvice(batches map[string][]Event, resolver serviceResolver, now time.
 				v.SourceIP = p.source
 				v.Network = p.network
 				v.AddressFamily = p.family
+				v.EndpointID = p.endpoint
 				v.Chains = p.chains
 				v.Hosts = []string{host}
 				invalid := false
-				for _, r := range revocations[p.identity] {
+				for _, r := range revokedFor(p.identity, p.endpoint) {
 					if smartexternal.Invalidated(v, r, now) {
 						invalid = true
 						break
@@ -397,7 +416,8 @@ func buildAdvice(batches map[string][]Event, resolver serviceResolver, now time.
 				best = &v
 			}
 			e := *best
-			e.ID = digest([]string{id, host})
+			e.ID = digest([]string{p.profileID, host})
+			e.EndpointID = p.endpoint
 			e.SourceIP = p.source
 			e.Service = p.service
 			e.ServiceMapSHA256 = p.serviceMap
@@ -409,7 +429,7 @@ func buildAdvice(batches map[string][]Event, resolver serviceResolver, now time.
 			if revoked && e.Points == 0 {
 				row.Eligibility = "awaiting_revalidation"
 			}
-			if p.identity.ConfigurationID == "" {
+			if p.endpoint == "" && p.identity.ConfigurationID == "" {
 				row.Missing = append(row.Missing, "configuration_id")
 			}
 			if p.family != "ipv4" && p.family != "ipv6" && p.family != "unknown" {
@@ -421,7 +441,7 @@ func buildAdvice(batches map[string][]Event, resolver serviceResolver, now time.
 			if p.family == "unknown" {
 				row.Missing = append(row.Missing, "destination_address_family")
 			}
-			if p.identity.ConfigurationID == "" || len(p.chains) == 0 || p.invalid || p.family != "ipv4" && p.family != "ipv6" && p.family != "unknown" {
+			if (p.endpoint == "" && p.identity.ConfigurationID == "") || len(p.chains) == 0 || p.invalid || p.family != "ipv4" && p.family != "ipv6" && p.family != "unknown" {
 				row.Eligibility = "scope_unknown"
 			}
 			for _, hop := range p.chains {
@@ -442,7 +462,7 @@ func buildAdvice(batches map[string][]Event, resolver serviceResolver, now time.
 }
 
 func (r AdviceResult) Snapshot(identity smartexternal.Identity, baseRevision uint64) smartexternal.Snapshot {
-	s := smartexternal.Snapshot{SchemaVersion: 1, Model: smartexternal.Model, Mode: "observe", Identity: identity, Revision: baseRevision + 1, BaseRevision: baseRevision, AsOf: r.AsOf, Entries: []smartexternal.Entry{}}
+	s := smartexternal.Snapshot{EndpointMode: r.EndpointMode, SchemaVersion: 1, Model: smartexternal.Model, Mode: "observe", Identity: identity, Revision: baseRevision + 1, BaseRevision: baseRevision, AsOf: r.AsOf, Entries: []smartexternal.Entry{}}
 	for _, row := range r.Rows {
 		if row.Identity == identity && row.Eligibility == "eligible" && row.Points > 0 {
 			s.Entries = append(s.Entries, row.Entry)

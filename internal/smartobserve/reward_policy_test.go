@@ -122,18 +122,20 @@ func TestRewardPolicyOfflinePreferenceSurvives(t *testing.T) {
 
 func TestRewardPolicyUsesExistingSnapshotAPI(t *testing.T) {
 	for _, tc := range []struct {
-		name                            string
-		extended, supportsRequestPolicy bool
+		name                                                string
+		extended, supportsRequestPolicy, supportsEndpointID bool
 	}{
 		{name: "original"},
 		{name: "published_extra_gate", extended: true},
 		{name: "request_purpose", extended: true, supportsRequestPolicy: true},
+		{name: "endpoint_history", extended: true, supportsRequestPolicy: true, supportsEndpointID: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			home := t.TempDir()
 			controller, _, config := newPolicyController(t, home, tc.extended)
 			controller.mu.Lock()
 			controller.status.SupportsRequestPolicy = tc.supportsRequestPolicy
+			controller.status.SupportsEndpointID = tc.supportsEndpointID
 			controller.mu.Unlock()
 			read := func(value *bool) RewardPolicyStatus {
 				t.Helper()
@@ -169,6 +171,9 @@ func TestRewardPolicyUsesExistingSnapshotAPI(t *testing.T) {
 				t.Fatalf("mode transitions: %+v", snapshots)
 			}
 			for _, snapshot := range snapshots {
+				if snapshot.EndpointMode != tc.supportsEndpointID {
+					t.Fatal("mode switch changed negotiated endpoint support")
+				}
 				if tc.supportsRequestPolicy && snapshot.Mode == "apply" {
 					if snapshot.RequestPolicy == nil || snapshot.RequestPolicy.Version != smartexternal.RequestPolicyVersion {
 						t.Fatalf("apply switch did not publish the supported request policy: %+v", snapshot)

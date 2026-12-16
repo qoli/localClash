@@ -160,6 +160,7 @@ func relativeRewards(rows []AdviceRow, profiles map[string]*adviceProfile, now t
 		index    int
 		episodes []transferEpisode
 	}
+	revokedFor := indexRevocations(revocations)
 	groups := map[string][]sample{}
 	episodes := map[string][]transferEpisode{}
 	out := append([]AdviceRow{}, rows...)
@@ -170,7 +171,8 @@ func relativeRewards(rows []AdviceRow, profiles map[string]*adviceProfile, now t
 		if r.Eligibility != "eligible" || len(r.Chains) < 2 {
 			continue
 		}
-		id := rewardProfileID(r.Identity, r.ServiceMapSHA256, r.SourceIP, r.Service, r.Network, r.AddressFamily, r.Chains)
+		id := rewardProfileID(r.Identity, r.ServiceMapSHA256, r.SourceIP, r.Service, r.Network, r.AddressFamily, r.Chains, r.EndpointID)
+		id = producerSegment(id, r.Identity, r.EndpointID)
 		p := profiles[id]
 		if p == nil {
 			continue
@@ -190,7 +192,7 @@ func relativeRewards(rows []AdviceRow, profiles map[string]*adviceProfile, now t
 		proof := r.Entry
 		proof.EvidenceStart = es[0].first
 		valid := true
-		for _, rev := range revocations[r.Identity] {
+		for _, rev := range revokedFor(r.Identity, r.EndpointID) {
 			if smartexternal.Invalidated(proof, rev, now) {
 				valid = false
 				break
@@ -200,7 +202,7 @@ func relativeRewards(rows []AdviceRow, profiles map[string]*adviceProfile, now t
 			r.Eligibility = "awaiting_revalidation"
 			continue
 		}
-		key := digest([]any{r.Identity, r.SourceIP, r.Service, r.ServiceMapSHA256, r.Network, r.AddressFamily, r.Chains[1:]})
+		key := peerScope(r.Entry, r.Identity, "", 0)
 		groups[key] = append(groups[key], sample{i, es})
 	}
 	for _, group := range groups {
@@ -212,7 +214,7 @@ func relativeRewards(rows []AdviceRow, profiles map[string]*adviceProfile, now t
 			var evidenceAt time.Time
 			for j := range group {
 				b := &group[j]
-				if out[b.index].Chains[0] == r.Chains[0] {
+				if exitKey(out[b.index].Entry) == exitKey(r.Entry) {
 					continue
 				}
 				v, at, comparable := relativeAdvantage(a.episodes, b.episodes)

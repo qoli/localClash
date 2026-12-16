@@ -49,7 +49,8 @@ type CapabilityParameters struct {
 }
 
 type CapabilityScore struct {
-	ID string `json:"id"`
+	EndpointID string `json:"endpoint_id,omitempty"`
+	ID         string `json:"id"`
 	smartexternal.Identity
 	Network                string                `json:"network"`
 	Chains                 []string              `json:"chains"`
@@ -120,7 +121,10 @@ func newCapabilityScoring(in shadowInputs) CapabilityScoring {
 		}}
 }
 
-func capabilityExitID(id smartexternal.Identity, network string, chains []string) string {
+func capabilityExitID(id smartexternal.Identity, network string, chains []string, endpoint string) string {
+	if endpoint != "" {
+		return digest([]any{"endpoint-v1", endpoint, network})
+	}
 	return digest([]any{id, network, chains})
 }
 
@@ -155,9 +159,9 @@ func buildCapabilityScoring(q ShadowQuality, in shadowInputs, f Filter, now time
 	out := newCapabilityScoring(in)
 	groups := map[string]*CapabilityScore{}
 	rowFor := func(s DeliveryScope) *CapabilityScore {
-		id := capabilityExitID(s.Identity, s.Network, s.Chains)
+		id := capabilityExitID(s.Identity, s.Network, s.Chains, s.EndpointID)
 		if groups[id] == nil {
-			groups[id] = &CapabilityScore{ID: id, Identity: s.Identity, Network: s.Network, Chains: s.Chains,
+			groups[id] = &CapabilityScore{ID: id, EndpointID: s.EndpointID, Identity: s.Identity, Network: s.Network, Chains: s.Chains,
 				ProxyEligible: len(s.Chains) >= 2 && !slices.Contains(s.Chains, "DIRECT") && !slices.Contains(s.Chains, "REJECT"), Evidence: []CapabilityProof{}}
 		}
 		return groups[id]
@@ -389,7 +393,17 @@ func representativeCapabilityProofs(proofs []CapabilityProof, roles []Capability
 }
 
 func sameEvidencePath(a, b DeliveryScope) bool {
-	return a.Identity == b.Identity && a.SourceIP == b.SourceIP && a.Network == b.Network && a.AddressFamily == b.AddressFamily && slices.Equal(a.Chains, b.Chains)
+	return a.SourceIP == b.SourceIP && a.AddressFamily == b.AddressFamily && sameDeliveryExit(a, b)
+}
+
+func sameDeliveryExit(a, b DeliveryScope) bool {
+	if a.Network != b.Network {
+		return false
+	}
+	if a.EndpointID != "" || b.EndpointID != "" {
+		return a.EndpointID == b.EndpointID
+	}
+	return a.Identity == b.Identity && slices.Equal(a.Chains, b.Chains)
 }
 
 func minTime(a, b time.Time) time.Time {

@@ -41,7 +41,7 @@ func compareCapabilityReplay(events, gaps, withdrawals []Event, in shadowInputs,
 			}
 			lastClock = d.At
 		}
-		row := CapabilityComparison{DecisionID: d.DecisionID, At: d.At, ExitID: capabilityExitID(d.Identity, d.Network, d.Chains), RecordedPoints: 100 * d.Points, Reasons: []string{}}
+		row := CapabilityComparison{DecisionID: d.DecisionID, At: d.At, ExitID: capabilityExitID(d.Identity, d.Network, d.Chains, d.EndpointID), RecordedPoints: 100 * d.Points, Reasons: []string{}}
 		if d.Points > 0 {
 			out.RecordedPositive++
 		}

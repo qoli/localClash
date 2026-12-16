@@ -298,9 +298,9 @@ func (h *shadowHistory) update(frame ShadowQuality) []ShadowChange {
 				p := old.Curves[i]
 				if proofID(p.FreshBest) != proofID(c.FreshBest) {
 					if p.FreshBest != nil {
-						proof := smartexternal.Entry{SourceIP: row.SourceIP, Network: row.Network, AddressFamily: row.AddressFamily, Chains: row.Chains, Hosts: p.FreshBest.Hosts, EvidenceStart: p.FreshBest.Start}
+						proof := smartexternal.Entry{EndpointID: row.EndpointID, SourceIP: row.SourceIP, Network: row.Network, AddressFamily: row.AddressFamily, Chains: row.Chains, Hosts: p.FreshBest.Hosts, EvidenceStart: p.FreshBest.Start}
 						for _, e := range frame.Withdrawals {
-							if e.RuntimeID == row.RuntimeID && e.ConfigurationID == row.ConfigurationID && e.CoreVersion == row.CoreVersion && smartexternal.Invalidated(proof, *e.Revocation, frame.AsOf) {
+							if row.DeliveryScope.acceptsWithdrawal(e) && smartexternal.Invalidated(proof, *e.Revocation, frame.AsOf) {
 								change.Reasons = append(change.Reasons, "delivery_evidence_withdrawn")
 								change.WithdrawalIDs = append(change.WithdrawalIDs, e.ID)
 							}

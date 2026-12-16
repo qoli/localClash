@@ -262,8 +262,15 @@ func buildShadowQuality(events, gaps, withdrawals []Event, in shadowInputs, filt
 				continue
 			}
 			role := in.roles.match(e.Destination)
-			scope := DeliveryScope{Identity: smartexternal.Identity{RuntimeID: t.RuntimeID, ConfigurationID: t.ConfigurationID, CoreVersion: e.CoreVersion}, SourceIP: e.SourceIP, Service: service, Network: e.Network, AddressFamily: e.AddressFamily, Chains: append([]string(nil), t.Chains...)}
-			id := digest([]any{scope, role.Role, role.ScoringRoles, in.roleHash, in.resolver.hash})
+			scope := DeliveryScope{EndpointID: t.EndpointID, Identity: smartexternal.Identity{RuntimeID: t.RuntimeID, ConfigurationID: t.ConfigurationID, CoreVersion: e.CoreVersion}, SourceIP: e.SourceIP, Service: service, Network: e.Network, AddressFamily: e.AddressFamily, Chains: append([]string(nil), t.Chains...)}
+			// Producer window numbers restart with the process. Keep the original
+			// route in diagnostics while grouping a verified exit across aliases.
+			segment := scope
+			if segment.EndpointID != "" {
+				segment.ConfigurationID = ""
+				segment.Chains = nil
+			}
+			id := digest([]any{segment, role.Role, role.ScoringRoles, in.roleHash, in.resolver.hash})
 			p := profiles[id]
 			if p == nil {
 				p = &shadowProfile{row: ShadowDelivery{ID: id, DeliveryScope: scope, SourceKind: sourceKind(e.SourceIP), Role: role.Role, Hosts: []HostRoleMatch{}, Curves: []DeliveryCurve{}, Reasons: []string{"candidate_host_role_does_not_establish_demand", "delivery_is_not_available_capacity"}}, windows: map[uint64]*shadowWindow{}, hosts: map[string]HostRoleMatch{}}
@@ -395,9 +402,9 @@ func shadowDeliveryCurve(windows []*shadowWindow, ticks int, filter Filter, now 
 		p.FreshnessBasis = "oldest_positive_tick_of_demonstration"
 		p.Freshness, p.ExpiresAt = deliveryFreshness(p.EvidenceAt, now)
 		p.FreshEligible = p.Freshness.Factor > 0 && p.DownloadBytes > 0
-		proof := smartexternal.Entry{SourceIP: scope.SourceIP, Network: scope.Network, AddressFamily: scope.AddressFamily, Chains: scope.Chains, Hosts: p.Hosts, EvidenceStart: p.Start}
+		proof := smartexternal.Entry{EndpointID: scope.EndpointID, SourceIP: scope.SourceIP, Network: scope.Network, AddressFamily: scope.AddressFamily, Chains: scope.Chains, Hosts: p.Hosts, EvidenceStart: p.Start}
 		for _, e := range withdrawals {
-			if e.Revocation == nil || e.ReceivedAt.After(now) || e.At.After(now) || e.Revocation.At.After(now) || e.RuntimeID != scope.RuntimeID || e.ConfigurationID != scope.ConfigurationID || e.CoreVersion != scope.CoreVersion || !filter.Until.IsZero() && !e.ReceivedAt.Before(filter.Until) {
+			if e.Revocation == nil || e.ReceivedAt.After(now) || e.At.After(now) || e.Revocation.At.After(now) || !scope.acceptsWithdrawal(e) || !filter.Until.IsZero() && !e.ReceivedAt.Before(filter.Until) {
 				continue
 			}
 			if smartexternal.Invalidated(proof, *e.Revocation, now) {
@@ -440,6 +447,16 @@ func shadowDeliveryCurve(windows []*shadowWindow, ticks int, filter Filter, now 
 		}
 	}
 	return c
+}
+
+func (scope DeliveryScope) acceptsWithdrawal(e Event) bool {
+	if e.Revocation == nil {
+		return false
+	}
+	if scope.EndpointID != "" || e.Revocation.EndpointID != "" {
+		return scope.EndpointID == e.Revocation.EndpointID
+	}
+	return e.RuntimeID == scope.RuntimeID && e.ConfigurationID == scope.ConfigurationID && e.CoreVersion == scope.CoreVersion
 }
 
 func scopeMatchesFilter(s DeliveryScope, host string, f Filter) bool {

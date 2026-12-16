@@ -17,11 +17,13 @@ const DecisionPrefix = "[LocalClashRewardDecision] "
 // DecisionRecord is a local audit, never part of the controller PUT payload.
 // One comparison per part keeps records within the existing archive format.
 type DecisionRecord struct {
-	ScoringModel  string          `json:"scoring_model,omitempty"`
-	Bandwidth     *BandwidthAudit `json:"bandwidth,omitempty"`
-	SchemaVersion int             `json:"schema_version"`
-	DecisionID    string          `json:"decision_id"`
-	At            time.Time       `json:"at"`
+	EndpointID     string                  `json:"endpoint_id,omitempty"`
+	EvidenceOrigin *smartexternal.Identity `json:"evidence_origin,omitempty"`
+	ScoringModel   string                  `json:"scoring_model,omitempty"`
+	Bandwidth      *BandwidthAudit         `json:"bandwidth,omitempty"`
+	SchemaVersion  int                     `json:"schema_version"`
+	DecisionID     string                  `json:"decision_id"`
+	At             time.Time               `json:"at"`
 	smartexternal.Identity
 	Revision         uint64              `json:"revision"`
 	Mode             string              `json:"mode"`
@@ -263,7 +265,7 @@ func (h *decisionHistory) record(advice AdviceResult, snapshot smartexternal.Sna
 		for i := 0; i < partCount; i++ {
 			r := DecisionRecord{SchemaVersion: 1, ScoringModel: advice.ScoringModel, Bandwidth: row.Bandwidth, DecisionID: digest([]any{snapshot.Identity, snapshot.Revision, id}),
 				At: snapshot.AsOf, Identity: snapshot.Identity, Revision: snapshot.Revision, Mode: snapshot.Mode,
-				EntryID: id, SourceIP: row.SourceIP, Service: row.Service, ServiceMapSHA256: row.ServiceMapSHA256,
+				EntryID: id, EndpointID: row.EndpointID, EvidenceOrigin: row.EvidenceOrigin, SourceIP: row.SourceIP, Service: row.Service, ServiceMapSHA256: row.ServiceMapSHA256,
 				Network: row.Network, AddressFamily: row.AddressFamily, Chains: row.Chains, Hosts: row.Hosts,
 				Eligibility: row.Eligibility, Points: row.Points, EvidenceAt: row.EvidenceAt, ExpiresAt: row.ExpiresAt,
 				InSnapshot: accepted[id],
@@ -285,6 +287,7 @@ func parseDecision(raw string, received time.Time, source string) (*Event, error
 		return nil, err
 	}
 	if r.SchemaVersion != 1 || r.At.IsZero() || r.RuntimeID == "" || r.ConfigurationID == "" || r.EntryID == "" ||
+		(r.EndpointID != "" && !smartexternal.ValidEndpointID(r.EndpointID)) ||
 		r.PartCount <= 0 || r.PartIndex < 0 || r.PartIndex >= r.PartCount || r.DecisionID == "" ||
 		math.IsNaN(r.Points) || math.IsInf(r.Points, 0) {
 		return nil, errors.New("invalid local reward decision record")

@@ -49,6 +49,9 @@ func parseExternalReward(raw string, received time.Time, source string) (*Event,
 	if (wire.Applied && e.Event != "external_reward_selected") || e.RuntimeID == "" || e.ConfigurationID == "" {
 		return nil, errors.New("external reward observation has invalid scope or application flag")
 	}
+	if e.Revocation != nil && e.Revocation.EndpointID != "" && !smartexternal.ValidEndpointID(e.Revocation.EndpointID) {
+		return nil, errors.New("invalid revocation endpoint ID")
+	}
 	e.ExternalReward = &wire.ExternalRewardObservation
 	if (e.Event == "external_reward_revoked" || e.Event == "external_reward_revalidated") && e.Revocation == nil {
 		return nil, errors.New("external reward withdrawal lacks scope")
@@ -62,6 +65,9 @@ func parseExternalReward(raw string, received time.Time, source string) (*Event,
 	return &e, nil
 }
 func revocationKey(identity smartexternal.Identity, r smartexternal.Revocation) string {
+	if smartexternal.ValidEndpointID(r.EndpointID) {
+		return digest([]any{r.EndpointID, r.SourceIP, r.AddressFamily, r.Destination, r.Network, r.FlowID})
+	}
 	return digest([]any{identity, r.SourceIP, r.AddressFamily, r.Destination, r.Network, r.Group, r.Node, r.FlowID})
 }
 func (s *store) indexExternalRevocation(e Event) error {

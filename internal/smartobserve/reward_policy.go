@@ -128,7 +128,7 @@ func externalRewardPolicy(ctx context.Context, home, config string, requested *b
 	}
 	// A mode change does not need a database scan or fabricated bandwidth proof.
 	// The next collector publication supplies the current evidence in this mode.
-	snapshot := smartexternal.Snapshot{SchemaVersion: 1, Model: smartexternal.Model, Mode: "observe", Identity: controller.Identity, BaseRevision: controller.Revision, Revision: controller.Revision + 1, AsOf: time.Now(), Entries: []smartexternal.Entry{}}
+	snapshot := smartexternal.Snapshot{EndpointMode: controller.SupportsEndpointID, SchemaVersion: 1, Model: smartexternal.Model, Mode: "observe", Identity: controller.Identity, BaseRevision: controller.Revision, Revision: controller.Revision + 1, AsOf: time.Now(), Entries: []smartexternal.Entry{}}
 	if configured {
 		snapshot.Model, snapshot.Mode = smartexternal.RelativeModel, "apply"
 	}

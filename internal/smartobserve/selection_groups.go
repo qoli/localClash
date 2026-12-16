@@ -107,11 +107,19 @@ func (index proofIndex) match(e Event) (proofKey, bool) {
 		entry, node = preferred.EntryID, r.SelectionComparison.PreferredNode
 	}
 	d := index[decisionKey(id, r.Revision, entry)]
-	if d == nil || d.At.After(e.At) || d.Network != e.Network || len(d.Chains) == 0 || d.Chains[0] != node {
+	if d == nil || d.At.After(e.At) || d.Network != e.Network || len(d.Chains) == 0 || node == "" {
+		return proofKey{}, false
+	}
+	// A current alias may differ from the proof's original chain. Require
+	// an exact proof receipt and a verified endpoint for that exception.
+	if d.Chains[0] != node && (!smartexternal.ValidEndpointID(d.EndpointID) || preferred == nil || preferred.Reuse == nil || preferred.Reuse.ProofID != d.Bandwidth.ProofID) {
 		return proofKey{}, false
 	}
 	if preferred != nil && (preferred.EntryID != entry || preferred.Reuse != nil && preferred.Reuse.ProofID != d.Bandwidth.ProofID) {
 		return proofKey{}, false
+	}
+	if d.EndpointID != "" && d.EvidenceOrigin != nil {
+		id = *d.EvidenceOrigin
 	}
 	return proofKey{id, d.Bandwidth.ProofID}, true
 }

@@ -10,6 +10,9 @@ func TestSnapshotRuntimeDirCopiesValidationArtifactsWithoutLiveCache(t *testing.
 	source := t.TempDir()
 	mustWrite(t, filepath.Join(source, "Model.bin"), "model")
 	mustWrite(t, filepath.Join(source, "geoip.dat"), "geoip")
+	for _, name := range []string{"smart-endpoint.key", "smart-endpoint-history.json", ".endpoint-key-123", ".smart-history-456"} {
+		mustWrite(t, filepath.Join(source, name), "private Smart state")
+	}
 	mustWrite(t, filepath.Join(source, "cache.db"), "live cache")
 	mustWrite(t, filepath.Join(source, "cache.db-shm"), "live cache shm")
 	mustWrite(t, filepath.Join(source, "cache.db-wal"), "live cache wal")
@@ -31,6 +34,7 @@ func TestSnapshotRuntimeDirCopiesValidationArtifactsWithoutLiveCache(t *testing.
 		}
 	}
 	for _, unwanted := range []string{
+		"smart-endpoint.key", "smart-endpoint-history.json", ".endpoint-key-123", ".smart-history-456",
 		"cache.db",
 		"cache.db-shm",
 		"cache.db-wal",
