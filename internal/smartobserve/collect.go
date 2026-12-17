@@ -42,7 +42,7 @@ func CollectSegment(dir, path string, now time.Time) (int, error) {
 			if !info.Mode().IsRegular() {
 				return fmt.Errorf("archive input is not regular: %s", absolute)
 			}
-			offset, err := s.offset(absolute)
+			offset, err := s.offsetForSize(absolute, info.Size())
 			complete = err == nil && offset == info.Size()
 			return err
 		})
@@ -87,6 +87,25 @@ func hasObservationStore(dir string) bool {
 	return false
 }
 
+// The archive lease prevents retention while the cursor is checked. A new
+// append after Stat is picked up next poll (or before retirement). Still
+// inspect every path, including old minutes, for truncation or a late tail.
+func openUnread(s *store, path string) (*os.File, int64, error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return nil, 0, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, 0, fmt.Errorf("archive input is not regular: %s", path)
+	}
+	offset, err := s.offsetForSize(path, info.Size())
+	if err != nil || offset == info.Size() {
+		return nil, offset, err
+	}
+	f, err := os.Open(path)
+	return f, offset, err
+}
+
 func collectSegments(dir, archiveDir string, paths []string, now time.Time) (int, error) {
 	added := 0
 	poll := paths == nil
@@ -120,7 +139,7 @@ func collectSegments(dir, archiveDir string, paths []string, now time.Time) (int
 			if err != nil {
 				return err
 			}
-			f, err := os.Open(path)
+			f, offset, err := openUnread(s, path)
 			if errors.Is(err, os.ErrNotExist) {
 				if !poll {
 					return fmt.Errorf("read archive before removal: %w", err)
@@ -139,6 +158,9 @@ func collectSegments(dir, archiveDir string, paths []string, now time.Time) (int
 			if err != nil {
 				return err
 			}
+			if f == nil {
+				continue
+			}
 			info, err := f.Stat()
 			if err != nil {
 				f.Close()
@@ -147,15 +169,6 @@ func collectSegments(dir, archiveDir string, paths []string, now time.Time) (int
 			if !info.Mode().IsRegular() {
 				f.Close()
 				return fmt.Errorf("archive input is not regular: %s", path)
-			}
-			offset, err := s.offset(path)
-			if err != nil {
-				f.Close()
-				return err
-			}
-			if info.Size() == offset {
-				f.Close()
-				continue
 			}
 			events := []Event{}
 			if info.Size() < offset {
@@ -193,10 +206,17 @@ func collectSegments(dir, archiveDir string, paths []string, now time.Time) (int
 					f.Close()
 					return fmt.Errorf("archive %s offset %d lacks receipt time", path, offset)
 				}
-				source := fmt.Sprintf("%s:%d", path, offset)
+				// Most developer log lines are not scoring evidence. Validate
+				// each envelope, but only allocate a source for consumed events.
+				pos := offset
+				offset += int64(len(data))
+				if record.Kind == "log" && !IsObservation(record.Message) {
+					continue
+				}
+				source := fmt.Sprintf("%s:%d", path, pos)
 				switch record.Kind {
 				case "log":
-					e, err := Parse(record.Message, record.ReceivedAt, source, "")
+					e, err := parseObservation(record.Message, record.ReceivedAt, source, "")
 					if err != nil {
 						f.Close()
 						return fmt.Errorf("%s: %w", source, err)
@@ -217,7 +237,6 @@ func collectSegments(dir, archiveDir string, paths []string, now time.Time) (int
 					f.Close()
 					return fmt.Errorf("unsupported archive record kind %q at %s", record.Kind, source)
 				}
-				offset += int64(len(data))
 			}
 			f.Close()
 			if !poll && offset != info.Size() {

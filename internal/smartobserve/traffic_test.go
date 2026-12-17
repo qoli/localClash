@@ -79,6 +79,43 @@ func TestTrafficAggregateConcurrentPeaksAndQuietWindows(t *testing.T) {
 	}
 }
 
+func TestTrafficDetailShardsUseSourcePartOrder(t *testing.T) {
+	dir := t.TempDir()
+	now := timestamp(t, "2026-12-05T16:40:00+08:00")
+	if err := PrepareStorage(dir, now); err != nil {
+		t.Fatal(err)
+	}
+	for i, host := range []string{"b.example.org", "a.example.org"} {
+		appendTraffic(t, dir, trafficPart(t, "runtime", 1, uint64(i), 2, "192.0.2.10", host, "tcp", trafficWindow(t, 1, 0, 10)))
+	}
+	policy, err := rewardPolicy(0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := withStore(dir, false, func(s *store) error {
+		if len(s.children) != 2 {
+			t.Fatal("expected two independent detail segments")
+		}
+		for i := 0; i < 2; i++ {
+			r := Result{RewardPolicy: policy}
+			if err := queryServiceTraffic(s, dir, Filter{IncludeEvents: true}, now, &r); err != nil {
+				return err
+			}
+			if len(r.TrafficGaps) != 0 || len(r.ServiceBandwidth) != 1 || len(r.ServiceBandwidth[0].Windows) != 1 {
+				t.Fatal("split batch was not reassembled", r)
+			}
+			w := r.ServiceBandwidth[0].Windows[0]
+			if w.Download != 20 || len(w.Routes) != 2 || w.Routes[0].Host != "b.example.org" || w.Routes[1].Host != "a.example.org" {
+				t.Fatalf("order=%d routes=%+v", i, w.Routes)
+			}
+			s.children[0], s.children[1] = s.children[1], s.children[0]
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestTrafficMissingPartAndBatchNeverInventQuietOrPeak(t *testing.T) {
 	dir := t.TempDir()
 	appendTraffic(t, dir, trafficPart(t, "r", 1, 0, 1, "192.0.2.10", "www.figma.com", "tcp", trafficWindow(t, 1, 0, 0)))

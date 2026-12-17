@@ -20,6 +20,25 @@ import (
 	"localclash/internal/runtimesupervision"
 )
 
+func TestSampleAutomaticRequiresActiveAbsoluteRuntime(t *testing.T) {
+	for _, args := range [][]string{
+		{"sample-automatic"},
+		{"sample-automatic", "--runtime", "relative"},
+		{"sample-automatic", "--runtime", t.TempDir(), "extra"},
+	} {
+		if err := run(t.Context(), args); err == nil || !strings.Contains(err.Error(), "absolute --runtime") {
+			t.Fatal(args, err)
+		}
+	}
+	dir := t.TempDir()
+	if err := run(t.Context(), []string{"sample-automatic", "--runtime", dir}); err == nil {
+		t.Fatal("collected samples without a running generation")
+	}
+	if entries, err := os.ReadDir(dir); err != nil || len(entries) != 0 {
+		t.Fatal("sampling modified the runtime directory", err)
+	}
+}
+
 func TestAutomaticWatchPublicationAndRollback(t *testing.T) {
 	if defaultPeriod != "15m" || poolprepare.DefaultTestDuration != 10*time.Minute || automaticPeriod != time.Minute {
 		t.Fatal("communication budget or schedule default changed")

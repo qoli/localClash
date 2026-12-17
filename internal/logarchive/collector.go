@@ -26,18 +26,30 @@ var authSecret = regexp.MustCompile(`(?i)(authorization[=: ]+)(?:(?:bearer|basic
 var urlCredentials = regexp.MustCompile(`(?i)(https?://)[^\s/@]+@`)
 
 func redact(s string) string {
-	for _, prefix := range []string{"[SmartObservation] ", "[SmartThroughput] ", "[TrafficSample] ", "[LocalClashRewardDecision] ", "[LocalClashRewardSnapshot] "} {
+	for _, prefix := range []string{"[SmartFallback] ", "[SmartObservation] ", "[SmartThroughput] ", "[TrafficSample] ", "[LocalClashRewardDecision] ", "[LocalClashRewardSnapshot] "} {
 		if i := strings.Index(s, prefix); i >= 0 {
 			var value any
-			if json.Unmarshal([]byte(s[i+len(prefix):]), &value) == nil {
+			raw := s[i+len(prefix):]
+			if decodeRedactionInput(prefix, raw, &value) {
 				data, err := json.Marshal(redactJSON(value))
 				if err == nil {
-					return s[:i] + prefix + string(data)
+					return redactText(s[:i]) + prefix + string(data)
 				}
 			}
 		}
 	}
 	return redactText(s)
+}
+
+func decodeRedactionInput(prefix, raw string, v *any) bool {
+	// Keep existing snapshot serialization stable. A fallback dial ID may
+	// occupy all 64 bits, so never round it through a JSON float64.
+	if prefix != "[SmartFallback] " {
+		return json.Unmarshal([]byte(raw), v) == nil
+	}
+	d := json.NewDecoder(strings.NewReader(raw))
+	d.UseNumber()
+	return d.Decode(v) == nil && strings.TrimSpace(raw[d.InputOffset():]) == ""
 }
 
 func redactJSON(value any) any {
@@ -62,10 +74,38 @@ func redactJSON(value any) any {
 }
 
 func redactText(s string) string {
-	s = authSecret.ReplaceAllString(s, "${1}<redacted>")
-	s = urlCredentials.ReplaceAllString(s, "${1}<redacted>@")
-	s = querySecret.ReplaceAllString(s, "${1}?<redacted>")
-	return namedSecret.ReplaceAllString(s, "${1}${2}<redacted>")
+	named := mayHaveNamedSecret(s)
+	if named {
+		s = authSecret.ReplaceAllString(s, "${1}<redacted>")
+	}
+	if strings.Contains(s, "://") {
+		if strings.Contains(s, "@") {
+			s = urlCredentials.ReplaceAllString(s, "${1}<redacted>@")
+		}
+		if strings.Contains(s, "?") {
+			s = querySecret.ReplaceAllString(s, "${1}?<redacted>")
+		}
+	}
+	if named {
+		s = namedSecret.ReplaceAllString(s, "${1}${2}<redacted>")
+	}
+	return s
+}
+
+// All names in authSecret and namedSecret end in n, d or t immediately
+// before a separator. Keep non-ASCII endings for the regexp's Unicode fold.
+// This only rules out impossible matches. The regexps still do all masking.
+func mayHaveNamedSecret(s string) bool {
+	for i := 1; i < len(s); i++ {
+		switch s[i] {
+		case '=', ':', ' ':
+			c := s[i-1] | 0x20
+			if c >= 0x80 || c == 'n' || c == 'd' || c == 't' {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // Run is an independent collector. Storage errors terminate only this process.

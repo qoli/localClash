@@ -45,6 +45,8 @@ type archive struct {
 	beforeRemove func(string) error
 	window       time.Duration
 	overhead     int64
+	charged      int64
+	oldest       time.Time // lower bound, including segments appended after a clock rollback
 }
 
 func openArchive(dir string, now time.Time) (*archive, error) {
@@ -111,7 +113,7 @@ func openRetainingPolicyArchive(dir string, now time.Time, beforeRemove func(str
 		if info.Size() > segmentLimit {
 			return nil, fmt.Errorf("oversized archive segment: %s", entry.Name())
 		}
-		a.segments = append(a.segments, segment{filepath.Join(dir, entry.Name()), minute, info.Size()})
+		a.addSegment(segment{filepath.Join(dir, entry.Name()), minute, info.Size()})
 	}
 	sort.Slice(a.segments, func(i, j int) bool { return a.segments[i].path < a.segments[j].path })
 	if err := a.prune(now); err != nil {
@@ -139,13 +141,17 @@ func charge(n int64) int64 {
 	}
 	return ((n + 4095) / 4096) * 4096
 }
-func (a *archive) used() int64 {
-	n := a.overhead
-	for _, s := range a.segments {
-		n += charge(s.size)
+
+func (a *archive) addSegment(s segment) {
+	if len(a.segments) == 0 || s.minute.Before(a.oldest) {
+		a.oldest = s.minute
 	}
-	return n
+	a.segments = append(a.segments, s)
+	a.charged += charge(s.size)
 }
+
+func (a *archive) used() int64 { return a.overhead + a.charged }
+
 func (a *archive) close() error {
 	if a.file != nil {
 		err := errors.Join(a.buffer.Flush(), a.file.Close())
@@ -184,7 +190,14 @@ func (a *archive) remove(index int) error {
 	if err := os.Remove(path); err != nil {
 		return err
 	}
-	a.segments = append(a.segments[:index], a.segments[index+1:]...)
+	// Commit accounting only after consumption and unlink both succeeded.
+	a.charged -= charge(a.segments[index].size)
+	if index == 0 {
+		a.segments[0] = segment{}
+		a.segments = a.segments[1:]
+	} else {
+		a.segments = append(a.segments[:index], a.segments[index+1:]...)
+	}
 	return nil
 }
 
@@ -197,9 +210,18 @@ func (a *archive) prune(now time.Time) error {
 		window = Window
 	}
 	cutoff := now.UTC().Add(-window + time.Minute)
+	if len(a.segments) == 0 || a.oldest.After(cutoff) {
+		return nil
+	}
+	// Arrival order need not be chronological. Recompute the bound only
+	// when something can expire, retaining the safe old bound on failure.
+	var oldest time.Time
 	for i := 0; i < len(a.segments); {
 		s := a.segments[i]
 		if s.minute.After(cutoff) {
+			if i == 0 || s.minute.Before(oldest) {
+				oldest = s.minute
+			}
 			i++
 			continue
 		}
@@ -207,6 +229,7 @@ func (a *archive) prune(now time.Time) error {
 			return err
 		}
 	}
+	a.oldest = oldest
 	return nil
 }
 
@@ -267,10 +290,12 @@ func (a *archive) appendRecord(r Record) error {
 		}
 		a.file = f
 		a.buffer = bufio.NewWriterSize(f, int(segmentLimit))
-		a.segments = append(a.segments, segment{path: f.Name(), minute: minute})
+		a.addSegment(segment{path: f.Name(), minute: minute})
 	}
 	n, err := a.buffer.Write(data)
-	a.segments[len(a.segments)-1].size += int64(n)
+	last := &a.segments[len(a.segments)-1]
+	a.charged += charge(last.size+int64(n)) - charge(last.size)
+	last.size += int64(n)
 	if err != nil {
 		return err
 	}

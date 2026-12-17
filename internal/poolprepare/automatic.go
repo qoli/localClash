@@ -71,26 +71,28 @@ func recentAvailability(history URLHistory, now time.Time) (availability, bool) 
 	return score, true
 }
 
-// SelectAutomatic reuses the full group's existing health checks and the same
-// subscription/dialer fingerprints as the communication-test worker. It issues
-// no probes. Aliases of one connection compete for a single slot.
-func SelectAutomatic(ctx context.Context, input poolcontract.Input, reader JSONReader, previous []string, now time.Time) (AutomaticSelection, error) {
-	var result AutomaticSelection
+type automaticSnapshot struct {
+	source  *Source
+	at      time.Time
+	Proxies map[string]automaticProxy `json:"proxies"`
+}
+
+type automaticProxy struct {
+	runtimeProxy
+	Endpoint      string           `json:"smartEndpointID"`
+	Delivery      *deliveryHistory `json:"smartHistory"`
+	FallbackGroup string           `json:"fallbackGroup"`
+	FallbackOn    []string         `json:"fallbackOn"`
+}
+
+func readAutomaticSnapshot(ctx context.Context, input poolcontract.Input, reader JSONReader, now time.Time) (automaticSnapshot, error) {
+	var snapshot automaticSnapshot
 	source, err := NewCandidateSource(input, SourceSpec{Kind: "mihomo", WeightGroup: poolcontract.FullGroup}, reader)
 	if err != nil {
-		return result, err
-	}
-	var snapshot struct {
-		Proxies map[string]struct {
-			runtimeProxy
-			Endpoint      string           `json:"smartEndpointID"`
-			Delivery      *deliveryHistory `json:"smartHistory"`
-			FallbackGroup string           `json:"fallbackGroup"`
-			FallbackOn    []string         `json:"fallbackOn"`
-		} `json:"proxies"`
+		return snapshot, err
 	}
 	if err := reader.ReadJSON(ctx, "/proxies", &snapshot); err != nil {
-		return result, err
+		return snapshot, err
 	}
 	// Timestamp after the complete response, so a new observation recorded
 	// during a large inventory read is not mistaken for a future timestamp.
@@ -101,43 +103,75 @@ func SelectAutomatic(ctx context.Context, input poolcontract.Input, reader JSONR
 	full := snapshot.Proxies[poolcontract.FullGroup]
 	if !strings.EqualFold(primary.Type, "smart") || !strings.EqualFold(full.Type, "smart") ||
 		primary.FallbackGroup != poolcontract.FullGroup || !slices.Equal(primary.FallbackOn, poolcontract.FallbackOn()) {
-		return result, errors.New("loaded Smart groups do not confirm the automatic fallback policy")
+		return snapshot, errors.New("loaded Smart groups do not confirm the automatic fallback policy")
 	}
 	names, err := proxyprobe.SelectableNames(input.Proxies)
 	if err != nil {
-		return result, err
+		return snapshot, err
 	}
 	members := make(map[string]bool, len(full.All))
 	for _, name := range full.All {
 		members[name] = true
 	}
 	if len(names) != len(full.All) || len(names) != len(members) {
-		return result, errors.New("incomplete Smart full group")
+		return snapshot, errors.New("incomplete Smart full group")
 	}
 	for _, name := range names {
 		p, ok := snapshot.Proxies[name]
 		if !members[name] || !ok || p.Type == "" || p.Name != name || p.All != nil {
-			return result, errors.New("Smart inventory differs from the selectable subscription")
+			return snapshot, errors.New("Smart inventory differs from the selectable subscription")
+		}
+		if _, candidate := source.byName[name]; candidate && !leafType(p.Type) {
+			return snapshot, errors.New("Smart subscription exit is no longer a leaf proxy")
 		}
 	}
 	// Weights are an optional tie-breaker. The Smart store may still be cold.
 	if err := source.readWeights(ctx); err != nil && ctx.Err() != nil {
-		return result, ctx.Err()
+		return snapshot, ctx.Err()
 	}
+	snapshot.source, snapshot.at = source, now
+	return snapshot, nil
+}
+
+// SelectAutomatic reuses the full group's existing health checks and the same
+// subscription/dialer fingerprints as the communication-test worker. It issues
+// no probes. Aliases of one connection compete for a single slot.
+func SelectAutomatic(ctx context.Context, input poolcontract.Input, reader JSONReader, previous []string, now time.Time) (AutomaticSelection, error) {
+	snapshot, err := readAutomaticSnapshot(ctx, input, reader, now)
+	if err != nil {
+		return AutomaticSelection{}, err
+	}
+	ranked, err := rankAutomatic(snapshot.source.candidates, previous, snapshot.at, snapshot.signal)
+	if err != nil {
+		return AutomaticSelection{}, err
+	}
+	return automaticMembership(ranked, poolcontract.AutomaticLimit), nil
+}
+
+type automaticSignal struct {
+	Health   URLHistory       `json:"health"`
+	Endpoint string           `json:"endpoint_id,omitempty"`
+	Delivery *deliveryHistory `json:"delivery,omitempty"`
+	Weight   float64          `json:"weight"`
+}
+
+func (snapshot automaticSnapshot) signal(name string) automaticSignal {
+	p := snapshot.Proxies[name]
+	return automaticSignal{p.Extra[poolcontract.HealthCheckURL], p.Endpoint, p.Delivery, snapshot.source.weights[name]}
+}
+
+func rankAutomatic(candidates []Candidate, previous []string, now time.Time, signal func(string) automaticSignal) ([]availability, error) {
 	incumbents := make(map[string]bool, len(previous))
 	for _, name := range previous {
 		incumbents[name] = true
 	}
 	var ranked []availability
 	unknown := false
-	for _, candidate := range source.candidates {
+	for _, candidate := range candidates {
 		var best availability
 		for _, name := range candidate.Names {
-			p := snapshot.Proxies[name]
-			if !leafType(p.Type) {
-				return result, errors.New("Smart subscription exit is no longer a leaf proxy")
-			}
-			score, observed := recentAvailability(p.Extra[poolcontract.HealthCheckURL], now)
+			p := signal(name)
+			score, observed := recentAvailability(p.Health, now)
 			if !observed {
 				unknown = true
 				continue
@@ -152,7 +186,7 @@ func SelectAutomatic(ctx context.Context, input poolcontract.Input, reader JSONR
 					score.delivery = p.Delivery
 				}
 			}
-			if w := source.weights[name]; !math.IsNaN(w) && !math.IsInf(w, 0) {
+			if w := p.Weight; !math.IsNaN(w) && !math.IsInf(w, 0) {
 				score.weight = w
 			}
 			if incumbents[name] {
@@ -167,8 +201,8 @@ func SelectAutomatic(ctx context.Context, input poolcontract.Input, reader JSONR
 			ranked = append(ranked, best)
 		}
 	}
-	if len(ranked) == 0 && (unknown || len(source.candidates) == 0) {
-		return result, ErrNoHealthHistory
+	if len(ranked) == 0 && (unknown || len(candidates) == 0) {
+		return nil, ErrNoHealthHistory
 	}
-	return automaticMembership(ranked, poolcontract.AutomaticLimit), nil
+	return ranked, nil
 }

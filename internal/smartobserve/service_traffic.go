@@ -174,14 +174,18 @@ func queryServiceTraffic(s *store, dir string, f Filter, now time.Time, result *
 		}
 		previousBatch[t.RuntimeID] = t.BatchSequence
 		complete := uint64(len(parts)) == t.PartCount
-		seen := map[uint64]bool{}
+		// Use only the observed length for allocation. This validates part
+		// indices and restores producer order across independent detail files.
+		ordered := make([]*Event, len(parts))
 		clocks := map[uint64]TrafficWindow{}
-		for _, e := range parts {
-			p := e.Traffic
-			if p.RuntimeID != t.RuntimeID || p.BatchSequence != t.BatchSequence || p.PartCount != t.PartCount || e.CoreVersion != base.CoreVersion || seen[p.PartIndex] {
+		for i := range parts {
+			p := parts[i].Traffic
+			if p.RuntimeID != t.RuntimeID || p.BatchSequence != t.BatchSequence || p.PartCount != t.PartCount ||
+				parts[i].CoreVersion != base.CoreVersion || p.PartIndex >= uint64(len(ordered)) || ordered[p.PartIndex] != nil {
 				complete = false
+			} else {
+				ordered[p.PartIndex] = &parts[i]
 			}
-			seen[p.PartIndex] = true
 			for _, w := range p.Windows {
 				if old, ok := clocks[w.Sequence]; ok && (old.Duration != w.Duration || !old.Start.Equal(w.Start) || !old.At.Equal(w.At)) {
 					complete = false
@@ -204,7 +208,8 @@ func queryServiceTraffic(s *store, dir string, f Filter, now time.Time, result *
 		}
 		windows := map[string]map[uint64]*ServiceWindow{}
 		rewardWindows := map[rewardWindowKey]*BandwidthRewardEvidence{}
-		for _, e := range parts {
+		for _, part := range ordered {
+			e := *part
 			service, basis := resolver.resolve(e.Destination)
 			if !matchesTraffic(e, f, service) {
 				continue

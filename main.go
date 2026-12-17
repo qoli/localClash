@@ -62,6 +62,8 @@ Usage:
   localclash logs observe [--archive-dir PATH] [--output-dir PATH] [--interval 30s] [--once]
   localclash logs import-report --input PATH [--output-dir PATH] --json
   localclash logs replay-rewards --archive-dir COPY [--since RFC3339 --until RFC3339] [--reconstruct | --compare-coverage] [--events] --json
+  localclash logs replay-fallbacks --archive-dir COPY --since RFC3339 --until RFC3339 [--events] --json
+  localclash logs replay-pools --archive-dir COPY --samples FILE [--health-lag 1s --margin 3s] --json
   localclash logs replay-quality --archive-dir COPY --since RFC3339 --until RFC3339 [--inputs-dir COPY] [--events] --json
   localclash logs observations [--since RFC3339] [--until RFC3339] [--group NAME] [--source-ip IP] [--service NAME] [--reward-half-life 1h] [--events] --json
 

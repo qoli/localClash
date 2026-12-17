@@ -34,10 +34,35 @@ func main() {
 
 func run(ctx context.Context, args []string) error {
 	if len(args) == 0 {
-		return errors.New("usage: localclash-pools prepare|refresh|schedule|features")
+		return errors.New("usage: localclash-pools prepare|refresh|schedule|features|sample-automatic")
 	}
 	flags := flag.NewFlagSet(args[0], flag.ContinueOnError)
 	switch args[0] {
+	case "sample-automatic":
+		workDir := flags.String("runtime", "", "active Mihomo runtime directory")
+		if err := flags.Parse(args[1:]); err != nil {
+			return err
+		}
+		if !filepath.IsAbs(*workDir) || flags.NArg() != 0 {
+			return errors.New("sample-automatic requires an absolute --runtime directory")
+		}
+		live, config, err := readActiveRuntime(*workDir)
+		if err != nil {
+			return err
+		}
+		defer live.client.HTTPClient.CloseIdleConnections()
+		input, err := poolcontract.AutomaticInput(config)
+		if err != nil {
+			return err
+		}
+		if input.Revision == "" {
+			return errors.New("no active Smart automatic provider")
+		}
+		sample, err := poolprepare.SampleAutomatic(ctx, input, live.client)
+		if err != nil {
+			return err
+		}
+		return json.NewEncoder(os.Stdout).Encode(sample)
 	case "features":
 		if len(args) != 1 {
 			return errors.New("usage: localclash-pools features")

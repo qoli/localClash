@@ -142,12 +142,19 @@ func withStoreFile(dir, filename string, write bool, fn func(*store) error) erro
 func indexTime(at time.Time) string { return at.UTC().Format("2006-01-02T15:04:05.000000000Z") }
 
 func (s *store) offset(path string) (int64, error) {
+	return s.offsetForSize(path, -1)
+}
+
+func (s *store) offsetForSize(path string, size int64) (int64, error) {
 	if s.managed != nil {
 		parts := strings.Split(filepath.Base(path), "-")
 		if len(parts) == 3 && parts[0] == "mihomo" {
 			at, err := time.Parse("20060102T1504Z", parts[1])
 			floor, floorErr := time.Parse(time.RFC3339Nano, string(s.tx.Bucket(metaBucket).Get([]byte("retired_before"))))
 			if err == nil && floorErr == nil && at.Add(time.Minute).Before(floor) {
+				if size >= 0 {
+					return size, nil
+				}
 				info, err := os.Stat(path)
 				if err != nil {
 					return 0, err

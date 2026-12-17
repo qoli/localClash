@@ -17,24 +17,34 @@ type BandwidthSummary struct {
 	LastDownloadRate       *float64   `json:"last_download_bytes_per_second,omitempty"`
 	LastRateBasis          string     `json:"last_rate_basis,omitempty"`
 	CompletedDownloadBytes int64      `json:"completed_download_bytes"`
+	lastRateAt             time.Time
+	lastRateID             string
 }
 
 func (b *BandwidthSummary) observe(e Event) {
+	// Immutable files in a minute have random suffixes. Their traversal order
+	// cannot determine which measurement is latest. Match the time/ID index.
+	latest := func(dst **time.Time) {
+		if *dst == nil || e.At.After(**dst) {
+			at := e.At
+			*dst = &at
+		}
+	}
 	switch e.Event {
 	case "throughput_summary":
 		b.ClosedFlowSummaries++
-		b.LastSummaryAt = &e.At
+		latest(&b.LastSummaryAt)
 		if e.DownloadedBytes != nil {
 			b.CompletedDownloadBytes += *e.DownloadedBytes
 		}
 	case "throughput_signal":
 		b.SignalEvents++
-		b.LastSignalAt = &e.At
+		latest(&b.LastSignalAt)
 	case "throughput_window":
 		b.WindowEvents++
 	case "throughput_legacy_low":
 		b.LegacyLowEvents++
-		b.LastSignalAt = &e.At
+		latest(&b.LastSignalAt)
 	case "throughput_legacy_evidence":
 		b.LegacyEvidenceEvents++
 	case "throughput_legacy_suspect":
@@ -42,8 +52,10 @@ func (b *BandwidthSummary) observe(e Event) {
 	case "throughput_legacy_confirmed":
 		b.LegacyConfirmedEvents++
 	}
-	if e.Bandwidth.DownloadBytesPerSec != nil {
+	if e.Bandwidth.DownloadBytesPerSec != nil && (b.LastDownloadRate == nil ||
+		e.At.After(b.lastRateAt) || e.At.Equal(b.lastRateAt) && e.ID > b.lastRateID) {
 		b.LastDownloadRate = e.Bandwidth.DownloadBytesPerSec
 		b.LastRateBasis = e.Bandwidth.RateBasis
+		b.lastRateAt, b.lastRateID = e.At, e.ID
 	}
 }

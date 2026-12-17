@@ -73,6 +73,30 @@ func TestThroughputMaintainedProducerFixture(t *testing.T) {
 	}
 }
 
+func TestBandwidthSummaryIndependentOfShardOrder(t *testing.T) {
+	at := time.Now().UTC()
+	early, same, latest := 1.0, 2.0, 3.0
+	n := int64(17)
+	events := []Event{
+		{ID: "b", Event: "throughput_signal", At: at, Bandwidth: &Bandwidth{RateBasis: "latest", DownloadBytesPerSec: &latest}},
+		{ID: "c", Event: "throughput_summary", At: at.Add(time.Second), DownloadedBytes: &n, Bandwidth: &Bandwidth{}},
+		{ID: "a", Event: "throughput_window", At: at, Bandwidth: &Bandwidth{RateBasis: "same", DownloadBytesPerSec: &same}},
+		{ID: "z", Event: "throughput_summary", At: at.Add(-time.Second), DownloadedBytes: &n, Bandwidth: &Bandwidth{RateBasis: "early", DownloadBytesPerSec: &early}},
+		{ID: "y", Event: "throughput_legacy_low", At: at.Add(-2 * time.Second), Bandwidth: &Bandwidth{}},
+	}
+	for first := range events {
+		var b BandwidthSummary
+		for j := range events {
+			b.observe(events[(j+first)%len(events)])
+		}
+		if !b.LastSignalAt.Equal(at) || !b.LastSummaryAt.Equal(at.Add(time.Second)) ||
+			b.LastRateBasis != "latest" || *b.LastDownloadRate != latest || b.CompletedDownloadBytes != 34 ||
+			b.SignalEvents != 1 || b.LegacyLowEvents != 1 || b.WindowEvents != 1 || b.ClosedFlowSummaries != 2 {
+			t.Fatalf("first=%d %+v", first, b)
+		}
+	}
+}
+
 func TestThroughputRecurringSignalsAndSummaryPersistSeparately(t *testing.T) {
 	archive, dir := t.TempDir(), t.TempDir()
 	at := timestamp(t, "2026-12-05T12:45:56.563904830+08:00")

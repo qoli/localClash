@@ -114,6 +114,10 @@ var logTime = regexp.MustCompile(`(?:^|\s)time=("[^"]+"|[^ ]+)`)
 var logMessage = regexp.MustCompile(`(?:^|\s)msg=("(?:[^"\\]|\\.)*")`)
 
 func IsObservation(message string) bool {
+	// A fallback group label can itself contain an observation marker.
+	if isFallbackRecord(message) {
+		return false
+	}
 	return strings.Contains(message, Prefix) || strings.Contains(message, ThroughputPrefix) || strings.Contains(message, TrafficPrefix) || strings.Contains(message, ExternalRewardPrefix) || strings.Contains(message, DecisionPrefix) || strings.Contains(message, DecisionManifestPrefix) || strings.Contains(message, "[SmartMonitor]")
 }
 
@@ -123,6 +127,10 @@ func Parse(message string, received time.Time, source, version string) (*Event, 
 	if !IsObservation(message) {
 		return nil, nil
 	}
+	return parseObservation(message, received, source, version)
+}
+
+func parseObservation(message string, received time.Time, source, version string) (*Event, error) {
 	at, basis := received, "received"
 	originalAt := ""
 	if m := logTime.FindStringSubmatch(message); m != nil {

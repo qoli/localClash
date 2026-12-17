@@ -187,7 +187,13 @@ func TestRejectUnsafeAndMalformedArchive(t *testing.T) {
 					t.Fatal(err)
 				}
 			case "permissions":
-				os.WriteFile(path, []byte("x"), 0644)
+				if err := os.WriteFile(path, []byte("x"), 0600); err != nil {
+					t.Fatal(err)
+				}
+				// Establish the unsafe fixture even with a restrictive umask.
+				if err := os.Chmod(path, 0644); err != nil {
+					t.Fatal(err)
+				}
 			case "name":
 				os.WriteFile(filepath.Join(dir, "mihomo-invalid.jsonl"), nil, 0600)
 			case "size":
@@ -255,6 +261,20 @@ func TestStructuredTrafficAndThroughputRedactionKeepsJSON(t *testing.T) {
 		if strings.Contains(got, "private") || decoded["windows"] == nil {
 			t.Fatalf("redaction lost evidence or leaked data: %s", got)
 		}
+	}
+}
+
+func TestFallbackRedactionPreservesExactIDAndMasksBothParts(t *testing.T) {
+	const prefix = "[SmartFallback] "
+	input := "[Smart] Fallback: group=[token=private] backup=[https://private@host/path?private] event=dial-failed attempted=1 " +
+		prefix + `{"group":"password=private","secret":"private","dial_id":18446744073709551615,"backup":"https://private@host/path?private"}`
+	got := redact(input)
+	_, raw, ok := strings.Cut(got, prefix)
+	var v struct {
+		ID uint64 `json:"dial_id"`
+	}
+	if !ok || strings.Contains(got, "private") || json.Unmarshal([]byte(raw), &v) != nil || v.ID != ^uint64(0) {
+		t.Fatal(got)
 	}
 }
 

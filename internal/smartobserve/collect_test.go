@@ -156,3 +156,50 @@ func TestSegmentCollectionPreservesPollAndDeduplicates(t *testing.T) {
 		t.Fatalf("segment cursor or poll changed: %+v %v", r, err)
 	}
 }
+
+func TestPollSkipsCompleteButRechecksOldSegments(t *testing.T) {
+	dir, archive := t.TempDir(), t.TempDir()
+	now := time.Now().UTC()
+	name := "mihomo-" + now.Add(-time.Minute).Format("20060102T1504Z") + "-old.jsonl"
+	add := func(id string) string {
+		return writeArchive(t, archive, name, map[string]any{"kind": "log", "message": payload(now.Format(time.RFC3339Nano), "first_write", id), "received_at": now})
+	}
+	path := add("first")
+	poll := func(want int) {
+		t.Helper()
+		n, err := Collect(dir, archive, now)
+		if err != nil || n != want {
+			t.Fatalf("poll %d want %d: %v", n, want, err)
+		}
+	}
+	poll(1)
+	poll(0)
+	if err := withStore(dir, false, func(s *store) error {
+		f, offset, err := openUnread(s, path)
+		if f != nil {
+			f.Close()
+			t.Fatal("reopened completed segment")
+		}
+		if offset == 0 {
+			t.Fatal("missing cursor")
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	add("late")
+	poll(1)
+	poll(0)
+	if err := os.Truncate(path, 0); err != nil {
+		t.Fatal(err)
+	}
+	poll(1) // explicit truncation gap
+	add("replaced")
+	poll(1)
+	if err := os.Mkdir(filepath.Join(archive, "mihomo-dir.jsonl"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Collect(dir, archive, now); err == nil || !strings.Contains(err.Error(), "not regular") {
+		t.Fatal("non-regular input skipped", err)
+	}
+}

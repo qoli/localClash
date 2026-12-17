@@ -42,7 +42,7 @@ func SupportsFallback(version string) bool {
 	}
 	switch fields[0] {
 	case "smart-ud7c67333617e-pb55facfc4ffd", "smart-ud7c67333617e-pcba9399b0557",
-		"smart-ud7c67333617e-pc3460b29f616":
+		"smart-ud7c67333617e-pc3460b29f616", "smart-ud7c67333617e-p99a889f8eb6d":
 		return true
 	}
 	return false

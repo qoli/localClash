@@ -44,9 +44,11 @@ func (a availability) retentionScore() float64 {
 	return health * reliability * (activity + diversity + volume)
 }
 
+const automaticHistorySlots = 10
+
 func automaticMembership(ranked []availability, limit int) AutomaticSelection {
 	// Bound historical preference to ten exits and at most one sixth of a pool.
-	return selectWithHistory(ranked, limit, min(10, limit/6))
+	return selectWithHistory(ranked, limit, min(automaticHistorySlots, limit/6))
 }
 
 func selectWithHistory(ranked []availability, limit, protected int) AutomaticSelection {
