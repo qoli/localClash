@@ -247,7 +247,7 @@ func schedule(ctx context.Context, workDir, period string, enhancedFilter bool, 
 	for {
 		status.EnhancedFilter = enhancedFilter
 		status.NextRunAt = &due
-		if err := writeScheduleStatus(statusPath, status); err != nil {
+		if err := writePoolJSON(statusPath, status); err != nil {
 			return err
 		}
 		timer := time.NewTimer(time.Until(due))
@@ -263,10 +263,17 @@ func schedule(ctx context.Context, workDir, period string, enhancedFilter bool, 
 		status.NextRunAt = nil
 		started := time.Now()
 		status.Refreshing, status.StartedAt = true, &started
-		if err := writeScheduleStatus(statusPath, status); err != nil {
+		if err := writePoolJSON(statusPath, status); err != nil {
 			return err
 		}
+		var budget poolprepare.Budget
+		if len(budgets) > 0 {
+			budget = budgets[0]
+		}
+		cfDone := make(chan error, 1)
+		go func() { cfDone <- testAutomaticCF(ctx, workDir, budget) }()
 		results, err := refresh(ctx, workDir, enhancedFilter, budgets...)
+		err = errors.Join(err, <-cfDone)
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
@@ -315,7 +322,7 @@ func schedule(ctx context.Context, workDir, period string, enhancedFilter bool, 
 	}
 }
 
-func writeScheduleStatus(path string, status scheduleStatus) error {
+func writePoolJSON(path string, status any) error {
 	data, err := json.Marshal(status)
 	if err != nil {
 		return err

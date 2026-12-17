@@ -98,3 +98,34 @@ func TestAutomaticEvidenceBoundsAndMonotonicity(t *testing.T) {
 		t.Fatal("failure did not reduce retention")
 	}
 }
+
+func TestCFBlacklistPrecedesAutomaticCapAndFollowsEndpoint(t *testing.T) {
+	now := time.Now()
+	in, r := automaticInventory(t, now, poolcontract.AutomaticLimit+2)
+	id := fmt.Sprintf("%064x", 123)
+	for i, p := range in.Proxies {
+		name := p["name"].(string)
+		r.setHealth(name, now, true, uint16(i+1))
+		if i < 2 {
+			r.proxies[name]["smartEndpointID"] = id
+			r.proxies[name]["smartHistory"] = deliveryHistory{TCP: 5, Bytes: 5000, Destinations: 2}
+		}
+	}
+	s, err := SelectAutomaticWithBlacklist(t.Context(), in, r, nil, now, map[string]bool{id: true})
+	if err != nil || s.Excluded != 1 || len(s.Names) != 200 || len(s.Probes) != 201 || !s.Inventory[id] || s.Names[0] != "exit-0002" || s.Names[199] != "exit-0201" {
+		t.Fatal(err, s.Names)
+	}
+	if last := s.Probes[200]; last.ID != id || last.DeliveryScore <= 0 {
+		t.Fatal("no recovery probe", last)
+	}
+	fallback := s.Probes[0].ID
+	if fallback == "" || fallback == "exit-0002" {
+		t.Fatal(fallback)
+	}
+	// A replacement using the same display name must not inherit the ban.
+	r.proxies["exit-0000"]["smartEndpointID"] = fmt.Sprintf("%064x", 456)
+	s, err = SelectAutomaticWithBlacklist(t.Context(), in, r, nil, now, map[string]bool{id: true, fallback: true})
+	if err != nil || s.Excluded != 2 || s.Names[0] != "exit-0000" || s.Names[1] != "exit-0003" {
+		t.Fatal(err, s.Names)
+	}
+}

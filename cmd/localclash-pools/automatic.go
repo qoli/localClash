@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -20,14 +19,15 @@ import (
 const automaticPeriod = time.Minute
 
 type automaticStatus struct {
-	CheckedAt time.Time `json:"checked_at"`
-	State     string    `json:"state"`
-	Eligible  int       `json:"eligible"`
-	Selected  int       `json:"selected"`
+	CheckedAt  time.Time `json:"checked_at"`
+	State      string    `json:"state"`
+	Eligible   int       `json:"eligible"`
+	Selected   int       `json:"selected"`
+	CFExcluded int       `json:"cf_excluded"`
 }
 
 // Service qualification can take several minutes. A separate single-flight
-// loop keeps health-based selection current without starting any new probes.
+// loop publishes from the last completed blacklist without waiting for network tests.
 func scheduleAutomatic(ctx context.Context, workDir string) {
 	ticker := time.NewTicker(automaticPeriod)
 	defer ticker.Stop()
@@ -50,11 +50,7 @@ func scheduleAutomatic(ctx context.Context, workDir string) {
 			}
 		} else {
 			status.CheckedAt = time.Now().UTC()
-			data, err := json.Marshal(status)
-			if err == nil {
-				err = poolcontract.WriteFile(path, data)
-			}
-			if err != nil {
+			if err := writePoolJSON(path, status); err != nil {
 				fmt.Fprintln(os.Stderr, "write Smart automatic status:", err)
 			}
 		}
@@ -67,6 +63,12 @@ func scheduleAutomatic(ctx context.Context, workDir string) {
 }
 
 func refreshAutomatic(ctx context.Context, workDir string) (automaticStatus, error) {
+	return automaticRound(ctx, workDir, nil)
+}
+
+// A non-nil test budget runs only the scheduled blacklist refresh. The minute
+// publisher and the test worker never write each other's output.
+func automaticRound(ctx context.Context, workDir string, budget *poolprepare.Budget) (automaticStatus, error) {
 	status := automaticStatus{State: "inactive"}
 	state, err := runtimesupervision.Read(workDir)
 	if errors.Is(err, os.ErrNotExist) || (err == nil && (state.State != runtimesupervision.StateRunning || filepath.Base(state.CorePath) != runtimeprofile.ManagedSmartCoreName)) {
@@ -89,17 +91,26 @@ func refreshAutomatic(ctx context.Context, workDir string) (automaticStatus, err
 	if err != nil {
 		return status, err
 	}
-	selection, err := poolprepare.SelectAutomatic(ctx, input, live.client, previous, time.Time{})
+	history, err := readCFHistory(workDir)
 	if err != nil {
 		return status, err
 	}
+	selection, err := poolprepare.SelectAutomaticWithBlacklist(ctx, input, live.client, previous, time.Time{}, history.blocked())
+	if err != nil {
+		return status, err
+	}
+	if budget != nil {
+		return status, refreshCF(ctx, live, input, selection, history, *budget)
+	}
+	status.Eligible = selection.Eligible
+	status.CFExcluded = selection.Excluded
+	names := selection.Names
 	path := filepath.Join(workDir, pool.Path(input.Revision))
-	if err := publish(ctx, live, pool, path, input, capability.Result{Qualified: selection.Names}); err != nil {
+	if err := publish(ctx, live, pool, path, input, capability.Result{Qualified: names}); err != nil {
 		return status, err
 	}
 	status.State = "ready"
-	status.Eligible = selection.Eligible
-	status.Selected = len(selection.Names)
+	status.Selected = len(names)
 	return status, nil
 }
 

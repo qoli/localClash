@@ -6,9 +6,18 @@ import (
 	"time"
 )
 
+const automaticCFID = "network.smart.turnstile.v1"
+
 // Registration supplies one implementation of the same protocol. Product
 // communication requirements remain here; Mihomo owns runtime route quality.
 func definitionFor(id string, opts Options) (CommunicationTest, error) {
+	if id == automaticCFID {
+		return cfTest{definition: TestDefinition{
+			ID: id, Version: 1, Source: SourceSpec{Kind: "input"}, Budget: opts.Budget,
+			Delivery:    DeliveryPolicy{Minimum: 1, OnInsufficient: PublishCurrent},
+			ExitTimeout: 2*cfTimeout + time.Second, Steps: []Step{{ID: "turnstile_js", Timeout: cfTimeout, Attempts: 2}},
+		}}, nil
+	}
 	pool, ok := poolcontract.Lookup(id)
 	if !ok {
 		return nil, fmt.Errorf("unsupported communication test %q", id)

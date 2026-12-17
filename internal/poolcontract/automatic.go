@@ -19,10 +19,10 @@ const (
 	AutomaticExclude    = "^" + RejectName + "$"
 )
 
-// Automatic is derived from Smart health history. Keep it outside All/Lookup,
+// Automatic excludes exits on the CF blacklist. Keep it outside All/Lookup,
 // which enumerate communication tests, including during subscription refresh.
 func Automatic() Pool {
-	return Pool{Capability: AutomaticCapability, Provider: "localclash-qualified-auto", QualificationVersion: 1}
+	return Pool{Capability: AutomaticCapability, Provider: "localclash-qualified-auto", QualificationVersion: 2}
 }
 
 func FallbackOn() []string {

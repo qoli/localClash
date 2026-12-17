@@ -17,8 +17,16 @@ import (
 // AutomaticSelection is a membership decision, never a service qualification.
 // Preserve the previous provider when the controller has no usable snapshot.
 type AutomaticSelection struct {
-	Eligible int
-	Names    []string
+	Eligible  int
+	Names     []string
+	Excluded  int
+	Probes    []AutomaticExit
+	Inventory map[string]bool
+}
+
+type AutomaticExit struct {
+	Name, ID      string
+	DeliveryScore float64
 }
 
 var ErrNoHealthHistory = errors.New("waiting for fresh Smart health history")
@@ -137,6 +145,12 @@ func readAutomaticSnapshot(ctx context.Context, input poolcontract.Input, reader
 // subscription/dialer fingerprints as the communication-test worker. It issues
 // no probes. Aliases of one connection compete for a single slot.
 func SelectAutomatic(ctx context.Context, input poolcontract.Input, reader JSONReader, previous []string, now time.Time) (AutomaticSelection, error) {
+	return SelectAutomaticWithBlacklist(ctx, input, reader, previous, now, nil)
+}
+
+// Exclude before applying the cap so healthy alternatives can fill vacated slots.
+// A missing Smart ID uses the subscription and dialer fingerprint, never the display name.
+func SelectAutomaticWithBlacklist(ctx context.Context, input poolcontract.Input, reader JSONReader, previous []string, now time.Time, blocked map[string]bool) (AutomaticSelection, error) {
 	snapshot, err := readAutomaticSnapshot(ctx, input, reader, now)
 	if err != nil {
 		return AutomaticSelection{}, err
@@ -145,7 +159,40 @@ func SelectAutomatic(ctx context.Context, input poolcontract.Input, reader JSONR
 	if err != nil {
 		return AutomaticSelection{}, err
 	}
-	return automaticMembership(ranked, poolcontract.AutomaticLimit), nil
+	ids := make(map[string]string, len(snapshot.source.byName))
+	inventory := make(map[string]bool, len(snapshot.source.byName))
+	for name, index := range snapshot.source.byName {
+		id := snapshot.Proxies[name].Endpoint
+		if !smartexternal.ValidEndpointID(id) {
+			id = "definition:" + snapshot.source.candidates[index].ID
+		}
+		ids[name] = id
+		inventory[id] = true
+	}
+	var retest []AutomaticExit
+	seen := make(map[string]bool)
+	scores := make(map[string]float64)
+	slices.SortFunc(ranked, compareAvailability)
+	ranked = slices.DeleteFunc(ranked, func(a availability) bool {
+		id := ids[a.name]
+		if blocked[id] {
+			if !seen[id] {
+				retest = append(retest, AutomaticExit{Name: a.name, ID: id, DeliveryScore: a.retentionScore()})
+				seen[id] = true
+			}
+			return true
+		}
+		scores[a.name] = a.retentionScore()
+		return false
+	})
+	out := automaticMembership(ranked, poolcontract.AutomaticLimit)
+	out.Excluded = len(retest)
+	out.Inventory = inventory
+	for _, name := range out.Names {
+		out.Probes = append(out.Probes, AutomaticExit{Name: name, ID: ids[name], DeliveryScore: scores[name]})
+	}
+	out.Probes = append(out.Probes, retest...)
+	return out, nil
 }
 
 type automaticSignal struct {
