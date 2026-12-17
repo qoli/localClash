@@ -127,6 +127,9 @@ func TestProbeWebSocketRequiresTwoEchoes(t *testing.T) {
 			if err != nil {
 				return
 			}
+			if r.URL.Path == "/wrong" {
+				message = []byte("unexpected")
+			}
 			if r.URL.Path == "/close" && index == 1 {
 				return
 			}
@@ -146,6 +149,16 @@ func TestProbeWebSocketRequiresTwoEchoes(t *testing.T) {
 		result.Stage != "echo" || result.Messages != 1 || result.Error == "" {
 		t.Fatalf("premature WebSocket close = %+v", result)
 	}
+	if got := probeWebSocketPair(t.Context(), client, secureURL+"/close", secureURL, 0); !got.passed() || got.Messages != 2 || got.PrimaryFailure == nil || got.PrimaryFailure.Messages != 1 {
+		t.Fatalf("backup must independently complete both echoes: %+v", got)
+	}
+	if got := probeWebSocketPair(t.Context(), client, secureURL+"/close", secureURL+"/wrong", 0); got.passed() || got.Error != "unexpected_websocket_echo" {
+		t.Fatalf("bad backup echo accepted: %+v", got)
+	}
+	if got := probeWebSocketPair(t.Context(), client, secureURL, secureURL+"/wrong", 0); !got.passed() || got.PrimaryFailure != nil {
+		t.Fatalf("healthy primary: %+v", got)
+	}
+
 }
 
 func sseTestEvents(count int) string {

@@ -87,9 +87,21 @@ UUID 不作為跨輪永久身分。別名保留，但相同連線只測一次；
 清空新交付，或 `fail` 不發布並回報不足。未測、失敗和未完成者不能用來補足數量。
 
 目前 ChatGPT 最低為 1；SMTP 保留原有最低 8 的 readiness 門檻，兩者均使用
-`publish_current`。空合格集合透過既有明確的 REJECT provider 表示，不放行未測出口。
+`publish_current`。SMTP 與未指定地區的 ChatGPT 空集合仍使用 REJECT。
 ChatGPT 保留原有 OAuth、Statsig、IP family 及選用串流要求，單出口總額度為 2 分鐘；
 SMTP 維持 10 秒並驗證 STARTTLS 憑證與 TLS 後 EHLO。
+
+增強篩選先連線 `wss://ws.vi-server.org/mirror`，失敗才試 `wss://echo.websocket.org`。
+兩者共用每次 16 秒額度，主端點最多 8 秒。單一連線必須完成兩次文字回聲，
+備援不能沿用前一次的成功訊息。逐次紀錄包含端點及主端點失敗原因。
+
+美國優先與台灣優先在本輪實測通過數為零時，發布階段分別選取完整可選訂閱中
+伺服器 IP 由 `geoip.dat` 判定為 US 或 TW 的所有節點，包含未測及未通過者。
+名稱、域名及中繼節點不提供地區證據。此預測不保證實際出口位置或 ChatGPT 可用性。
+`selection.stage=geoip_fallback` 和 `fallback_count` 記錄回退，實測通過數仍為零，
+不寫入虛假的 Statsig 國別或通過歷史。有任何實測通過時只發布通過者。
+無同區匹配時保留相同訂閱修訂與資格版本的既有 provider，首次建立則使用 REJECT。
+取消或執行錯誤不發布。
 
 呼叫者取消、測試額度耗盡、單出口逾時、通信不合格及執行環境錯誤分別記錄。
 取消／執行錯誤不發布新的 provider，原執行原因保留。

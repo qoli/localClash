@@ -37,8 +37,8 @@ type Pool struct {
 
 var registeredPools = []Pool{
 	{Capability: ChatGPTCapability, Provider: "localclash-qualified-chatgpt", QualificationVersion: 5},
-	{Capability: ChatGPTUSCapability, Provider: "localclash-qualified-chatgpt-us", QualificationVersion: 3},
-	{Capability: ChatGPTTWCapability, Provider: "localclash-qualified-chatgpt-tw", QualificationVersion: 3},
+	{Capability: ChatGPTUSCapability, Provider: "localclash-qualified-chatgpt-us", QualificationVersion: 4},
+	{Capability: ChatGPTTWCapability, Provider: "localclash-qualified-chatgpt-tw", QualificationVersion: 4},
 	{Capability: SMTPCapability, Provider: "localclash-qualified-smtp", QualificationVersion: 4},
 }
 

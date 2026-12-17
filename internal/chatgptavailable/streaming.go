@@ -20,15 +20,16 @@ import (
 )
 
 const (
-	streamSSEURL         = "https://httpbingo.org/sse?delay=0s&duration=5s&count=3"
-	streamWebSocketURL   = "wss://ws.postman-echo.com/raw"
-	streamingConcurrency = 6
-	streamingAttempts    = 3
-	streamingPasses      = 2
-	streamingTimeout     = 16 * time.Second
-	sseEvents            = 3
-	sseMinimumSpan       = 3 * time.Second
-	webSocketEchoGap     = 2500 * time.Millisecond
+	streamSSEURL          = "https://httpbingo.org/sse?delay=0s&duration=5s&count=3"
+	streamWebSocketURL    = "wss://ws.vi-server.org/mirror"
+	streamWebSocketBackup = "wss://echo.websocket.org"
+	streamingConcurrency  = 6
+	streamingAttempts     = 3
+	streamingPasses       = 2
+	streamingTimeout      = 16 * time.Second
+	sseEvents             = 3
+	sseMinimumSpan        = 3 * time.Second
+	webSocketEchoGap      = 2500 * time.Millisecond
 )
 
 type streamVerification struct {
@@ -46,14 +47,16 @@ type streamAttempt struct {
 }
 
 type streamObservation struct {
-	Stage      string `json:"stage"`
-	Error      string `json:"error,omitempty"`
-	HTTPStatus int    `json:"http_status,omitempty"`
-	Protocol   string `json:"protocol,omitempty"`
-	Messages   int    `json:"messages"`
-	FirstMS    int64  `json:"first_ms,omitempty"`
-	SpanMS     int64  `json:"span_ms,omitempty"`
-	DurationMS int64  `json:"duration_ms"`
+	Endpoint       string             `json:"endpoint,omitempty"`
+	PrimaryFailure *streamObservation `json:"primary_failure,omitempty"`
+	Stage          string             `json:"stage"`
+	Error          string             `json:"error,omitempty"`
+	HTTPStatus     int                `json:"http_status,omitempty"`
+	Protocol       string             `json:"protocol,omitempty"`
+	Messages       int                `json:"messages"`
+	FirstMS        int64              `json:"first_ms,omitempty"`
+	SpanMS         int64              `json:"span_ms,omitempty"`
+	DurationMS     int64              `json:"duration_ms"`
 }
 
 func (o streamObservation) passed() bool {
@@ -110,7 +113,7 @@ func (p *MihomoProber) probeStreaming(ctx context.Context, client *http.Client) 
 			})
 		}()
 		ws := p.measureStream(ctx, "websocket", attempt, func(ctx context.Context) streamObservation {
-			return probeWebSocket(ctx, wsClient, streamWebSocketURL, webSocketEchoGap)
+			return probeWebSocketPair(ctx, wsClient, streamWebSocketURL, streamWebSocketBackup, webSocketEchoGap)
 		})
 		return streamAttempt{SSE: <-sse, WebSocket: ws}
 	})
@@ -248,9 +251,23 @@ func readSSE(body io.Reader, result *streamObservation, started time.Time, minim
 	return ""
 }
 
+// Split the existing attempt deadline. Both sockets use the same candidate
+// transport and each must complete its own two-message exchange.
+func probeWebSocketPair(ctx context.Context, client *http.Client, primary, backup string, pause time.Duration) streamObservation {
+	first, cancel := context.WithTimeout(ctx, streamingTimeout/2)
+	result := probeWebSocket(first, client, primary, pause)
+	cancel()
+	if result.passed() || ctx.Err() != nil {
+		return result
+	}
+	retry := probeWebSocket(ctx, client, backup, pause)
+	retry.PrimaryFailure = &result
+	return retry
+}
+
 func probeWebSocket(ctx context.Context, client *http.Client, endpoint string, pause time.Duration) streamObservation {
 	started := time.Now()
-	result := streamObservation{Stage: "upgrade"}
+	result := streamObservation{Stage: "upgrade", Endpoint: endpoint}
 	conn, resp, err := websocket.Dial(ctx, endpoint, &websocket.DialOptions{HTTPClient: client})
 	if resp != nil {
 		result.HTTPStatus, result.Protocol = resp.StatusCode, resp.Proto
@@ -280,6 +297,10 @@ func probeWebSocket(ctx context.Context, client *http.Client, endpoint string, p
 			return result
 		}
 		kind, message, err := conn.Read(ctx)
+		// WebSocket.org sends a single server identifier before the first echo.
+		if err == nil && index == 0 && endpoint == streamWebSocketBackup && kind == websocket.MessageText && strings.HasPrefix(string(message), "Request served by ") {
+			kind, message, err = conn.Read(ctx)
+		}
 		if err != nil {
 			result.Error = streamError(err)
 			return result

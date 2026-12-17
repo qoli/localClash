@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"path/filepath"
 
 	"localclash/internal/capability"
 	"localclash/internal/poolcontract"
@@ -75,10 +76,14 @@ func Qualify(ctx context.Context, pool poolcontract.Pool, input poolcontract.Inp
 	if !run.Delivery.Publish {
 		result.Selection.Action = capability.KeepPrevious
 	}
-	if test, ok := test.(interface {
-		annotate(*capability.Result, RunResult)
-	}); ok {
-		test.annotate(&result, run)
+	if chat, ok := test.(*chatGPTTest); ok {
+		chat.annotate(&result, run)
+		if runErr == nil && saveErr == nil {
+			path := filepath.Join(opts.RuntimeDir, pool.Path(input.Revision))
+			if err := chat.geoFallback(&result, source, pool, path); err != nil {
+				return result, fmt.Errorf("ChatGPT GeoIP fallback: %w", err)
+			}
+		}
 	}
 	if pool.Capability == poolcontract.SMTPCapability {
 		result.SMTPQuality = &capability.SMTPQuality{Probed: run.Usage.Started, Passed: run.Delivery.Qualified}

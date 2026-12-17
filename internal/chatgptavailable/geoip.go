@@ -14,15 +14,14 @@ import (
 // server GeoIP is an ordering hint for unlabeled exits. Unknown countries stay
 // eligible after the configured tiers. Equal ranks retain subscription order.
 func orderCandidatesByGeoIP(candidates []Candidate, path string, order []string) (*capability.GeoIPOrder, error) {
-	countries, err := geoipCountries(path, candidates)
+	countries, err := ServerCountries(path, candidates)
 	if err != nil {
 		return nil, err
 	}
 	report := &capability.GeoIPOrder{Countries: slices.Clone(order), PredictedCounts: make(map[string]int), NameHintCounts: make(map[string]int)}
 	ranks := make(map[string]int, len(candidates))
 	for _, candidate := range candidates {
-		_, addr := candidateAddress(candidate)
-		code := countries[addr]
+		code := countries[candidate.Fingerprint]
 		if code == "" {
 			code = "unknown"
 		}
@@ -71,4 +70,19 @@ func geoipCountries(path string, candidates []Candidate) (map[netip.Addr]string,
 		}
 	}
 	return geoip.Countries(path, addresses)
+}
+
+// ServerCountries maps exit fingerprints to server GeoIP only. Never infer
+// a fallback country from a subscription label or an intermediate dialer.
+func ServerCountries(path string, candidates []Candidate) (map[string]string, error) {
+	countries, err := geoipCountries(path, candidates)
+	if err != nil {
+		return nil, err
+	}
+	result := make(map[string]string, len(candidates))
+	for _, candidate := range candidates {
+		_, addr := candidateAddress(candidate)
+		result[candidate.Fingerprint] = countries[addr]
+	}
+	return result, nil
 }
