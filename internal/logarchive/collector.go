@@ -362,10 +362,14 @@ func writeArchiveMode(dir string, raw bool) error {
 	return d.Sync()
 }
 
-func collect(ctx context.Context, config string, emit func(Record)) {
+func streamClient() *http.Client {
 	transport := &http.Transport{Proxy: nil, DialContext: (&net.Dialer{Timeout: 5 * time.Second}).DialContext, DisableKeepAlives: true}
-	defer transport.CloseIdleConnections()
-	client := &http.Client{Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	return &http.Client{Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+}
+
+func collect(ctx context.Context, config string, emit func(Record)) {
+	client := streamClient()
+	defer client.CloseIdleConnections()
 	unavailable := false
 	for ctx.Err() == nil {
 		err := stream(ctx, client, config, func(r Record) {
@@ -395,6 +399,21 @@ func stream(ctx context.Context, httpClient *http.Client, config string, emit fu
 	if err != nil {
 		return err
 	}
+	return streamController(ctx, httpClient, c, "", emit)
+}
+
+// StreamTraffic reads only live traffic windows. There is no archive replay,
+// log-level mutation or subscription to the isolated probe process.
+func StreamTraffic(ctx context.Context, c *mihomoapi.Client, emit func(Record)) error {
+	if c == nil {
+		return errors.New("missing shadow controller")
+	}
+	client := streamClient()
+	defer client.CloseIdleConnections()
+	return streamController(ctx, client, c, "[TrafficSample] ", emit)
+}
+
+func streamController(ctx context.Context, httpClient *http.Client, c *mihomoapi.Client, prefix string, emit func(Record)) error {
 	u := url.URL{Scheme: "http", Host: c.Controller, Path: "/logs", RawQuery: "level=debug"}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
 	if err != nil {
@@ -412,7 +431,11 @@ func stream(ctx context.Context, httpClient *http.Client, config string, emit fu
 		return fmt.Errorf("log stream HTTP %d", resp.StatusCode)
 	}
 	scanner := bufio.NewScanner(resp.Body)
-	scanner.Buffer(make([]byte, 4096), 16<<10)
+	limit := 16 << 10
+	if prefix != "" {
+		limit = 1 << 20
+	} // A single batched traffic sample may exceed a regular log line.
+	scanner.Buffer(make([]byte, 4096), limit)
 	for scanner.Scan() {
 		var line struct {
 			Type    string `json:"type"`
@@ -423,6 +446,9 @@ func stream(ctx context.Context, httpClient *http.Client, config string, emit fu
 		}
 		if line.Type == "" || line.Payload == "" {
 			return errors.New("controller log frame lacks type or payload")
+		}
+		if !strings.HasPrefix(line.Payload, prefix) {
+			continue
 		}
 		if c.Secret != "" {
 			line.Payload = strings.ReplaceAll(line.Payload, c.Secret, "<redacted>")

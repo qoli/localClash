@@ -33,10 +33,11 @@ const BatchSize = 512
 var listenerStartup sync.Mutex
 
 type Options struct {
-	CorePath       string
-	RuntimeParent  string
-	RuntimePrefix  string
-	ListenerPrefix string
+	RejectUnmatched bool
+	CorePath        string
+	RuntimeParent   string
+	RuntimePrefix   string
+	ListenerPrefix  string
 	// PacketTargets uses fixed-target UDP tunnels instead of candidate HTTP listeners.
 	PacketTargets []string
 }
@@ -121,7 +122,7 @@ func Start(ctx context.Context, proxies []map[string]any, candidateNames []strin
 		return nil, err
 	}
 	configPath := filepath.Join(runtimeDir, "config.yaml")
-	if err := writeConfig(configPath, proxies, listenerNames, listenerPorts, options.ListenerPrefix, options.PacketTargets); err != nil {
+	if err := writeConfig(configPath, proxies, listenerNames, listenerPorts, options); err != nil {
 		return nil, err
 	}
 	probeCore := filepath.Join(runtimeDir, "mihomo-probe")
@@ -333,7 +334,8 @@ func reservePorts(count int) ([]int, error) {
 	return ports, nil
 }
 
-func writeConfig(path string, proxies []map[string]any, candidateNames []string, ports []int, listenerPrefix string, packetTargets []string) error {
+func writeConfig(path string, proxies []map[string]any, candidateNames []string, ports []int, options Options) error {
+	listenerPrefix, packetTargets := options.ListenerPrefix, options.PacketTargets
 	if len(candidateNames) != len(ports) {
 		return fmt.Errorf("isolated proxy probe has %d candidates but %d ports", len(candidateNames), len(ports))
 	}
@@ -366,6 +368,9 @@ func writeConfig(path string, proxies []map[string]any, candidateNames []string,
 		"proxies":      proxies,
 		"listeners":    listeners,
 		"rules":        []string{"MATCH,DIRECT"},
+	}
+	if options.RejectUnmatched {
+		config["rules"] = []string{"MATCH,REJECT"}
 	}
 	data, err := yaml.Marshal(config)
 	if err != nil {

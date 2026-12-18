@@ -136,7 +136,7 @@ func TestWriteConfigUsesAllDefinitionsAndDedicatedCandidateListeners(t *testing.
 		{"name": "US alias", "type": "ss", "server": "127.0.0.1", "port": 10001, "cipher": "aes-128-gcm", "password": "secret"},
 		{"name": "JP 01", "type": "trojan", "server": "127.0.0.1", "port": 10002, "password": "secret"},
 	}
-	if err := writeConfig(path, proxies, []string{"US 01", "JP 01"}, []int{19001, 19002}, "test-probe", nil); err != nil {
+	if err := writeConfig(path, proxies, []string{"US 01", "JP 01"}, []int{19001, 19002}, Options{ListenerPrefix: "test-probe"}); err != nil {
 		t.Fatal(err)
 	}
 	data, err := os.ReadFile(path)
@@ -246,7 +246,7 @@ func TestGeneratedConfigPassesBundledMihomoValidation(t *testing.T) {
 		"name": "US 01", "type": "ss", "server": "127.0.0.1", "port": 10001,
 		"cipher": "aes-128-gcm", "password": "secret",
 	}}
-	if err := writeConfig(configPath, proxies, []string{"US 01", "DIRECT"}, []int{19001, 19002}, "test-probe", nil); err != nil {
+	if err := writeConfig(configPath, proxies, []string{"US 01", "DIRECT"}, []int{19001, 19002}, Options{ListenerPrefix: "test-probe"}); err != nil {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -316,5 +316,16 @@ func TestPacketSessionForwardsDIRECTAndCleansUp(t *testing.T) {
 	session.Close()
 	if _, err := os.Stat(runtimeDir); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("closed session directory still exists: %v", err)
+	}
+}
+
+func TestRejectUnmatchedSession(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	if err := writeConfig(path, nil, []string{"shadow-exit-0", "DIRECT"}, []int{8001, 8002}, Options{ListenerPrefix: "probe", RejectUnmatched: true}); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(path)
+	if err != nil || !strings.Contains(string(b), "MATCH,REJECT") || strings.Contains(string(b), "MATCH,DIRECT") || !strings.Contains(string(b), "proxy: shadow-exit-0") {
+		t.Fatalf("unsafe probe config: %v", err)
 	}
 }

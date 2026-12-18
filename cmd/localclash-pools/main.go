@@ -34,10 +34,12 @@ func main() {
 
 func run(ctx context.Context, args []string) error {
 	if len(args) == 0 {
-		return errors.New("usage: localclash-pools prepare|refresh|schedule|features|sample-automatic")
+		return errors.New("usage: localclash-pools prepare|refresh|schedule|features|sample-automatic|shadow-run|shadow-report")
 	}
 	flags := flag.NewFlagSet(args[0], flag.ContinueOnError)
 	switch args[0] {
+	case "shadow-run", "shadow-report":
+		return shadowCommand(ctx, flags, args[1:])
 	case "sample-automatic":
 		workDir := flags.String("runtime", "", "active Mihomo runtime directory")
 		if err := flags.Parse(args[1:]); err != nil {

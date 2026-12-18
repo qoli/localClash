@@ -16,3 +16,5 @@ Manage Mihomo through the CLI and MCP.
 Voluntary support: USDT on Ethereum (ERC-20) to `0x932eC04e3806b6BaC0E47Ba947b55bc023105Bec` (`ronniewong.eth`).
 
 Smart 選路觀測的收集、歷史匯入與時間查詢，見[觀測資料入口](docs/smart-observations.md)。
+
+手動啟動 GitHub 背景探測和查看影子推薦，見[影子探索原型](docs/shadow-traffic.md)。
