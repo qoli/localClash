@@ -26,7 +26,10 @@ type profile struct {
 
 // No user-supplied URL, path, headers, query, cookies or redirects.
 var profiles = map[string]profile{
-	"github.com": {"git-v2-refs-v1", "/octocat/Hello-World.git/info/refs?service=git-upload-pack", func(resp *http.Response, b []byte) bool {
+	"github.com": {"git-v2-refs-v2", "/octocat/Hello-World.git/info/refs?service=git-upload-pack", func(resp *http.Response, b []byte) bool {
+		// GitHub may precede the protocol v2 announcement with the
+		// smart HTTP service pkt-line and a flush packet.
+		b = bytes.TrimPrefix(b, []byte("001e# service=git-upload-pack\n0000"))
 		return resp.Header.Get("Content-Type") == "application/x-git-upload-pack-advertisement" && bytes.HasPrefix(b, []byte("000eversion 2\n")) && bytes.HasSuffix(b, []byte("0000"))
 	}},
 	"raw.githubusercontent.com": {"git-copying-v1", "/git/git/2b8f67cf026274450a444a363100d33b45040298/COPYING", func(_ *http.Response, b []byte) bool {

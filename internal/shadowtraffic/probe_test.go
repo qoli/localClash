@@ -52,7 +52,15 @@ func TestPublicResource(t *testing.T) {
 	for _, tc := range []struct {
 		status     int
 		body, want string
-	}{{200, "000eversion 2\n0000", "ok"}, {302, "", "http"}, {429, "", "http"}, {200, "portal", "body"}, {200, strings.Repeat("x", maxTransfer), "body"}} {
+	}{
+		{200, "000eversion 2\n0000", "ok"},
+		{200, "001e# service=git-upload-pack\n0000000eversion 2\n0028agent=git/github-b3846aa8ef1f-Linux\n0013ls-refs=unborn\n0027fetch=shallow wait-for-done filter\n0012server-option\n0017object-format=sha1\n0000", "ok"},
+		{200, "001e# service=git-upload-pack\n000eversion 2\n0000", "body"},
+		{200, "001e# service=git-upload-pack\n0000000eversion 1\n0000", "body"},
+		{200, "001e# service=git-upload-pack\n0000000eversion 2\n", "body"},
+		{302, "", "http"}, {429, "", "http"}, {200, "portal", "body"},
+		{200, strings.Repeat("x", maxTransfer), "body"},
+	} {
 		srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if r.Host != github || r.Method != "GET" || r.RequestURI != profiles[github].path || r.Header.Get("Git-Protocol") != "version=2" || r.Header.Get("Cookie") != "" || r.Header.Get("Authorization") != "" {
 				t.Error("unexpected request")
