@@ -1,0 +1,12 @@
+{
+  "name": "localclash-cf-probe",
+  "main": "worker.mjs",
+  "compatibility_date": "2026-12-01",
+  "workers_dev": false,
+  "preview_urls": false,
+  "routes": [
+    { "pattern": "204443.xyz", "custom_domain": true },
+    { "pattern": "cf-probe.ronniewong.cc", "custom_domain": true }
+  ],
+  "observability": { "enabled": false }
+}

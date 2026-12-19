@@ -49,3 +49,17 @@ func TestCFBlacklistPersistenceAndRecovery(t *testing.T) {
 		t.Fatal("corrupt marks silently cleared")
 	}
 }
+
+func TestCFIgnoreLegacyHistory(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Dir(cfPath(dir)), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(cfPath(dir), []byte(`{"marks":{"old":{"blocked":true},"good":{"blocked":false}}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	h, err := readCFHistory(dir)
+	if err != nil || len(h.Marks) != 0 {
+		t.Fatal(h, err)
+	}
+}

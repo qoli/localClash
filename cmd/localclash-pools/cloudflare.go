@@ -19,6 +19,7 @@ type cfMark struct {
 }
 
 type cfHistory struct {
+	TestID    string            `json:"test_id"`
 	UpdatedAt time.Time         `json:"updated_at"`
 	Checked   int               `json:"checked"`
 	Retried   int               `json:"retried"`
@@ -44,6 +45,13 @@ func readCFHistory(dir string) (cfHistory, error) {
 	}
 	if h.Marks == nil {
 		return h, errors.New("missing automatic CF marks")
+	}
+	// Legacy snapshots describe script downloads, not API access.
+	if h.TestID == "" {
+		return cfHistory{}, nil
+	}
+	if h.TestID != poolprepare.AutomaticCFID {
+		return cfHistory{}, errors.New("unknown automatic CF test")
 	}
 	return h, nil
 }
@@ -122,7 +130,7 @@ func refreshCF(ctx context.Context, live *activeRuntime, input poolcontract.Inpu
 // Inactive or budget-skipped exits keep their last verdict until a successful
 // retest. Forget IDs no longer present in the subscription.
 func (h cfHistory) merge(inventory map[string]bool, completed map[string]cfMark, retries int) cfHistory {
-	next := cfHistory{UpdatedAt: time.Now().UTC(), Checked: len(completed), Retried: retries, Marks: make(map[string]cfMark)}
+	next := cfHistory{TestID: poolprepare.AutomaticCFID, UpdatedAt: time.Now().UTC(), Checked: len(completed), Retried: retries, Marks: make(map[string]cfMark)}
 	for id := range inventory {
 		mark, ok := h.Marks[id]
 		if fresh, done := completed[id]; done && (!ok || fresh.CheckedAt.After(mark.CheckedAt)) {

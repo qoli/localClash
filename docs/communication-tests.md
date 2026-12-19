@@ -33,11 +33,13 @@ ChatGPT 或 SMTP 資格。每分鐘發布時只讀取最近完成的 CF 黑名�
 線路池定時更新時（預設每 15 分鐘），透過隔離 Mihomo 測試本輪自動池候選及
 健康檢查已恢復的黑名單出口。先測上次 CF 通過的出口，再依 Smart 實際交付紀錄
 安排其他候選。最多同時測 4 個出口。每次 GET
-`https://challenges.cloudflare.com/turnstile/v0/api.js` 必須在 5 秒內收到 HTTP 200
-並完整讀取 JavaScript，檢查內容類型、大小和 Turnstile 標記。失敗後用同一出口再試
-一次，兩次失敗才列入黑名單。任一次成功即可解除，下一次分鐘發布時生效。
-此檢查只證明腳本可下載，無法驗證特定網站的人機挑戰結果。
+`https://204443.xyz/v1/probe` 帶新的 128 位隨機 nonce，限時 5 秒，不跟隨重新導向。
+只有 HTTP 200、完整的 JSON 回應（最多 4096 bytes）、`probe` 為 `localclash-cf-v1`
+且 nonce 相符才通過。收到 `CF-Mitigated: challenge` 直接列入黑名單，其他失敗
+用同一出口重試一次，仍失敗才列入。複測通過後，下一次分鐘發布時解除。
+這只驗證測試站當下的 API 通信，其他網站的防護規則與請求特徵可能不同。
 
+只採用 `test_id` 為 `network.smart.bfm.v1` 的結果。舊腳本測試的紀錄不參與排序或排除。
 `qualified-pools/automatic-cf.json` 以 Smart 出口 ID 記錄結果，缺少有效 ID 時採用
 包含撥號鏈的連線指紋。未測過的出口按原有健康規則參選。預算到期而未完成的出口
 保留上次結果。測試執行錯誤或執行中的核心世代改變時保留舊檔。每輪完成後原子更新，

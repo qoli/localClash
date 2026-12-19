@@ -1,8 +1,10 @@
 package poolprepare
 
 import (
-	"bytes"
 	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
 	"io"
 	"mime"
 	"net/http"
@@ -11,9 +13,9 @@ import (
 )
 
 const (
-	cfScript   = "https://challenges.cloudflare.com/turnstile/v0/api.js"
+	bfmURL     = "https://204443.xyz/v1/probe"
 	cfTimeout  = 5 * time.Second
-	cfMaxBytes = 1 << 20
+	cfMaxBytes = 4096
 )
 
 type cfResult struct {
@@ -31,11 +33,9 @@ func (t cfTest) Probe(ctx context.Context, c Candidate, transport ProbeTransport
 	if err != nil {
 		return ProbeResult{}, err
 	}
-	// Override redirect handling only for this fixed resource. Client.Timeout
-	// covers the whole chain including the body of the versioned script.
 	scoped := *client
 	scoped.Timeout = cfTimeout
-	scoped.CheckRedirect = cfRedirect
+	scoped.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	result := checkCF(ctx, &scoped)
 	observation := ProbeResult{Verdict: Failed}
 	if result.pass {
@@ -50,7 +50,7 @@ func (t cfTest) Probe(ctx context.Context, c Candidate, transport ProbeTransport
 // RunAutomaticCF uses the already validated Smart snapshot. History is keyed by
 // endpoint, including when a new display name represents the same exit.
 func RunAutomaticCF(ctx context.Context, exits []AutomaticExit, records map[string]HistoryRecord, budget Budget, transport TransportFactory) (RunResult, error) {
-	test, err := definitionFor(automaticCFID, Options{Budget: budget})
+	test, err := definitionFor(AutomaticCFID, Options{Budget: budget})
 	if err != nil {
 		return RunResult{}, err
 	}
@@ -72,38 +72,45 @@ func checkCF(ctx context.Context, client *http.Client) cfResult {
 	var r cfResult
 	for attempt := 0; attempt < 2 && ctx.Err() == nil; attempt++ {
 		r.retried = attempt > 0
-		if downloadCF(ctx, client) {
-			r.pass = true
-			return r
+		var challenged bool
+		r.pass, challenged = probeBFM(ctx, client)
+		if r.pass || challenged {
+			break
 		}
 	}
 	return r
 }
 
-func cfRedirect(req *http.Request, via []*http.Request) error {
-	u := req.URL
-	if len(via) > 2 || u.Scheme != "https" || u.Host != "challenges.cloudflare.com" || u.User != nil ||
-		!strings.HasPrefix(u.Path, "/turnstile/v0/") || !strings.HasSuffix(u.Path, "/api.js") {
-		return http.ErrUseLastResponse
-	}
-	return nil
-}
-
-func downloadCF(ctx context.Context, client *http.Client) bool {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, cfScript, nil)
+// An explicit challenge is conclusive even if a second request might succeed.
+func probeBFM(ctx context.Context, client *http.Client) (passed, challenged bool) {
+	var token [16]byte
+	rand.Read(token[:])
+	nonce := hex.EncodeToString(token[:])
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, bfmURL+"?nonce="+nonce, nil)
 	if err != nil {
-		return false
+		return false, false
 	}
-	req.Close = true // Retry on a new connection through the same exit.
+	req.Header.Set("Accept", "application/json")
+	req.Close = true
 	resp, err := client.Do(req)
 	if err != nil {
-		return false
+		return false, false
 	}
 	defer resp.Body.Close()
+	if strings.EqualFold(resp.Header.Get("Cf-Mitigated"), "challenge") {
+		return false, true
+	}
 	media, _, err := mime.ParseMediaType(resp.Header.Get("Content-Type"))
-	if err != nil || resp.StatusCode != http.StatusOK || (media != "application/javascript" && media != "text/javascript") {
-		return false
+	if err != nil || resp.StatusCode != http.StatusOK || media != "application/json" {
+		return false, false
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, cfMaxBytes+1))
-	return err == nil && len(body) > 10000 && len(body) <= cfMaxBytes && bytes.Contains(body, []byte("turnstile"))
+	if err != nil || len(body) > cfMaxBytes {
+		return false, false
+	}
+	var data struct {
+		Probe string `json:"probe"`
+		Nonce string `json:"nonce"`
+	}
+	return json.Unmarshal(body, &data) == nil && data.Probe == "localclash-cf-v1" && data.Nonce == nonce, false
 }
