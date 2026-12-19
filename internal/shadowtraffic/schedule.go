@@ -73,6 +73,9 @@ func (d *Destination) next(candidates []Candidate, now time.Time) *Candidate {
 	bestPriority := 100
 	var oldest time.Time
 	for i, c := range candidates {
+		if now.Before(d.Cooldown[c.ID]) {
+			continue
+		}
 		q := d.Quality[c.ID]
 		priority := 4
 		var last time.Time
@@ -113,6 +116,9 @@ func (d *Destination) next(candidates []Candidate, now time.Time) *Candidate {
 func (d *Destination) rank(candidates []Candidate, now time.Time) {
 	r := Ranking{At: now}
 	for _, c := range candidates {
+		if now.Before(d.Cooldown[c.ID]) {
+			continue
+		}
 		q := d.Quality[c.ID]
 		if len(q) != 2 || q[0].Outcome != "ok" || q[1].Outcome != "ok" || q[1].At.Sub(q[0].At) < confirmGap || q[1].At.After(now) || now.Sub(q[0].At) >= freshness {
 			continue
@@ -161,7 +167,15 @@ func (s *State) reserve(p Policy, now time.Time, candidates []Candidate) []job {
 			break
 		}
 		d := s.Hosts[h]
-		c := d.next(candidates, now)
+		var c *Candidate
+		if p.ValidatePredictions && (s.Charged <= p.DailyBytes-2*maxTransfer || d.Trial != nil) {
+			c = d.validation(candidates, now, time.Duration(p.IntervalSeconds)*time.Second)
+		} else {
+			d.Trial = nil
+		}
+		if c == nil {
+			c = d.next(candidates, now)
+		}
 		if c == nil {
 			continue
 		}
@@ -179,8 +193,20 @@ func (s *State) record(j job, r Result) {
 	d := s.Hosts[j.host]
 	s.Charged -= maxTransfer - r.Bytes
 	r.Main = j.exit.Main
-	q := append(d.Quality[j.exit.ID], r)
-	d.Quality[j.exit.ID] = q[max(0, len(q)-2):]
+	if t := d.Trial; t != nil {
+		if t.Second || r.Status == 429 {
+			d.Trial = nil
+		}
+		if r.Outcome != "ok" {
+			if d.Cooldown == nil {
+				d.Cooldown = map[string]time.Time{}
+			}
+			d.Cooldown[j.exit.ID] = r.At.Add(freshness)
+		}
+	} else {
+		q := append(d.Quality[j.exit.ID], r)
+		d.Quality[j.exit.ID] = q[max(0, len(q)-2):]
+	}
 	if r.Status == 429 {
 		d.PausedUntil = r.At.Add(time.Hour)
 	}

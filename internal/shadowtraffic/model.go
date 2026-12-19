@@ -24,11 +24,12 @@ const (
 )
 
 type Policy struct {
-	Enabled         bool     `json:"enabled"`
-	Hosts           []string `json:"hosts"`
-	DailyBytes      int64    `json:"daily_bytes"`
-	IntervalSeconds int      `json:"interval_seconds"`
-	Concurrency     int      `json:"concurrency"`
+	ValidatePredictions bool     `json:"validate_predictions"`
+	Enabled             bool     `json:"enabled"`
+	Hosts               []string `json:"hosts"`
+	DailyBytes          int64    `json:"daily_bytes"`
+	IntervalSeconds     int      `json:"interval_seconds"`
+	Concurrency         int      `json:"concurrency"`
 }
 
 func ReadPolicy(r io.Reader) (Policy, error) {
@@ -148,16 +149,19 @@ type Summary struct {
 	Across Counts `json:"across"`
 }
 type Destination struct {
-	Summary     *Summary            `json:"comparison_summary,omitempty"`
-	Profile     string              `json:"profile"`
-	LastDemand  time.Time           `json:"last_demand"`
-	LastAttempt time.Time           `json:"last_attempt"`
-	PausedUntil time.Time           `json:"paused_until"`
-	Attempts    int                 `json:"attempts"`
-	Quality     map[string][]Result `json:"quality_by_endpoint"`
-	Ranking     Ranking             `json:"recommendations"`
-	Previous    []Ranking           `json:"previous,omitempty"`
-	Comparisons []Comparison        `json:"comparisons"`
+	Trial       *Trial               `json:"trial,omitempty"`
+	LastTrial   time.Time            `json:"last_trial,omitempty"`
+	Cooldown    map[string]time.Time `json:"cooldown,omitempty"`
+	Summary     *Summary             `json:"comparison_summary,omitempty"`
+	Profile     string               `json:"profile"`
+	LastDemand  time.Time            `json:"last_demand"`
+	LastAttempt time.Time            `json:"last_attempt"`
+	PausedUntil time.Time            `json:"paused_until"`
+	Attempts    int                  `json:"attempts"`
+	Quality     map[string][]Result  `json:"quality_by_endpoint"`
+	Ranking     Ranking              `json:"recommendations"`
+	Previous    []Ranking            `json:"previous,omitempty"`
+	Comparisons []Comparison         `json:"comparisons"`
 }
 type State struct {
 	Version   int                     `json:"schema_version"`
@@ -183,6 +187,11 @@ func (s *State) prepare(p Policy, now time.Time) {
 		if d == nil || d.Profile != profiles[h].name {
 			d = &Destination{Profile: profiles[h].name, Quality: map[string][]Result{}}
 			s.Hosts[h] = d
+		}
+		for id, until := range d.Cooldown {
+			if !now.Before(until) {
+				delete(d.Cooldown, id)
+			}
 		}
 		for id, q := range d.Quality {
 			q = slices.DeleteFunc(q, func(r Result) bool { return now.Sub(r.At) > retention })

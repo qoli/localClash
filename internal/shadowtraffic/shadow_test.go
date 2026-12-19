@@ -189,3 +189,83 @@ func TestCandidateJoin(t *testing.T) {
 		t.Fatalf("%v %v", got, sample.Validate())
 	}
 }
+
+func TestProspectiveTrialUsesTwoNormalSlots(t *testing.T) {
+	now := time.Date(2026, 12, 19, 7, 0, 0, 0, time.UTC)
+	p := policy(t)
+	p.ValidatePredictions = true
+	s := State{Version: schema, Hosts: map[string]*Destination{}}
+	s.prepare(p, now)
+	d := s.Hosts[github]
+	d.Ranking = Ranking{At: now.Add(-time.Minute), Across: &Choice{Endpoint: "out", MeanMS: 123, Expires: now.Add(time.Minute)}}
+	d.observe(Demand{Host: github, Endpoint: "in", ID: "sample", Start: now.Add(-time.Second), At: now})
+	cs := []Candidate{{ID: "in", Main: true}, {ID: "out"}}
+	first := s.reserve(p, now, cs)
+	if len(first) != 1 || d.Trial == nil || d.Trial.First != first[0].exit.ID || d.Trial.Second {
+		t.Fatal("missing precommitted trial")
+	}
+	s.record(first[0], Result{At: now, Outcome: "ok", Bytes: 500})
+	if len(s.reserve(p, now.Add(29*time.Second), cs)) != 0 {
+		t.Fatal("frequency bypass")
+	}
+	d.Ranking = Ranking{}
+	second := s.reserve(p, now.Add(30*time.Second), cs)
+	if len(second) != 1 || !d.Trial.Second || d.Trial.Forecast.MeanMS != 123 || second[0].exit.ID == first[0].exit.ID {
+		t.Fatal("comparison drifted")
+	}
+	s.record(second[0], Result{At: now, Outcome: "timeout", Bytes: 100})
+	if len(d.Quality) != 0 || s.Charged != 600 || d.Trial != nil || d.Cooldown[second[0].exit.ID].IsZero() {
+		t.Fatal("holdout contamination or budget")
+	}
+	if d.validation(cs, now.Add(31*time.Second), 30*time.Second) != nil {
+		t.Fatal("repeat trial")
+	}
+}
+
+func TestJournalOutlivesSnapshotAndRecordsFailures(t *testing.T) {
+	dir := t.TempDir()
+	old := time.Now().UTC().Add(-10 * 24 * time.Hour)
+	if err := appendHistory(dir, Entry{At: old, Event: "old"}); err != nil {
+		t.Fatal(err)
+	}
+	w := Worker{Policy: policy(t), Dir: dir}
+	if err := w.cycle(t.Context(), nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	w.Inventory = func(context.Context) ([]Candidate, error) {
+		return []Candidate{{ID: "exit", Definition: map[string]any{"password": "not-in-history"}}}, nil
+	}
+	w.runBatch = func(context.Context, string, string, []job) ([]Result, error) {
+		return []Result{{Outcome: "timeout", At: time.Now(), Bytes: 45}}, nil
+	}
+	now := time.Now().UTC()
+	var samples []Demand
+	for i := 1; i <= 140; i++ {
+		samples = append(samples, Demand{Host: github, Endpoint: "actual", Start: now.Add(-time.Second), At: now, ID: strings.Repeat("d", i)})
+	}
+	if err := w.cycle(t.Context(), samples, map[string]time.Time{}); err != nil {
+		t.Fatal(err)
+	}
+	files, err := filepath.Glob(filepath.Join(dir, "history", "*.jsonl"))
+	if err != nil || len(files) != 1 {
+		t.Fatal(files, err)
+	}
+	data, err := os.ReadFile(files[0])
+	if err != nil || strings.Contains(string(data), "not-in-history") {
+		t.Fatal(err)
+	}
+	var counts = map[string]int{}
+	for _, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
+		var e Entry
+		if err := json.Unmarshal([]byte(line), &e); err != nil {
+			t.Fatal(err)
+		}
+		counts[e.Event]++
+		if e.Event == "probe" && (e.Result.Outcome != "timeout" || e.Result.Bytes != 45) {
+			t.Fatal(e)
+		}
+	}
+	if counts["comparison"] != 140 || counts["reserved"] != 1 || counts["probe"] != 1 || counts["ranking"] != 1 {
+		t.Fatal(counts)
+	}
+}

@@ -399,21 +399,26 @@ func stream(ctx context.Context, httpClient *http.Client, config string, emit fu
 	if err != nil {
 		return err
 	}
-	return streamController(ctx, httpClient, c, "", emit)
+	return streamController(ctx, httpClient, c, "", emit, nil)
 }
 
 // StreamTraffic reads only live traffic windows. There is no archive replay,
 // log-level mutation or subscription to the isolated probe process.
 func StreamTraffic(ctx context.Context, c *mihomoapi.Client, emit func(Record)) error {
+	return WatchTraffic(ctx, c, emit, nil)
+}
+
+// WatchTraffic also signals stream liveness without exposing unrelated payloads.
+func WatchTraffic(ctx context.Context, c *mihomoapi.Client, emit func(Record), pulse func()) error {
 	if c == nil {
 		return errors.New("missing shadow controller")
 	}
 	client := streamClient()
 	defer client.CloseIdleConnections()
-	return streamController(ctx, client, c, "[TrafficSample] ", emit)
+	return streamController(ctx, client, c, "[TrafficSample] ", emit, pulse)
 }
 
-func streamController(ctx context.Context, httpClient *http.Client, c *mihomoapi.Client, prefix string, emit func(Record)) error {
+func streamController(ctx context.Context, httpClient *http.Client, c *mihomoapi.Client, prefix string, emit func(Record), pulse func()) error {
 	u := url.URL{Scheme: "http", Host: c.Controller, Path: "/logs", RawQuery: "level=debug"}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
 	if err != nil {
@@ -446,6 +451,9 @@ func streamController(ctx context.Context, httpClient *http.Client, c *mihomoapi
 		}
 		if line.Type == "" || line.Payload == "" {
 			return errors.New("controller log frame lacks type or payload")
+		}
+		if pulse != nil {
+			pulse()
 		}
 		if !strings.HasPrefix(line.Payload, prefix) {
 			continue

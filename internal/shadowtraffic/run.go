@@ -67,6 +67,7 @@ func Report(dir string, now time.Time) (*State, error) {
 type Worker struct {
 	Dir, Core string
 	Policy    Policy
+	Check     func() error
 	Inventory func(context.Context) ([]Candidate, error)
 	runBatch  func(context.Context, string, string, []job) ([]Result, error)
 }
@@ -85,10 +86,26 @@ func (w Worker) cycle(ctx context.Context, pending []Demand, active map[string]t
 			return err
 		}
 		now := time.Now().UTC()
+		if s.Day != now.Format(time.DateOnly) || active == nil {
+			if err := prune(w.Dir, now); err != nil {
+				return err
+			}
+		}
 		s.prepare(w.Policy, now)
+		if active == nil {
+			for _, d := range s.Hosts {
+				d.Trial = nil
+				d.Previous = nil
+				d.Ranking = Ranking{}
+			}
+		}
 		dirty := active == nil // initialize a readable idle report before subscribing
 		for _, v := range pending {
 			if d := s.Hosts[v.Host]; d != nil && now.Sub(v.At) < demandTTL && d.observe(v) {
+				last := d.Comparisons[len(d.Comparisons)-1]
+				if err := appendHistory(w.Dir, Entry{Event: "comparison", Host: v.Host, Profile: d.Profile, Comparison: &last}); err != nil {
+					return err
+				}
 				dirty = true
 				active[v.Host] = d.LastDemand
 			}
@@ -122,18 +139,39 @@ func (w Worker) cycle(ctx context.Context, pending []Demand, active map[string]t
 		if err := s.save(w.Dir); err != nil {
 			return err
 		}
+		entry := func(j job, kind string, r *Result) error {
+			d := s.Hosts[j.host]
+			return appendHistory(w.Dir, Entry{Event: kind, Host: j.host, Profile: d.Profile, Attempt: d.Attempts, Endpoint: j.exit.ID, Trial: d.Trial, Result: r})
+		}
 		if len(jobs) > 0 {
+			for _, j := range jobs {
+				if err := entry(j, "reserved", nil); err != nil {
+					return err
+				}
+			}
 			results, err := w.runBatch(ctx, w.Core, w.Dir, jobs)
 			if err != nil {
+				for _, j := range jobs {
+					if e := entry(j, "interrupted", nil); e != nil {
+						return e
+					}
+				}
 				return err
 			}
 			for i, j := range jobs {
+				results[i].Main = j.exit.Main
+				if err := entry(j, "probe", &results[i]); err != nil {
+					return err
+				}
 				s.record(j, results[i])
 			}
 		}
 		now = time.Now().UTC()
-		for _, d := range s.Hosts {
+		for h, d := range s.Hosts {
 			d.rank(candidates, now)
+			if err := appendHistory(w.Dir, Entry{Event: "ranking", At: now, Host: h, Profile: d.Profile, Ranking: &d.Ranking}); err != nil {
+				return err
+			}
 		}
 		return s.save(w.Dir)
 	})
@@ -155,13 +193,25 @@ func (w Worker) Run(parent context.Context, client *mihomoapi.Client) error {
 	ctx, cancel := context.WithCancelCause(parent)
 	defer cancel(nil)
 	events := make(chan Demand, 256)
+	pulse := make(chan struct{}, 1)
+	lastFrame := time.Now()
+	connected := false
+	lastHeartbeat := lastFrame
+	done := make(chan struct{})
+	defer func() { cancel(nil); <-done }()
 	go func() {
-		err := logarchive.StreamTraffic(ctx, client, func(r logarchive.Record) {
+		defer close(done)
+		err := logarchive.WatchTraffic(ctx, client, func(r logarchive.Record) {
 			if v, ok := w.Policy.Parse(r.Message, r.ReceivedAt); ok {
 				select {
 				case events <- v:
 				case <-ctx.Done():
 				}
+			}
+		}, func() {
+			select {
+			case pulse <- struct{}{}:
+			default:
 			}
 		})
 		cancel(err)
@@ -174,6 +224,14 @@ func (w Worker) Run(parent context.Context, client *mihomoapi.Client) error {
 		select {
 		case <-ctx.Done():
 			return context.Cause(ctx)
+		case <-pulse:
+			lastFrame = time.Now()
+			if !connected {
+				if err := StreamEvent(w.Dir, "connected"); err != nil {
+					return err
+				}
+				connected = true
+			}
 		case v := <-events:
 			pending = append(pending, v)
 			if len(pending) == 256 {
@@ -183,6 +241,20 @@ func (w Worker) Run(parent context.Context, client *mihomoapi.Client) error {
 				pending = pending[:0]
 			}
 		case now := <-ticker.C:
+			if now.Sub(lastFrame) > 90*time.Second {
+				return errors.New("shadow controller stream idle")
+			}
+			if w.Check != nil {
+				if err := w.Check(); err != nil {
+					return err
+				}
+			}
+			if connected && now.Sub(lastHeartbeat) >= time.Minute {
+				if err := StreamEvent(w.Dir, "heartbeat"); err != nil {
+					return err
+				}
+				lastHeartbeat = now
+			}
 			for h, at := range active {
 				if now.Sub(at) >= demandTTL {
 					delete(active, h)
