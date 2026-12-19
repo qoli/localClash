@@ -439,8 +439,10 @@ func maintainRoot(dir, root string, p StoragePolicy, now time.Time, status *Stor
 		sort.Strings(keys)
 		for _, key := range keys {
 			segments := groups[key]
-			if err := foldSegments(dir, root, s, segments, now); err != nil {
-				return err
+			if !p.expireOnly {
+				if err := foldSegments(dir, root, s, segments, now); err != nil {
+					return err
+				}
 			}
 			for _, seg := range segments {
 				if err := withStoreFile(filepath.Join(root, "details"), seg.File, false, func(part *store) error {

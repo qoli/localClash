@@ -2,6 +2,7 @@ package smartobserve
 
 import (
 	"bytes"
+	"cmp"
 	"fmt"
 	"math"
 	"slices"
@@ -153,15 +154,6 @@ func (a *AdviceEngine) update(dir string, now time.Time, controller *smartextern
 		}
 		return AdviceResult{}, err
 	}
-	if controller != nil {
-		// The controller owns current holds. A released or pruned hold must
-		// still invalidate older delivery that overlaps the withdrawal.
-		past := revocations[controller.Identity]
-		for i := range past {
-			past[i].Until = past[i].At
-		}
-		revocations[controller.Identity] = append(past, controller.Revocations...)
-	}
 	for key, events := range a.batches {
 		recent := false
 		for _, e := range events {
@@ -180,8 +172,29 @@ func (a *AdviceEngine) update(dir string, now time.Time, controller *smartextern
 			delete(a.batches, key)
 		}
 	}
-	out := buildAdvice(a.batches, resolver, now, revocations)
-	candidates := buildBandwidthCandidates(a.batches, resolver, defaultHostRoles(), now, revocations)
+	return scoreAdvice(a.batches, resolver, now, controller, revocations, loaded), nil
+}
+
+// Both offline replay and the live RAM window use the same scoring and controller projection.
+func scoreAdvice(batches map[string][]Event, resolver serviceResolver, now time.Time, controller *smartexternal.Status, revocations map[smartexternal.Identity][]smartexternal.Revocation, loaded int) AdviceResult {
+	if controller != nil {
+		// The controller owns current holds. A released or pruned hold must
+		// still invalidate older delivery that overlaps the withdrawal.
+		past := revocations[controller.Identity]
+		for i := range past {
+			past[i].Until = past[i].At
+		}
+		revocations[controller.Identity] = append(past, controller.Revocations...)
+	}
+	// A batch can span several database partitions. Their traversal order
+	// must not decide which chain represents a shared endpoint at equal times.
+	for _, parts := range batches {
+		slices.SortFunc(parts, func(a, b Event) int {
+			return cmp.Compare(a.Traffic.PartIndex, b.Traffic.PartIndex)
+		})
+	}
+	out := buildAdvice(batches, resolver, now, revocations)
+	candidates := buildBandwidthCandidates(batches, resolver, defaultHostRoles(), now, revocations)
 	// A purpose-only controller would share unclassified evidence at full
 	// scope. Withhold it, and omit the new field on strict legacy decoders.
 	if controller != nil {
@@ -207,7 +220,7 @@ func (a *AdviceEngine) update(dir string, now time.Time, controller *smartextern
 		out.forController(*controller)
 	}
 	out.LoadedBatches = loaded
-	return out, nil
+	return out
 }
 
 type adviceProfile struct {

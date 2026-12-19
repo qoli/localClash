@@ -22,6 +22,7 @@ const (
 // StoragePolicy belongs to Core. LuCI only changes DeveloperRaw through the
 // product command. Tier reservations sum to Budget, including index pages.
 type StoragePolicy struct {
+	expireOnly    bool
 	SchemaVersion int   `json:"schema_version"`
 	DeveloperRaw  bool  `json:"developer_raw"`
 	NormalBudget  int64 `json:"normal_budget_bytes"`

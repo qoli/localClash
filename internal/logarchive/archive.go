@@ -75,8 +75,10 @@ func openRetainingPolicyArchive(dir string, now time.Time, beforeRemove func(str
 	if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
 		return nil, errors.New("log archive must be a real directory")
 	}
-	if err := os.Chmod(dir, 0700); err != nil {
-		return nil, err
+	if info.Mode().Perm() != 0700 {
+		if err := os.Chmod(dir, 0700); err != nil {
+			return nil, err
+		}
 	}
 	if budget < segmentLimit || window <= 0 {
 		return nil, errors.New("invalid archive storage policy")

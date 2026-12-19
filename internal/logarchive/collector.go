@@ -26,7 +26,7 @@ var authSecret = regexp.MustCompile(`(?i)(authorization[=: ]+)(?:(?:bearer|basic
 var urlCredentials = regexp.MustCompile(`(?i)(https?://)[^\s/@]+@`)
 
 func redact(s string) string {
-	for _, prefix := range []string{"[SmartFallback] ", "[SmartObservation] ", "[SmartThroughput] ", "[TrafficSample] ", "[LocalClashRewardDecision] ", "[LocalClashRewardSnapshot] "} {
+	for _, prefix := range []string{"[SmartExternalReward] ", "[SmartFallback] ", "[SmartObservation] ", "[SmartThroughput] ", "[TrafficSample] ", "[LocalClashRewardDecision] ", "[LocalClashRewardSnapshot] "} {
 		if i := strings.Index(s, prefix); i >= 0 {
 			var value any
 			raw := s[i+len(prefix):]
@@ -44,7 +44,7 @@ func redact(s string) string {
 func decodeRedactionInput(prefix, raw string, v *any) bool {
 	// Keep existing snapshot serialization stable. A fallback dial ID may
 	// occupy all 64 bits, so never round it through a JSON float64.
-	if prefix != "[SmartFallback] " {
+	if prefix != "[SmartFallback] " && prefix != "[TrafficSample] " && prefix != "[SmartExternalReward] " {
 		return json.Unmarshal([]byte(raw), v) == nil
 	}
 	d := json.NewDecoder(strings.NewReader(raw))
@@ -368,11 +368,17 @@ func streamClient() *http.Client {
 }
 
 func collect(ctx context.Context, config string, emit func(Record)) {
+	Feed(ctx, config, func(r Record) { r.Message = redact(r.Message); emit(r) })
+}
+
+// Feed delivers controller frames to an in-process consumer. No raw record
+// may escape to storage before DevArchive has applied redaction.
+func Feed(ctx context.Context, config string, emit func(Record)) {
 	client := streamClient()
 	defer client.CloseIdleConnections()
 	unavailable := false
 	for ctx.Err() == nil {
-		err := stream(ctx, client, config, func(r Record) {
+		err := streamRaw(ctx, client, config, func(r Record) {
 			if unavailable {
 				emit(Record{ReceivedAt: time.Now().UTC(), Kind: "state", Reason: "stream_reconnected"})
 				unavailable = false
@@ -394,7 +400,7 @@ func collect(ctx context.Context, config string, emit func(Record)) {
 	}
 }
 
-func stream(ctx context.Context, httpClient *http.Client, config string, emit func(Record)) error {
+func streamRaw(ctx context.Context, httpClient *http.Client, config string, emit func(Record)) error {
 	c, err := mihomoapi.NewFromConfig(config)
 	if err != nil {
 		return err
@@ -415,7 +421,7 @@ func WatchTraffic(ctx context.Context, c *mihomoapi.Client, emit func(Record), p
 	}
 	client := streamClient()
 	defer client.CloseIdleConnections()
-	return streamController(ctx, client, c, "[TrafficSample] ", emit, pulse)
+	return streamController(ctx, client, c, "[TrafficSample] ", func(r Record) { r.Message = redact(r.Message); emit(r) }, pulse)
 }
 
 func streamController(ctx context.Context, httpClient *http.Client, c *mihomoapi.Client, prefix string, emit func(Record), pulse func()) error {
@@ -436,10 +442,7 @@ func streamController(ctx context.Context, httpClient *http.Client, c *mihomoapi
 		return fmt.Errorf("log stream HTTP %d", resp.StatusCode)
 	}
 	scanner := bufio.NewScanner(resp.Body)
-	limit := 16 << 10
-	if prefix != "" {
-		limit = 1 << 20
-	} // A single batched traffic sample may exceed a regular log line.
+	limit := 1 << 20 // A single batched traffic sample may exceed a regular log line.
 	scanner.Buffer(make([]byte, 4096), limit)
 	for scanner.Scan() {
 		var line struct {
@@ -461,10 +464,14 @@ func streamController(ctx context.Context, httpClient *http.Client, c *mihomoapi
 		if c.Secret != "" {
 			line.Payload = strings.ReplaceAll(line.Payload, c.Secret, "<redacted>")
 		}
-		emit(Record{ReceivedAt: time.Now().UTC(), Kind: "log", Level: line.Type, Message: redact(line.Payload)})
+		emit(Record{ReceivedAt: time.Now().UTC(), Kind: "log", Level: line.Type, Message: line.Payload})
 	}
 	if err := scanner.Err(); err != nil {
 		return err
 	}
 	return io.EOF
+}
+
+func stream(ctx context.Context, client *http.Client, config string, emit func(Record)) error {
+	return streamRaw(ctx, client, config, func(r Record) { r.Message = redact(r.Message); emit(r) })
 }

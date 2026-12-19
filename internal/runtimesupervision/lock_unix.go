@@ -23,8 +23,14 @@ func WithLock(workDir string, fn func() error) error {
 		return fmt.Errorf("open runtime supervision lock: %w", err)
 	}
 	defer file.Close()
-	if err := file.Chmod(0o600); err != nil {
-		return fmt.Errorf("set runtime supervision lock permissions: %w", err)
+	info, err := file.Stat()
+	if err != nil {
+		return err
+	}
+	if info.Mode().Perm() != 0600 {
+		if err := file.Chmod(0o600); err != nil {
+			return fmt.Errorf("set runtime supervision lock permissions: %w", err)
+		}
 	}
 	if err := syscall.Flock(int(file.Fd()), syscall.LOCK_EX); err != nil {
 		return fmt.Errorf("lock runtime supervision state: %w", err)

@@ -178,13 +178,20 @@ func runLogs(args []string) error {
 		}
 		return json.NewEncoder(os.Stdout).Encode(map[string]any{"added": n, "output_dir": *dir})
 	case "rewards":
+		offline := fs.Bool("offline", false, "read retained observations rather than the running collector")
 		if err := fs.Parse(args[1:]); err != nil {
 			return err
 		}
 		if fs.NArg() != 0 {
 			return errors.New("logs rewards does not accept positional arguments")
 		}
-		result, err := new(smartobserve.AdviceEngine).Update(*dir, time.Now())
+		var result smartobserve.AdviceResult
+		var err error
+		if *offline {
+			result, err = new(smartobserve.AdviceEngine).Update(*dir, time.Now())
+		} else {
+			err = readCollector(*dir, "rewards", &result)
+		}
 		if err != nil {
 			return err
 		}
@@ -262,7 +269,7 @@ func runLogExport(args []string) error {
 func runLogCollector(args []string) error {
 	fs := flag.NewFlagSet("logs collect", flag.ContinueOnError)
 	config := fs.String("config", logDefaultPath(".runtime/mihomo/config.yaml"), "read-only Mihomo config for controller address and secret")
-	dir := fs.String("output-dir", logDefaultPath(".runtime/observations/archive"), "bounded collector spool / developer raw archive")
+	dir := fs.String("output-dir", logDefaultPath(".runtime/observations/archive"), "developer diagnostics archive")
 	observations := fs.String("observations-dir", "", "persistent Smart observations (default next to the config runtime directory)")
 	interval := fs.Duration("observe-interval", logarchive.SweepInterval, "Smart observation polling interval")
 	externalRewards := fs.String("external-rewards", "apply", "external reward publication: apply, observe or off")
@@ -283,75 +290,7 @@ func runLogCollector(args []string) error {
 	if *interval <= 0 {
 		return errors.New("observation interval must be positive")
 	}
-	if err := os.MkdirAll(*dir, 0700); err != nil {
-		return err
-	}
-	if err := smartobserve.RetryStorageOperation(ctx, *observations, "startup", *interval, func(now time.Time, _ bool) error {
-		if err := smartobserve.PrepareStorage(*observations, now); err != nil {
-			return err
-		}
-		_, err := smartobserve.MaintainStorage(*observations, now)
-		return err
-	}); err != nil {
-		return err
-	}
-	ctx, stop := context.WithCancel(ctx)
-	defer stop()
-	results := make(chan error, 2)
-	wake := make(chan struct{}, 1)
-	go func() {
-		results <- logarchive.RunWithStorageSource(ctx, *config, *dir, func(path string) error {
-			return smartobserve.CollectSegmentWithRetry(ctx, *observations, path, *interval)
-		}, func() (logarchive.StoragePolicy, error) {
-			p, err := smartobserve.ReadStoragePolicy(*observations)
-			window := smartobserve.DetailWindow
-			if p.DeveloperRaw {
-				window = logarchive.Window
-			}
-			return logarchive.StoragePolicy{Budget: p.ArchiveBudget() - 64<<10, Window: window, KeepRaw: p.DeveloperRaw}, err
-		}, smartobserve.KeepInArchive, func(ctx context.Context, emit func(logarchive.Record)) {
-			if *externalRewards == "off" {
-				return
-			}
-			smartobserve.RunRewardPublisher(ctx, *observations, *config, *externalRewards, wake, func(status smartobserve.PublishStatus) {
-				if status.Error != "" {
-					fmt.Fprintf(os.Stderr, "external rewards (%s): %s\n", status.State, status.Error)
-				}
-				if status.Manifest != nil {
-					data, err := json.Marshal(status.Manifest)
-					if err != nil {
-						fmt.Fprintf(os.Stderr, "external reward snapshot log: %v\n", err)
-					} else {
-						emit(logarchive.Record{ReceivedAt: time.Now().UTC(), Kind: "log", Level: "info", Message: smartobserve.DecisionManifestPrefix + string(data)})
-					}
-				}
-				for _, decision := range status.Decisions {
-					data, err := json.Marshal(decision)
-					if err != nil {
-						fmt.Fprintf(os.Stderr, "external reward decision log: %v\n", err)
-						continue
-					}
-					emit(logarchive.Record{ReceivedAt: time.Now().UTC(), Kind: "log", Level: "info",
-						Message: smartobserve.DecisionPrefix + string(data)})
-				}
-			})
-		})
-	}()
-	go func() {
-		results <- smartobserve.RunWithPollHook(ctx, *observations, *dir, *interval, func() {
-			if *externalRewards != "off" {
-				select {
-				case wake <- struct{}{}:
-				default:
-				}
-			}
-		})
-	}()
-	first := <-results
-	stop()
-	second := <-results
-	_, flushErr := smartobserve.Collect(*observations, *dir, time.Now())
-	return errors.Join(first, second, flushErr)
+	return collectLive(ctx, *config, *observations, *dir, *externalRewards, *interval)
 }
 
 func runRewardPolicy(args []string) error {
@@ -391,9 +330,12 @@ func runLogStorage(args []string) error {
 	if fs.NArg() != 0 {
 		return errors.New("logs storage does not accept positional arguments")
 	}
-	p, err := smartobserve.ReadStoragePolicy(*dir)
-	if err != nil {
-		return err
+	p, policyErr := smartobserve.ReadStoragePolicy(*dir)
+	if policyErr != nil {
+		if *developer != "" {
+			return policyErr
+		}
+		p = smartobserve.StoragePolicy{SchemaVersion: 1, NormalBudget: smartobserve.DefaultStorageBudget}
 	}
 	if *developer != "" {
 		if *developer != "true" && *developer != "false" {
@@ -404,7 +346,35 @@ func runLogStorage(args []string) error {
 			return err
 		}
 	}
-	return json.NewEncoder(os.Stdout).Encode(map[string]any{"schema_version": 1, "developer_raw": p.DeveloperRaw, "budget_bytes": p.Budget(), "normal_budget_bytes": p.NormalBudget, "state_budget_bytes": p.StateBudget(), "detail_budget_bytes": p.DetailBudget(), "summary_budget_bytes": p.SummaryBudget(), "archive_budget_bytes": p.ArchiveBudget(), "detail_window": smartobserve.DetailWindow.String(), "summary_window": smartobserve.SummaryWindow.String(), "policy_refresh_interval": logarchive.SweepInterval.String()})
+	status := liveStatus{LiveStats: smartobserve.LiveStats{State: "unavailable"}, Publication: "unavailable"}
+	_ = readCollector(*dir, "status", &status)
+	if policyErr != nil {
+		status.Error = "developer policy unavailable"
+	}
+	dev := p
+	dev.DeveloperRaw = true
+	result := struct {
+		liveStatus
+		Version           int    `json:"schema_version"`
+		PolicyUnavailable bool   `json:"developer_policy_unavailable,omitempty"`
+		Requested         bool   `json:"developer_raw"`
+		Storage           string `json:"scoring_storage"`
+		Memory            int64  `json:"scoring_budget_bytes"`
+		Budget            int64  `json:"developer_budget_bytes"`
+		Total             int64  `json:"budget_bytes"`
+		StateBudget       int64  `json:"state_budget_bytes"`
+		Detail            int64  `json:"detail_budget_bytes"`
+		Summary           int64  `json:"summary_budget_bytes"`
+		Archive           int64  `json:"archive_budget_bytes"`
+		DetailWindow      string `json:"detail_window"`
+		SummaryWindow     string `json:"summary_window"`
+		Refresh           string `json:"policy_refresh_interval"`
+	}{
+		liveStatus: status, Version: 1, PolicyUnavailable: policyErr != nil, Requested: p.DeveloperRaw, Storage: "memory", Memory: smartobserve.LiveBudget,
+		Budget: dev.Budget(), Total: dev.Budget(), StateBudget: dev.StateBudget(), Detail: dev.DetailBudget(), Summary: dev.SummaryBudget(), Archive: dev.ArchiveBudget(),
+		DetailWindow: smartobserve.DetailWindow.String(), SummaryWindow: smartobserve.SummaryWindow.String(), Refresh: time.Second.String(),
+	}
+	return json.NewEncoder(os.Stdout).Encode(result)
 }
 
 func logDefaultPath(relative string) string {

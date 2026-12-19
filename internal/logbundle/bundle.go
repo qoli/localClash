@@ -89,6 +89,9 @@ func Write(ctx context.Context, output io.Writer, opts Options) error {
 	observations := filepath.Join(opts.WorkDir, ".runtime/observations/smart")
 	policy, policyErr := smartobserve.ReadStoragePolicy(observations)
 	b.m.DeveloperRaw = policy.DeveloperRaw
+	if !policy.DeveloperRaw {
+		b.m.Limitations = append(b.m.Limitations, "未开启开发者日志时仅导出仍保留的历史数据。内存评分不生成历史记录，缺失数据不代表零流量。")
+	}
 	if policyErr != nil {
 		b.m.Limitations = append(b.m.Limitations, "日志保存设置读取失败："+b.red.text(policyErr.Error()))
 	}

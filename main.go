@@ -58,6 +58,7 @@ Usage:
   localclash reset [--full] [--dry-run] [--workspace <path>] --json
   localclash mcp serve [flags]
   localclash logs collect [--config PATH] [--output-dir PATH] [--observations-dir PATH]
+  localclash logs rewards [--offline] [--output-dir PATH] --json
   localclash logs storage [--developer-raw true|false] [--output-dir PATH] --json
   localclash logs observe [--archive-dir PATH] [--output-dir PATH] [--interval 30s] [--once]
   localclash logs import-report --input PATH [--output-dir PATH] --json

@@ -35,6 +35,8 @@ type PublishStatus struct {
 }
 
 type RewardPublisher struct {
+	Live        *LiveWindow
+	Diagnostics func() bool
 	Mode        string
 	PolicyHome  string
 	Engine      AdviceEngine
@@ -140,7 +142,12 @@ func (p *RewardPublisher) publish(ctx context.Context, client *mihomoapi.Client,
 		}
 	}
 	out.Identity = controller.Identity
-	advice, err := p.Engine.UpdateForController(dir, now, controller)
+	var advice AdviceResult
+	if p.Live != nil {
+		advice, err = p.Live.Advice(now, &controller)
+	} else {
+		advice, err = p.Engine.UpdateForController(dir, now, controller)
+	}
 	if err != nil {
 		out.Error = err.Error()
 		return out
@@ -169,6 +176,10 @@ func (p *RewardPublisher) publish(ctx context.Context, client *mihomoapi.Client,
 	out.RequestPolicyVersion = ack.RequestPolicyVersion
 	out.Entries = len(snapshot.Entries)
 	out.LoadedBatches = advice.LoadedBatches
+	if p.Diagnostics != nil && !p.Diagnostics() {
+		p.decisions = decisionHistory{}
+		return out
+	}
 	out.Decisions = p.decisions.record(advice, snapshot)
 	out.DecisionEntriesWithoutComparisons = p.decisions.withoutComparisons
 	manifest := makeDecisionManifest(advice, snapshot, out.Decisions, &out.Applied, "controller_acknowledged_snapshot")
@@ -204,6 +215,10 @@ func acknowledgeRewardSnapshot(response mihomoapi.Response, snapshot smartextern
 // control-plane errors never block archive writes or observation commits.
 func RunRewardPublisher(ctx context.Context, dir, config, mode string, wake <-chan struct{}, report func(PublishStatus)) {
 	publisher := &RewardPublisher{Mode: mode, PolicyHome: filepath.Dir(config)}
+	publisher.Run(ctx, dir, config, wake, report)
+}
+
+func (publisher *RewardPublisher) Run(ctx context.Context, dir, config string, wake <-chan struct{}, report func(PublishStatus)) {
 	transport := &http.Transport{Proxy: nil}
 	defer transport.CloseIdleConnections()
 	for {
@@ -226,9 +241,11 @@ func RunRewardPublisher(ctx context.Context, dir, config, mode string, wake <-ch
 			if ctx.Err() != nil {
 				return
 			}
-			if err := writeRewardStatus(dir, status); err != nil {
-				status.State = "status_write_error"
-				status.Error = fmt.Sprintf("save reward publication status: %v", err)
+			if publisher.Live == nil {
+				if err := writeRewardStatus(dir, status); err != nil {
+					status.State = "status_write_error"
+					status.Error = fmt.Sprintf("save reward publication status: %v", err)
+				}
 			}
 			if report != nil {
 				report(status)

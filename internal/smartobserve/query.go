@@ -1,7 +1,10 @@
 package smartobserve
 
 import (
+	"errors"
 	"localclash/internal/smartexternal"
+	"os"
+	"path/filepath"
 	"slices"
 	"sort"
 	"strings"
@@ -47,6 +50,9 @@ type Summary struct {
 }
 
 type Result struct {
+	HistoryState             string             `json:"history_state"`
+	AvailableSince           *time.Time         `json:"available_since,omitempty"`
+	AvailableUntil           *time.Time         `json:"available_until,omitempty"`
 	ShadowQuality            ShadowQuality      `json:"shadow_quality"`
 	SchemaVersion            int                `json:"schema_version"`
 	GeneratedAt              time.Time          `json:"generated_at"`
@@ -80,6 +86,28 @@ func Query(dir string, filter Filter, now time.Time) (Result, error) {
 		"bandwidth rewards are advisory query results, not Smart weights; the default one-hour half-life is an adjustable initial model choice",
 		"a reported full chain is scoped to its runtime and is not a configuration fingerprint; do not transfer rewards between changed node configurations",
 		"positive source duration sums source-window durations, not wall time or proven saturation; future sample times and incomplete batches receive no bonus")
+	result.HistoryState = "no_retained_data"
+	if !hasObservationStore(dir) {
+		for _, file := range []string{"storage-layout.json", "observations.db"} {
+			if _, lookup := os.Stat(filepath.Join(dir, file)); lookup != nil && !errors.Is(lookup, os.ErrNotExist) {
+				return result, lookup
+			}
+		}
+		result.Limitations = append(result.Limitations, "No developer history retained. Live scoring is memory-only, missing history does not imply zero traffic.")
+		return result, nil
+	}
+	include := func(at time.Time) {
+		if at.IsZero() {
+			return
+		}
+		if result.AvailableSince == nil || at.Before(*result.AvailableSince) {
+			result.AvailableSince = &at
+		}
+		if result.AvailableUntil == nil || at.After(*result.AvailableUntil) {
+			result.AvailableUntil = &at
+		}
+		result.HistoryState = "retained"
+	}
 	err = withStore(dir, false, func(s *store) error {
 		var auditParts []DecisionRecord
 		since := filter.Since
@@ -105,11 +133,15 @@ func Query(dir string, filter Filter, now time.Time) (Result, error) {
 		if err := queryMinuteSummaries(s, dir, filter, now, &result); err != nil {
 			return err
 		}
+		for _, m := range result.MinuteSummaries {
+			include(m.Minute)
+		}
 		result.LastPoll = s.lastPoll
 		rows := map[string]*Summary{}
 		flows := map[string]map[string]map[string]time.Time{}
 		var requestServices *serviceResolver
 		visitErr := s.visit(filter.Since, filter.Until, func(e Event) error {
+			include(e.At)
 			if e.ExternalReward != nil && e.Event == "external_reward_selected" {
 				id := smartexternal.Identity{RuntimeID: e.RuntimeID, ConfigurationID: e.ConfigurationID, CoreVersion: e.CoreVersion}
 				e.ExternalReward.DecisionEvidence = decisions[decisionKey(id, e.ExternalReward.Revision, e.ExternalReward.EntryID)]
@@ -290,5 +322,8 @@ func Query(dir string, filter Filter, now time.Time) (Result, error) {
 	less(result.Events)
 	less(result.Gaps)
 	less(result.Coverage)
+	if result.HistoryState == "no_retained_data" {
+		result.Limitations = append(result.Limitations, "No retained evidence in this window. Missing history does not imply zero traffic.")
+	}
 	return result, err
 }
