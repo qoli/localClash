@@ -48,10 +48,10 @@ func TestUnchangedProofCannotProduceFloatingPointScoreRise(t *testing.T) {
 		PeerFirstFlow: [2]uint64{3, 4}, PeerFlow: [2]uint64{3, 4},
 		OwnStart:  [2]time.Time{now.Add(-20 * time.Second), now.Add(-10 * time.Second)},
 		PeerStart: [2]time.Time{now.Add(-20 * time.Second), now.Add(-10 * time.Second)}, PeerChain: []string{"peer"}}
-	old := AdviceRow{Entry: smartexternal.Entry{RawPoints: .2, Points: .2 * math.Exp2(-10.0/120),
+	old := AdviceRow{Entry: smartexternal.Entry{RawPoints: .2, Points: .2 * math.Exp2(-10.0/1200),
 		EvidenceAt: now.Add(-10 * time.Second), ExpiresAt: now.Add(290 * time.Second)}, Comparisons: []RelativeComparison{c}}
 	next := old
-	next.Points = .2 * math.Exp2(-40.0/120)
+	next.Points = .2 * math.Exp2(-40.0/1200)
 	change := decisionChange(old, true, decisionHistory{at: now}, next, now.Add(30*time.Second))
 	if change.PreviousPoints == nil || *change.PreviousPoints != next.Points || change.IncreaseWithoutNewIndependentDelivery {
 		t.Fatalf("double decay fabricated a rise: %+v", change)

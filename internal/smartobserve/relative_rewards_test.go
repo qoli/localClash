@@ -64,7 +64,7 @@ func TestRelativeBandwidthRealPublisherInputs(t *testing.T) {
 	if got := score(60, "fast"); got != 0 {
 		t.Fatalf("old peak survived degradation: %f", got)
 	}
-	a, err := engine.Update(dir, trafficWindow(t, 60, 0, 1).At.Add(5*time.Minute))
+	a, err := engine.Update(dir, trafficWindow(t, 60, 0, 1).At.Add(33*time.Minute))
 	if err != nil || len(a.RelativeSnapshot(identity, 0).Entries) != 0 {
 		t.Fatal("expired scope", err)
 	}

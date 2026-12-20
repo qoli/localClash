@@ -106,7 +106,7 @@ func TestBandwidthAbsoluteFloorNormalizationAndBounds(t *testing.T) {
 				t.Fatal("future receipt used")
 			}
 			q = capabilityResult(t, []Event{e}, in, e.ReceivedAt)
-			want := tc.want * math.Exp2(-.001/120)
+			want := tc.want * math.Exp2(-.001/1200)
 			if len(q.Rows) != 1 || math.Abs(q.Rows[0].NetPoints-want) > 1e-9 {
 				t.Fatalf("got %+v want %f", q.Rows, want)
 			}
@@ -171,11 +171,11 @@ func TestHeartbeatCannotRenewBandwidthAndExpiredEvidenceCannotRevive(t *testing.
 	in := shadowTestInputs(t)
 	a := highBandwidthEvent(t, "static.figma.com")
 	b := shadowTestPart(t, 2, 0, 1, "static.figma.com", a.SourceIP, "tcp", a.Traffic.Chains, shadowWindowAt(capabilityClock.Add(2*time.Minute), 121, 500, 1))
-	q := capabilityResult(t, []Event{a, b}, in, capabilityClock.Add(2*time.Minute))
+	q := capabilityResult(t, []Event{a, b}, in, capabilityClock.Add(20*time.Minute))
 	if math.Abs(q.Rows[0].NetPoints-15) > 1e-9 {
 		t.Fatal(q.Rows[0])
 	}
-	q = capabilityResult(t, []Event{a, b}, in, capabilityClock.Add(5*time.Minute))
+	q = capabilityResult(t, []Event{a, b}, in, capabilityClock.Add(33*time.Minute))
 	if q.Rows[0].NetPoints != 0 {
 		t.Fatal("heartbeat extended high delivery", q.Rows[0])
 	}
@@ -265,7 +265,7 @@ func TestStabilityNeedsMatchedRepliesAcrossIntervalsAndHasItsOwnClock(t *testing
 	if len(q.Rows) != 1 || q.Rows[0].NetPoints <= 0 || q.Rows[0].NetPoints > 10 {
 		t.Fatal(q.Rows)
 	}
-	q = capabilityResult(t, nil, in, capabilityClock.Add(5*time.Minute))
+	q = capabilityResult(t, nil, in, capabilityClock.Add(33*time.Minute))
 	if q.Rows[0].NetPoints != 0 {
 		t.Fatal("last receipt or newest reply refreshed oldest series proof", q.Rows[0])
 	}
@@ -296,7 +296,7 @@ func TestResponseEfficiencyRequiresComparableNetworkBaselineAndTwoRequests(t *te
 	b.ReceivedAt = b.ReceivedAt.Add(time.Second)
 	in.responses = []ResponseEvidence{a, b}
 	q := capabilityResult(t, nil, in, b.ReceivedAt)
-	want := 4 * math.Exp2(-b.ReceivedAt.Sub(a.SentAt).Seconds()/120)
+	want := 4 * math.Exp2(-b.ReceivedAt.Sub(a.SentAt).Seconds()/1200)
 	if len(q.Rows) != 1 || math.Abs(q.Rows[0].NetPoints-want) > 1e-9 {
 		t.Fatal(q.Rows, want)
 	}
@@ -408,7 +408,7 @@ func TestLateResponseDoesNotRenewTimeoutOrEraseExitAttribution(t *testing.T) {
 			t.Fatal("late reply refreshed timeout age", p)
 		}
 	}
-	q = capabilityResult(t, nil, in, r.Deadline.Add(5*time.Minute))
+	q = capabilityResult(t, nil, in, r.Deadline.Add(33*time.Minute))
 	if q.Rows[0].NegativePoints != 0 {
 		t.Fatal("timeout deadline did not control expiry")
 	}
@@ -432,7 +432,7 @@ func TestSeparateRoleClockCannotRenewBandwidth(t *testing.T) {
 	for i, delta := range []time.Duration{180 * time.Second, 210 * time.Second, 240 * time.Second} {
 		in.responses = append(in.responses, responseTestRecord(string(rune('a'+i)), "ws.chatgpt.com", capabilityClock.Add(delta)))
 	}
-	q := capabilityResult(t, []Event{a}, in, capabilityClock.Add(5*time.Minute))
+	q := capabilityResult(t, []Event{a}, in, capabilityClock.Add(33*time.Minute))
 	if len(q.Rows) != 1 || q.Rows[0].NetPoints <= 0 || q.Rows[0].NetPoints > 10 {
 		t.Fatal(q.Rows)
 	}

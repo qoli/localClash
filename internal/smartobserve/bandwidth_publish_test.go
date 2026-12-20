@@ -53,7 +53,7 @@ func TestBandwidthPublisherSingleDeliveryFloorAndReplay(t *testing.T) {
 		t.Fatal(err)
 	}
 	pub := RewardPublisher{Mode: "apply"}
-	for i, age := range []time.Duration{time.Second, 2 * time.Minute, 5 * time.Minute} {
+	for i, age := range []time.Duration{time.Second, 20 * time.Minute, 33 * time.Minute} {
 		now := at.Add(age)
 		status := pub.Publish(context.Background(), client, dir, now)
 		if status.State != "published" || !status.Applied || status.ScoringModel != bandwidthModel || len(status.Decisions) != 1 || status.Manifest == nil || status.Manifest.ScoringModel != bandwidthModel || *status.Manifest.UnexplainedCurrentEntries != 0 {
@@ -82,11 +82,11 @@ func TestBandwidthPublisherSingleDeliveryFloorAndReplay(t *testing.T) {
 			t.Fatalf("missing proof: %+v", decision)
 		}
 		got := snapshot.Entries[0]
-		if !got.EvidenceAt.Equal(at) || !got.ExpiresAt.Equal(at.Add(5*time.Minute)) || got.ConfirmationFlow != 7 || got.Points != decision.Points {
+		if !got.EvidenceAt.Equal(at) || !got.ExpiresAt.Equal(at.Add(33*time.Minute)) || got.ConfirmationFlow != 7 || got.Points != decision.Points {
 			t.Fatalf("changed trial or evidence: %+v", got)
 		}
 		if i == 0 {
-			want := .12 * math.Log(2) / math.Log(20) * math.Exp2(-1.0/120)
+			want := .12 * math.Log(2) / math.Log(20) * math.Exp2(-1.0/1200)
 			if math.Abs(got.Points-want) > 1e-12 {
 				t.Fatalf("single unopposed delivery %g, want %g", got.Points, want)
 			}
@@ -139,7 +139,7 @@ func TestBandwidthPublisherRetainsBoundaryAfterControllerPrunesHold(t *testing.T
 	}
 	putStoredEvents(t, dir, e, *withdrawal)
 	controller := smartexternal.Status{Identity: identity}
-	r, err := new(AdviceEngine).UpdateForController(dir, rev.At.Add(5*time.Minute), controller)
+	r, err := new(AdviceEngine).UpdateForController(dir, rev.At.Add(33*time.Minute), controller)
 	if err != nil || len(r.BandwidthRows) != 1 || r.BandwidthRows[0].Points != 0 || r.BandwidthRows[0].Bandwidth != nil {
 		t.Fatalf("withdrawn proof resurfaced: %v %+v", err, r.BandwidthRows)
 	}

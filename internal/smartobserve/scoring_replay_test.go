@@ -53,7 +53,7 @@ func TestCapabilityReplayAndQueryKeepSameClockAndChangeEvidence(t *testing.T) {
 	if err := withStore(storeDir, true, func(s *store) error { _, err := s.append([]Event{e}, nil); return err }); err != nil {
 		t.Fatal(err)
 	}
-	until := capabilityClock.Add(5 * time.Minute)
+	until := capabilityClock.Add(33 * time.Minute)
 	r, err := ReplayQuality(archive, storeDir, ShadowReplayOptions{Since: e.ReceivedAt, Until: until, IncludeFrames: true})
 	if err != nil {
 		t.Fatal(err)

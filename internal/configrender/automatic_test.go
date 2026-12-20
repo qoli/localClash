@@ -28,7 +28,7 @@ func TestSmartAutomaticProjectionAndMetaRoundTrip(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	const supported = "smart-ud7c67333617e-p81de96b3d010"
+	const supported = "smart-ud7c67333617e-p8022e6397aeb"
 	const older = "smart-ud7c67333617e-p48ef9b33d8c4"
 	const auto = poolcontract.AutomaticGroup
 	const manual = "🎯 手动选择"

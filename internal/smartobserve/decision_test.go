@@ -23,7 +23,7 @@ func decisionInputs(t *testing.T, now time.Time) (map[string][]Event, []Event) {
 		age   time.Duration
 		bytes int64
 	}{
-		{"C", 240 * time.Second, 21_000_000}, {"C", 235 * time.Second, 21_000_000},
+		{"C", 32 * time.Minute, 21_000_000}, {"C", 32*time.Minute - 5*time.Second, 21_000_000},
 		{"B", 30 * time.Second, 26_000_000}, {"B", 25 * time.Second, 26_000_000},
 		{"A", 20 * time.Second, 39_000_000}, {"A", 10 * time.Second, 39_000_000},
 	} {
@@ -72,7 +72,7 @@ func TestDecisionAuditPreservesPublishedFormulaAndPayload(t *testing.T) {
 			t.Fatalf("not an exact replay: %+v %f", d, current)
 		}
 		if d.Chains[0] == "A" {
-			if math.Abs(current-.2*math.Exp2(-30.0/120)) > 1e-14 || math.Abs(alternative-.075) > 1e-14 {
+			if math.Abs(current-.2*math.Exp2(-30.0/1200)) > 1e-14 || math.Abs(alternative-.3*math.Exp2(-32.0/20)) > 1e-14 {
 				t.Fatalf("formula clocks or four rates wrong: %.16f %.16f", current, alternative)
 			}
 		} else if current != 0 || alternative != 0 {
@@ -120,9 +120,9 @@ func TestDecisionChangeSeparatesExpiryAndNewDelivery(t *testing.T) {
 	}
 	// A binding old comparison can expire even without a new transport. This
 	// observation flags the rise; it never suppresses or changes that live score.
-	old := AdviceRow{Entry: smartexternal.Entry{Points: .1, EvidenceAt: now.Add(-240 * time.Second), ExpiresAt: now.Add(60 * time.Second)},
+	old := AdviceRow{Entry: smartexternal.Entry{Points: .1, EvidenceAt: now.Add(-32 * time.Minute), ExpiresAt: now.Add(60 * time.Second)},
 		Comparisons: []RelativeComparison{
-			{PeerChain: []string{"B"}, Comparable: true, EvidenceAt: now.Add(-240 * time.Second), OwnFlow: [2]uint64{1, 2}},
+			{PeerChain: []string{"B"}, Comparable: true, EvidenceAt: now.Add(-32 * time.Minute), OwnFlow: [2]uint64{1, 2}},
 			{PeerChain: []string{"C"}, Comparable: true, EvidenceAt: now.Add(-30 * time.Second), OwnFlow: [2]uint64{1, 2}}}}
 	for i := range old.Comparisons {
 		old.Comparisons[i].OwnFirstFlow = [2]uint64{1, 2}

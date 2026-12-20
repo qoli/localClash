@@ -208,7 +208,7 @@ func TestCoverageSkipsGapAndUnconfirmedClocks(t *testing.T) {
 	applied := true
 	m := DecisionManifest{Mode: "apply", At: start, SnapshotAppliedAtAck: &applied}
 	snapshots := []ReplaySnapshot{{DecisionManifest: m, Complete: true}, {DecisionManifest: m, Complete: false}}
-	m.At = start.Add(5 * time.Minute)
+	m.At = start.Add(33 * time.Minute)
 	snapshots = append(snapshots, ReplaySnapshot{DecisionManifest: m, Complete: true})
 	c, err := compareBandwidthCoverage(snapshots, nil, nil, []time.Time{start}, serviceResolver{}, ReplayOptions{Since: start, Until: start.Add(time.Hour)})
 	if err != nil || c.Clocks != 1 || c.ExcludedGaps != 1 || c.Added != 0 {

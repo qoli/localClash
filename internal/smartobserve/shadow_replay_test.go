@@ -119,7 +119,7 @@ func TestShadowReplayAndQueryExcludeReceiptsExactlyAtUntil(t *testing.T) {
 func TestShadowReplayPreservesExpiredHistoryLikeQuery(t *testing.T) {
 	archive, inputs, storeDir := t.TempDir(), t.TempDir(), t.TempDir()
 	start := time.Date(2026, 12, 10, 8, 0, 0, 0, time.UTC)
-	until := start.Add(10 * time.Minute)
+	until := start.Add(35 * time.Minute)
 	chain := []string{"exit", "smart"}
 	bulk := shadowTestPart(t, 1, 0, 1, "assets.example", "192.0.2.1", "tcp", chain, shadowWindowAt(start.Add(time.Second), 1, 20_000_000, 1))
 	ended := shadowTestPart(t, 2, 0, 1, "ended.example", "192.0.2.2", "tcp", chain, shadowWindowAt(start.Add(2*time.Second), 2, 30_000_000, 2))

@@ -22,7 +22,7 @@ func TestLiveWindowSimulatedDay(t *testing.T) {
 		live.Add(r)
 		dev.Offer(r)
 		live.Add(logarchive.Record{Kind: "log", Message: "[DNS] unknown", ReceivedAt: now})
-		if len(live.batches) > 12 || live.used > LiveBudget || live.losses != 0 {
+		if len(live.batches) > int(liveHorizon/(30*time.Second))+1 || live.used > LiveBudget || live.losses != 0 {
 			t.Fatalf("window grew past horizon at poll %d", i)
 		}
 	}

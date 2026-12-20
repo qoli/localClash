@@ -9,6 +9,8 @@ import (
 	"slices"
 	"sort"
 	"time"
+
+	"localclash/internal/smartexternal"
 )
 
 // ResponseEvidence is an optional local evidence side table, not a Mihomo log
@@ -292,7 +294,7 @@ func scoreResponseEvidence(records []ResponseEvidence, roles HostRolePolicy, now
 		})
 		chosen := []CapabilityProof{}
 		for _, p := range proofs {
-			if now.Sub(p.EvidenceAt) >= 5*time.Minute {
+			if now.Sub(p.EvidenceAt) >= smartexternal.Lifetime {
 				continue
 			}
 			if p.Role == ScoreStability {

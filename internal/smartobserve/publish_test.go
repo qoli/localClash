@@ -124,17 +124,17 @@ func TestExternalRewardPublisherReadbackAndControllerReplacement(t *testing.T) {
 	if status.State != "published" || status.Applied || status.Entries != 1 || status.Revision != 1 || len(received.Entries) != 1 || received.Entries[0].Points != 20 {
 		t.Fatalf("publication: %+v / %+v", status, received)
 	}
-	status = publisher.Publish(context.Background(), client, dir, w.At.Add(2*time.Minute))
+	status = publisher.Publish(context.Background(), client, dir, w.At.Add(20*time.Minute))
 	if status.State != "published" || status.LoadedBatches != 0 || received.Entries[0].Points != 10 {
 		t.Fatalf("idle decay publication: %+v / %+v", status, received)
 	}
 	identity.ConfigurationID = "replacement"
-	status = publisher.Publish(context.Background(), client, dir, w.At.Add(3*time.Minute))
+	status = publisher.Publish(context.Background(), client, dir, w.At.Add(21*time.Minute))
 	if status.State != "published" || status.Entries != 0 {
 		t.Fatalf("old scope transferred to new runtime: %+v", status)
 	}
 	wrongAck = true
-	status = publisher.Publish(context.Background(), client, dir, w.At.Add(4*time.Minute))
+	status = publisher.Publish(context.Background(), client, dir, w.At.Add(22*time.Minute))
 	if status.State == "published" || status.Error == "" {
 		t.Fatal("wrong revision reported success")
 	}

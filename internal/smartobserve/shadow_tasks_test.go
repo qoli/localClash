@@ -39,7 +39,7 @@ func TestShadowPenaltyNeedsDemandContentAndPathEvidence(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			d := shadowDemand("task", deadline)
 			tc.alter(&d)
-			row := assessShadowTask(d, defaultHostRoles(), deadline.Add(2*time.Minute))
+			row := assessShadowTask(d, defaultHostRoles(), deadline.Add(20*time.Minute))
 			if (row.OutcomeDeficitFraction != nil) != tc.outcomeKnown || row.PathAttributionConfirmed != tc.pathKnown {
 				t.Fatal(row)
 			}
@@ -67,7 +67,7 @@ func TestShadowEarlySuccessCountsAndFreshnessDoesNotCancelOutOfMean(t *testing.T
 	success.ObservedAt = completed.Add(time.Second)
 	success.ReceivedAt = success.ObservedAt
 	in.demands = []DeliveryDemand{failure, success}
-	tasks, penalties, err := shadowTasks(in, Filter{}, deadline.Add(2*time.Minute))
+	tasks, penalties, err := shadowTasks(in, Filter{}, deadline.Add(20*time.Minute))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -78,7 +78,7 @@ func TestShadowEarlySuccessCountsAndFreshnessDoesNotCancelOutOfMean(t *testing.T
 	if p.ValidAssessedTasks != 2 || p.TargetsMet != 1 || p.DeadlineShortfalls != 1 || p.ApplicationFailureRate != nil || math.Abs(*p.FreshMeanPenalty+0.2) > 1e-12 {
 		t.Fatalf("success excluded or freshness normalized away: %+v", p)
 	}
-	_, penalties, err = shadowTasks(in, Filter{}, deadline.Add(5*time.Minute))
+	_, penalties, err = shadowTasks(in, Filter{}, deadline.Add(33*time.Minute))
 	if err != nil || penalties[0].FreshMeanPenalty != nil || penalties[0].ExpiredTasks != 2 {
 		t.Fatal("expired tasks became healthy zeros", penalties, err)
 	}
@@ -104,21 +104,21 @@ func TestShadowLateCompletionPreservesDeadlineFactsAndOriginalExpiry(t *testing.
 	retries := uint64(1)
 	late.RetryCount = &retries
 	in.demands = []DeliveryDemand{late, first, first}
-	tasks, p, err := shadowTasks(in, Filter{}, deadline.Add(2*time.Minute))
+	tasks, p, err := shadowTasks(in, Filter{}, deadline.Add(20*time.Minute))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(tasks) != 1 || tasks[0].State != "deadline_shortfall" || tasks[0].FinalOutcome != "late_completed" || len(tasks[0].SupportingEvidence) != 2 || *tasks[0].MissingContentBytes != 80 || *tasks[0].ShadowPenaltyFraction != -0.8 || !tasks[0].ExpiresAt.Equal(deadline.Add(5*time.Minute)) || p[0].ValidAssessedTasks != 1 {
+	if len(tasks) != 1 || tasks[0].State != "deadline_shortfall" || tasks[0].FinalOutcome != "late_completed" || len(tasks[0].SupportingEvidence) != 2 || *tasks[0].MissingContentBytes != 80 || *tasks[0].ShadowPenaltyFraction != -0.8 || !tasks[0].ExpiresAt.Equal(deadline.Add(33*time.Minute)) || p[0].ValidAssessedTasks != 1 {
 		t.Fatal(tasks, p)
 	}
 	in.demands = []DeliveryDemand{first, late}
-	again, _, err := shadowTasks(in, Filter{}, deadline.Add(2*time.Minute))
+	again, _, err := shadowTasks(in, Filter{}, deadline.Add(20*time.Minute))
 	if err != nil || !reflect.DeepEqual(tasks, again) {
 		t.Fatal("file order changed task outcome", err)
 	}
 	late.ContentBytesByDeadline = shadowInt(100)
 	in.demands = []DeliveryDemand{first, late}
-	if _, _, err := shadowTasks(in, Filter{}, deadline.Add(2*time.Minute)); err == nil {
+	if _, _, err := shadowTasks(in, Filter{}, deadline.Add(20*time.Minute)); err == nil {
 		t.Fatal("late success rewrote established deadline shortfall")
 	}
 }
@@ -162,7 +162,7 @@ func TestShadowTaskLookbackCutoffAndExpiryChangeReasons(t *testing.T) {
 	b.ObservedAt = done
 	b.ReceivedAt = done
 	in.demands = []DeliveryDemand{a, b}
-	rows, p, err := shadowTasks(in, Filter{Since: deadline.Add(time.Minute)}, deadline.Add(2*time.Minute))
+	rows, p, err := shadowTasks(in, Filter{Since: deadline.Add(time.Minute)}, deadline.Add(20*time.Minute))
 	if err != nil || len(rows) != 2 || !rows[0].LookbackOnly || p[0].ValidAssessedTasks != 2 {
 		t.Fatal(rows, p, err)
 	}
@@ -172,12 +172,12 @@ func TestShadowTaskLookbackCutoffAndExpiryChangeReasons(t *testing.T) {
 		t.Fatal("received==until was included", rows, err)
 	}
 	h := new(shadowHistory)
-	q1, err := buildShadowQuality(nil, nil, nil, in, Filter{}, deadline.Add(289*time.Second))
+	q1, err := buildShadowQuality(nil, nil, nil, in, Filter{}, deadline.Add(33*time.Minute-11*time.Second))
 	if err != nil {
 		t.Fatal(err)
 	}
 	h.update(q1)
-	q2, err := buildShadowQuality(nil, nil, nil, in, Filter{}, deadline.Add(291*time.Second))
+	q2, err := buildShadowQuality(nil, nil, nil, in, Filter{}, deadline.Add(33*time.Minute-9*time.Second))
 	if err != nil {
 		t.Fatal(err)
 	}

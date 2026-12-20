@@ -61,14 +61,14 @@ func TestExternalRewardsAlignedSustainedSourceIsolationAndExpiry(t *testing.T) {
 	if other.Points != 100 || other.SustainedRate != nil {
 		t.Fatalf("cross-device reward or fabricated ten-window proof: %+v", other)
 	}
-	result, err = engine.Update(dir, now.Add(2*time.Minute))
+	result, err = engine.Update(dir, now.Add(20*time.Minute))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if result.LoadedBatches != 0 || findAdvice(t, result, "192.0.2.10", "www.figma.com").Points != 20 {
 		t.Fatalf("did not decay without new records: %+v", result)
 	}
-	result, err = engine.Update(dir, now.Add(5*time.Minute))
+	result, err = engine.Update(dir, now.Add(33*time.Minute))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -103,7 +103,7 @@ func TestExternalRewardsPartialLateBatchConfigurationAndZeroNeverRefresh(t *test
 		t.Fatal(err)
 	}
 	got := findAdvice(t, r, "192.0.2.10", "www.figma.com")
-	if !got.EvidenceAt.Equal(w.At) || !got.ExpiresAt.Equal(w.At.Add(5*time.Minute)) {
+	if !got.EvidenceAt.Equal(w.At) || !got.ExpiresAt.Equal(w.At.Add(33*time.Minute)) {
 		t.Fatalf("idle refreshed old proof: %+v", got)
 	}
 	identity := smartexternal.Identity{RuntimeID: "runtime", ConfigurationID: "new-config", CoreVersion: got.CoreVersion}

@@ -12,8 +12,8 @@ import (
 const SchemaVersion = 1
 const Model = "positive_bandwidth_v2"
 const RelativeModel = "relative_bandwidth_v1"
-const HalfLife = 2 * time.Minute
-const Lifetime = 5 * time.Minute
+const HalfLife = 20 * time.Minute
+const Lifetime = 33 * time.Minute
 const Path = "/smart/external-rewards"
 
 // A syntactically valid ID is only used when the controller advertises support.

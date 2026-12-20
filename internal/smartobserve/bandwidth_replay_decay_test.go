@@ -9,7 +9,7 @@ import (
 	"localclash/internal/smartexternal"
 )
 
-func TestBandwidthReplayTieredDecayKeepsProofClockAndFiveMinuteExpiry(t *testing.T) {
+func TestBandwidthReplayTieredDecayKeepsProofClockAndHardExpiry(t *testing.T) {
 	archive, inputs := t.TempDir(), t.TempDir()
 	var windows []TrafficWindow
 	for i := range 10 {
@@ -37,11 +37,12 @@ func TestBandwidthReplayTieredDecayKeepsProofClockAndFiveMinuteExpiry(t *testing
 		t.Fatalf("tiered replay changed the proof or its clock: current %+v, tiered %+v", current, tiered)
 	}
 	raw := .39 * math.Log(2) / math.Log(20)
-	requireCandidatePoints(t, current.Points, raw*math.Exp2(-270.0/120))
+	requireCandidatePoints(t, current.Points, raw*math.Exp2(-270.0/1200))
 	requireCandidatePoints(t, tiered.Points, raw*math.Exp2(-270.0/180))
 
-	atExpiry := replayExit(report.Frames[1], id, "tcp", chains...)
-	if !report.Frames[1].At.Equal(capabilityClock.Add(smartexternal.Lifetime)) || atExpiry == nil {
+	expiryFrame := report.Frames[len(report.Frames)-2]
+	atExpiry := replayExit(expiryFrame, id, "tcp", chains...)
+	if !expiryFrame.At.Equal(capabilityClock.Add(smartexternal.Lifetime)) || atExpiry == nil {
 		t.Fatal("missing frame at the ten-tick proof's hard expiry")
 	}
 	for _, model := range []string{bandwidthModel, bandwidthTieredDecayModel} {
@@ -56,11 +57,11 @@ func TestBandwidthReplayTieredDecayKeepsProofClockAndFiveMinuteExpiry(t *testing
 		published := model.Thresholds[len(model.Thresholds)-1]
 		switch model.Model {
 		case bandwidthModel:
-			if published.MinimumPoints != minimumBandwidthReward || published.Eligible != 0 {
+			if published.MinimumPoints != minimumBandwidthReward || published.Eligible != len(report.Frames)-2 {
 				t.Fatal(model)
 			}
 		case bandwidthTieredDecayModel:
-			if published.MinimumPoints != minimumBandwidthReward || published.Eligible != 1 ||
+			if published.MinimumPoints != minimumBandwidthReward || published.Eligible != 5 ||
 				model.HalfLifeByTicks[1] != "2m0s" || model.HalfLifeByTicks[5] != "2m30s" || model.HalfLifeByTicks[10] != "3m0s" ||
 				model.RelativeBonusCoverage.FreshProofObservations == 0 || model.RelativeBonusCoverage.WithAlternateExit != 0 {
 				t.Fatal(model)
@@ -95,7 +96,7 @@ func TestBandwidthReplayTieredBonusUsesTheOlderPeerClock(t *testing.T) {
 		t.Fatal("missing own and peer comparison")
 	}
 	current, tiered := first.Scores[bandwidthModel], first.Scores[bandwidthTieredDecayModel]
-	if current == nil || tiered == nil || current.Evidence.Peer != nil || tiered.Evidence.Peer == nil || tiered.Evidence.ID != current.Evidence.ID ||
+	if current == nil || tiered == nil || current.Evidence.Peer == nil || !current.Evidence.ScoreClock.Equal(peerAt) || tiered.Evidence.Peer == nil || tiered.Evidence.ID != current.Evidence.ID ||
 		!tiered.Evidence.SourceClock.Equal(ownAt) || !tiered.Evidence.ScoreClock.Equal(peerAt) || !tiered.Evidence.Peer.SourceClock.Equal(peerAt) ||
 		!slices.Equal(tiered.Evidence.Peer.Scope.Chains, peer.Traffic.Chains) {
 		t.Fatalf("comparison did not keep the older clock: current %+v, tiered %+v", current, tiered)

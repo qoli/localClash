@@ -19,7 +19,7 @@ const (
 
 var bandwidthReplayThresholds = [...]float64{0, .005, .01, .02}
 var bandwidthTieredHalfLives = map[int]time.Duration{
-	1:  smartexternal.HalfLife,
+	1:  120 * time.Second,
 	5:  150 * time.Second,
 	10: 3 * time.Minute,
 }
@@ -200,7 +200,7 @@ func newBandwidthReplay(events, gaps, withdrawals []Event, decisions []ReplayRow
 				"each score is the maximum eligible score for the same exit at the given clock after the report filters; null means missing and zero is a neutral observation",
 				"threshold counts cover positive exit-clock observations at or above the minimum; they do not count controller updates or requests",
 				"the relative model is recomputed from available traffic; archived relative decisions are an independent coverage reference for the report interval",
-				"the tiered decay model uses the same demonstrations, peer matching and five-minute expiry as the fresh bandwidth model. Each proof retains its original evidence clock",
+				"the tiered decay model uses the same demonstrations, peer matching and hard expiry as the fresh bandwidth model. Each proof retains its original evidence clock",
 				"relative bonus coverage counts fresh demonstrations matching the report filter at each clock, including proofs below the publication threshold",
 				"historical variants take the larger of the fresh bandwidth score and the decayed absolute proof; relative bonuses expire on their fresh clock",
 				"the archive does not establish native winner changes or application outcomes",

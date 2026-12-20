@@ -16,9 +16,11 @@ const LiveBudget int64 = 64 << 20
 const liveHorizon = smartexternal.Lifetime + logarchive.SweepInterval
 
 type liveBatch struct {
-	parts  map[uint64]Event
-	latest time.Time
-	charge int64
+	parts    map[uint64]livePart
+	clocks   map[uint64]*liveClock
+	complete bool
+	latest   time.Time
+	charge   int64
 }
 type withdrawal struct {
 	identity smartexternal.Identity
@@ -112,10 +114,8 @@ func (w *LiveWindow) Add(r logarchive.Record) {
 	if !now.Before(w.nextSweep) {
 		w.expire(now)
 	}
-	// Charge retained strings, slice backing arrays and map/struct overhead.
-	// This is a window budget, not a limit on transient scoring work or Go RSS.
-	cost := int64(2048 + 2*len(r.Message))
 	if e.Revocation != nil {
+		cost := int64(2048 + 2*len(r.Message))
 		v := *e.Revocation
 		if v.At.After(now.Add(liveHorizon)) {
 			w.lose(now)
@@ -139,23 +139,16 @@ func (w *LiveWindow) Add(r logarchive.Record) {
 		return
 	}
 	t := e.Traffic
-	cost += int64(cap(t.Windows)*128 + cap(t.Chains)*16)
 	key := trafficBatchKey(*e)
-	if w.used+cost > w.limit {
-		w.expire(now)
-	}
 	b := w.batches[key]
 	if b == nil {
-		b = &liveBatch{parts: map[uint64]Event{}}
+		b = &liveBatch{parts: map[uint64]livePart{}, clocks: map[uint64]*liveClock{}}
 	}
-	if old, ok := b.parts[t.PartIndex]; ok {
+	if previous, ok := b.parts[t.PartIndex]; ok {
+		old := previous.expand()
 		if digest([]any{old.SourceIP, old.Destination, old.Network, old.CoreVersion, old.Traffic}) != digest([]any{e.SourceIP, e.Destination, e.Network, e.CoreVersion, t}) {
 			w.lose(now)
 		}
-		return
-	}
-	if w.used+cost > w.limit {
-		w.lose(now)
 		return
 	}
 	if e.At.After(now.Add(liveHorizon)) {
@@ -174,7 +167,16 @@ func (w *LiveWindow) Add(r logarchive.Record) {
 			b.latest = v.At
 		}
 	}
-	b.parts[t.PartIndex] = *e
+	part, cost := b.pack(*e)
+	if w.used+cost > w.limit {
+		w.expire(now)
+		if w.used+cost > w.limit || (len(b.parts) > 0 && w.batches[key] != b) {
+			w.lose(now)
+			return
+		}
+	}
+	b.parts[t.PartIndex] = part
+	b.complete = uint64(len(b.parts)) == t.PartCount && completeRewardBatch(b.expand())
 	b.charge += cost
 	w.used += cost
 	w.batches[key] = b
@@ -187,11 +189,7 @@ func (w *LiveWindow) snapshot(now time.Time) (map[string][]Event, map[smartexter
 	w.expire(now)
 	batches := make(map[string][]Event, len(w.batches))
 	for k, b := range w.batches {
-		parts := make([]Event, 0, len(b.parts))
-		for _, e := range b.parts {
-			parts = append(parts, e)
-		}
-		batches[k] = parts
+		batches[k] = b.expand()
 	}
 	revoked := map[smartexternal.Identity][]smartexternal.Revocation{}
 	for _, v := range w.withdrawals {
@@ -243,21 +241,21 @@ type LiveStats struct {
 }
 
 func (w *LiveWindow) Stats(now time.Time) LiveStats {
-	batches, _ := w.snapshot(now)
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.expire(now)
 	s := LiveStats{State: "healthy"}
-	for _, parts := range batches {
-		if !completeRewardBatch(parts) {
+	for _, b := range w.batches {
+		if !b.complete {
 			s.Incomplete++
 		}
 	}
-	w.mu.Lock()
-	defer w.mu.Unlock()
 	s.Bytes = w.used
 	s.Losses = w.losses
 	switch {
 	case w.disconnected || s.Incomplete > 0 || now.Sub(w.lostAt) < liveHorizon:
 		s.State = "degraded"
-	case w.lastTraffic.IsZero() || len(batches) == 0:
+	case w.lastTraffic.IsZero() || len(w.batches) == 0:
 		s.State = "warming"
 	case now.Sub(w.lastTraffic) > 2*logarchive.SweepInterval:
 		s.State = "degraded"

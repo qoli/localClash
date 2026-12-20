@@ -67,6 +67,51 @@ func TestLiveWindowMatchesPersistedAdvice(t *testing.T) {
 	row := result.Rows[0]
 	state := smartexternal.Status{Identity: row.Identity, Revocations: []smartexternal.Revocation{{SourceIP: row.SourceIP, AddressFamily: "ipv4", Destination: "www.figma.com", Network: "tcp", Group: "smart", Node: "exit", At: w.At.Add(2 * time.Second), Until: w.At.Add(time.Minute), Reason: "confirmed"}}}
 	check(w.At.Add(3*time.Second), &state)
-	check(w.At.Add(2*time.Minute), nil)
-	check(w.At.Add(5*time.Minute), nil)
+	check(w.At.Add(20*time.Minute), nil)
+	check(w.At.Add(33*time.Minute), nil)
+}
+
+func TestLiveRewardOriginalClock(t *testing.T) {
+	live := NewLiveWindow(LiveBudget)
+	w := trafficWindow(t, 1, 0, 20_000_000)
+	msg := scopedRewardPart(t, 1, 0, 1, "192.0.2.10", "release-assets.githubusercontent.com", "tcp", "config", w)
+	live.Add(logarchive.Record{Kind: "log", Message: msg, ReceivedAt: w.At.Add(30 * time.Second)})
+	for _, age := range []time.Duration{5 * time.Minute, 20 * time.Minute, 33*time.Minute - time.Nanosecond, 33 * time.Minute} {
+		now := w.At.Add(age)
+		advice, err := live.Advice(now, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		snap := advice.applySnapshot(smartexternal.Identity{RuntimeID: "runtime", ConfigurationID: "config", CoreVersion: "test-core"}, 0, advice.BandwidthRows)
+		if age == 33*time.Minute {
+			if len(snap.Entries) != 0 {
+				t.Fatal("expired reward published")
+			}
+			continue
+		}
+		if len(snap.Entries) != 1 {
+			t.Fatalf("age %v: missing live reward", age)
+		}
+		e := snap.Entries[0]
+		if !e.EvidenceAt.Equal(w.At) || !e.ExpiresAt.Equal(w.At.Add(33*time.Minute)) || e.RawPoints <= 0 || e.Points < minimumBandwidthReward || age == 20*time.Minute && e.Points != e.RawPoints/2 {
+			t.Fatalf("age %v: %+v", age, e)
+		}
+	}
+}
+
+func TestLiveSharedClocksRejectConflictingParts(t *testing.T) {
+	live := NewLiveWindow(LiveBudget)
+	w := trafficWindow(t, 1, 0, 20_000_000)
+	for i := range 2 {
+		w.Duration = (time.Second + time.Duration(i)*time.Millisecond).String()
+		msg := scopedRewardPart(t, 1, uint64(i), 2, "192.0.2.10", "www.figma.com", "tcp", "config", w)
+		live.Add(logarchive.Record{Kind: "log", Message: msg, ReceivedAt: w.At})
+	}
+	if live.Stats(w.At).Incomplete != 1 {
+		t.Fatal("inconsistent clocks accepted")
+	}
+	a, err := live.Advice(w.At, nil)
+	if err != nil || len(a.Rows) != 0 || len(a.TrafficGaps) != 1 {
+		t.Fatalf("expected a batch gap: %v %+v", err, a)
+	}
 }

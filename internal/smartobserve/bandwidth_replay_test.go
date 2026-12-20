@@ -85,11 +85,11 @@ func TestBandwidthReplayComparesModelsAtSameClockWithoutRequiringDecision(t *tes
 
 func TestBandwidthReplayHistoryHasHardExpiryAndKeepsEarliestReceipt(t *testing.T) {
 	archive, inputs := t.TempDir(), t.TempDir()
-	proofAt := capabilityClock.Add(-30 * time.Minute)
+	proofAt := capabilityClock.Add(-40 * time.Minute)
 	bulk := shadowTestPart(t, 1, 0, 1, "static.figma.com", "192.0.2.1", "tcp", []string{"exit", "smart"}, shadowWindowAt(proofAt, 1, 20_000_000, 1))
 	duplicate := bulk
 	duplicate.ReceivedAt = proofAt.Add(90 * time.Minute)
-	weak := shadowTestPart(t, 2, 0, 1, "static.figma.com", "192.0.2.1", "tcp", []string{"exit", "smart"}, shadowWindowAt(proofAt.Add(100*time.Minute), 2, 8_000, 2))
+	weak := shadowTestPart(t, 2, 0, 1, "static.figma.com", "192.0.2.1", "tcp", []string{"exit", "smart"}, shadowWindowAt(proofAt.Add(80*time.Minute), 2, 8_000, 2))
 	writeShadowArchive(t, archive, duplicate, weak, bulk)
 	until := proofAt.Add(bandwidthHistoryLifetime)
 	r, err := ReplayQuality(archive, inputs, ShadowReplayOptions{Since: capabilityClock, Until: until, IncludeFrames: true})
@@ -99,11 +99,11 @@ func TestBandwidthReplayHistoryHasHardExpiryAndKeepsEarliestReceipt(t *testing.T
 	c := r.BandwidthComparison
 	first := replayExit(c.Frames[0], capabilityScope().Identity, "tcp", "exit", "smart")
 	if first == nil || first.Scores[bandwidthModel] != nil {
-		t.Fatalf("a 30-minute-old proof earned a live reward: %+v", first)
+		t.Fatalf("a 40-minute-old proof earned a live reward: %+v", first)
 	}
 	for _, model := range bandwidthHistoryModels {
 		f := first.Scores[model.name]
-		want := .25 * .12 * math.Exp2(-float64(30*time.Minute)/float64(model.halfLife))
+		want := .25 * .12 * math.Exp2(-float64(40*time.Minute)/float64(model.halfLife))
 		if f == nil || !f.Historical || math.Abs(f.Points-want) > 1e-12 || !f.Evidence.SourceClock.Equal(proofAt) {
 			t.Fatalf("incorrect historical score for %s: %+v want %.12f", model.name, f, want)
 		}
@@ -175,7 +175,7 @@ func TestBandwidthReplayHistoryCannotRecoverWithdrawnOrFailedScope(t *testing.T)
 func TestBandwidthReplayHistoryAddsDelayedWholeBatchUsingSourceClock(t *testing.T) {
 	archive, inputs := t.TempDir(), t.TempDir()
 	start := capabilityClock
-	firstAt := start.Add(-20 * time.Minute)
+	firstAt := start.Add(-40 * time.Minute)
 	chain := []string{"exit", "smart"}
 	first := shadowTestPart(t, 1, 0, 1, "static.figma.com", "192.0.2.1", "tcp", chain,
 		shadowWindowAt(firstAt, 1, 20_000_000, 1), shadowWindowAt(firstAt.Add(time.Second), 2, 20_000_000, 1))

@@ -154,7 +154,7 @@ func TestShadowDeliveryFreshnessDoesNotRefreshFromLaterSmallTraffic(t *testing.T
 		t.Fatal(err)
 	}
 	p := q.Delivery[0].Curves[0].FreshBest
-	if p == nil || !p.At.Equal(at) || !p.ExpiresAt.Equal(at.Add(5*time.Minute)) || !p.LookbackOnly || math.Abs(p.FreshMBPerSecond-20*math.Exp2(-121.0/120)) > 1e-12 {
+	if p == nil || !p.At.Equal(at) || !p.ExpiresAt.Equal(at.Add(33*time.Minute)) || !p.LookbackOnly || math.Abs(p.FreshMBPerSecond-20*math.Exp2(-121.0/1200)) > 1e-12 {
 		t.Fatal(p)
 	}
 	if q.Delivery[0].Role != "unknown" {
@@ -227,12 +227,12 @@ func TestShadowIdleTailAndTinyLaterBytesDoNotRefreshOriginalBulkProof(t *testing
 		windows = append(windows, shadowWindowAt(at.Add(time.Duration(i-1)*time.Second), uint64(i), bytes, producer))
 	}
 	e := shadowTestPart(t, 1, 0, 1, "static.figma.com", "192.0.2.1", "tcp", []string{"exit", "smart"}, windows...)
-	q, err := buildShadowQuality([]Event{e}, nil, nil, in, Filter{}, at.Add(2*time.Minute))
+	q, err := buildShadowQuality([]Event{e}, nil, nil, in, Filter{}, at.Add(20*time.Minute))
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, c := range q.Delivery[0].Curves {
-		if c.HistoricalBest == nil || !c.HistoricalBest.EvidenceAt.Equal(at) || !c.HistoricalBest.ExpiresAt.Equal(at.Add(5*time.Minute)) {
+		if c.HistoricalBest == nil || !c.HistoricalBest.EvidenceAt.Equal(at) || !c.HistoricalBest.ExpiresAt.Equal(at.Add(33*time.Minute)) {
 			t.Fatal("idle tail rejuvenated delivery", c)
 		}
 		if math.Abs(c.HistoricalBest.Freshness.Factor-0.5) > 1e-12 {
