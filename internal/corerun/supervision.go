@@ -27,6 +27,7 @@ var (
 )
 
 type SupervisionCheckOptions struct {
+	Failures      *FailureWindow
 	WorkDir       string
 	ProbeTimeout  time.Duration
 	HealthTimeout time.Duration
@@ -286,7 +287,8 @@ func CheckSupervision(ctx context.Context, opts SupervisionCheckOptions) (Superv
 	opts = normalizeSupervisionCheckOptions(opts)
 	result := SupervisionCheckResult{}
 	err := runtimesupervision.WithLock(opts.WorkDir, func() error {
-		now := opts.Now().UTC()
+		tick := opts.Now()
+		now := tick.UTC()
 		state, err := runtimesupervision.Read(opts.WorkDir)
 		if err != nil {
 			if errors.Is(err, os.ErrNotExist) {
@@ -333,22 +335,32 @@ func CheckSupervision(ctx context.Context, opts SupervisionCheckOptions) (Superv
 			if err := ValidateManagedRuntimeProcess(process.PID, state.CorePath, state.ConfigPath, state.WorkDir, state.LauncherPath); err != nil {
 				result.Action = "blocked"
 				result.Reason = "process_identity_mismatch"
-				return recordSupervisionNoticeLocked(opts.WorkDir, &state, now, result.Reason, map[string]any{"pid": process.PID, "error": err.Error()})
+				return recordSupervisionNoticeLocked(opts.WorkDir, &state, now, result.Reason, map[string]any{"pid": process.PID, "error": err.Error(), "snapshot": runtimeSnapshot(process.PID)})
 			}
 			if err := probeRuntimeHealth(ctx, state.ConfigPath, process.PID, opts.ProbeTimeout, false); err != nil {
+				if ctx.Err() != nil {
+					return ctx.Err()
+				}
+				state.HealthySince = ""
+				if opts.Failures != nil && opts.Failures.persistent(state, tick) && proxyStalled(ctx, state.ConfigPath) {
+					return recoverRuntimeLocked(ctx, opts, &state, now, &result)
+				}
 				result.Action = "observed"
 				result.Reason = "runtime_unhealthy"
-				return recordSupervisionNoticeLocked(opts.WorkDir, &state, now, result.Reason, map[string]any{"pid": process.PID, "error": err.Error()})
+				return recordSupervisionNoticeLocked(opts.WorkDir, &state, now, result.Reason, map[string]any{"pid": process.PID, "error": err.Error(), "snapshot": runtimeSnapshot(process.PID)})
 			}
 			result.Action = "healthy"
 			return recordHealthySupervisionLocked(opts.WorkDir, &state, now, opts.StableWindow)
 		}
-		return recoverMissingRuntimeLocked(ctx, opts, &state, now, &result)
+		return recoverRuntimeLocked(ctx, opts, &state, now, &result)
 	})
+	if opts.Failures != nil && (err != nil || result.Action != "observed") {
+		*opts.Failures = FailureWindow{}
+	}
 	return result, err
 }
 
-func recoverMissingRuntimeLocked(ctx context.Context, opts SupervisionCheckOptions, state *runtimesupervision.State, now time.Time, result *SupervisionCheckResult) error {
+func recoverRuntimeLocked(ctx context.Context, opts SupervisionCheckOptions, state *runtimesupervision.State, now time.Time, result *SupervisionCheckResult) error {
 	if state.Attempts >= maxSupervisionAttempts {
 		state.State = runtimesupervision.StateLatchedFailed
 		state.UpdatedAt = supervisionTimestamp(now)
@@ -426,6 +438,21 @@ func recoverMissingRuntimeLocked(ctx context.Context, opts SupervisionCheckOptio
 		result.Reason = "automatic_pool_unavailable"
 		return recordSupervisionNoticeLocked(opts.WorkDir, state, now, result.Reason, map[string]any{"error": err.Error()})
 	}
+	if result.PID != 0 {
+		if err := stopStalled(ctx, opts, *state, now); err != nil {
+			result.Action = "blocked"
+			result.Reason = "recovery_precondition_failed"
+			return recordSupervisionNoticeLocked(opts.WorkDir, state, now, result.Reason, map[string]any{"error": err.Error()})
+		}
+	}
+	if err := runtimesupervision.CheckCacheReleased(opts.WorkDir); err != nil {
+		result.Action = "blocked"
+		result.Reason = "runtime_cache_unavailable"
+		return recordSupervisionNoticeLocked(opts.WorkDir, state, now, result.Reason, map[string]any{"error": err.Error(), "snapshot": runtimeSnapshot(0)})
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	attempt := state.Attempts + 1
 	result.Action = "restart_attempt"
 	result.Attempt = attempt
@@ -449,6 +476,7 @@ func recoverMissingRuntimeLocked(ctx context.Context, opts SupervisionCheckOptio
 	appendRuntimeSupervisionEvent(opts.WorkDir, now, map[string]any{
 		"event":        "runtime_exit_observed",
 		"previous_pid": state.PID,
+		"snapshot":     runtimeSnapshot(0),
 		"attempt":      attempt,
 	})
 	appendRuntimeSupervisionEvent(opts.WorkDir, now, map[string]any{
@@ -494,10 +522,11 @@ func recoverMissingRuntimeLocked(ctx context.Context, opts SupervisionCheckOptio
 			return recordRecoveryFailureLocked(opts.WorkDir, state, now, attempt, cmd.Process.Pid, err)
 		}
 		appendRuntimeSupervisionEvent(opts.WorkDir, now, map[string]any{
-			"event":   "runtime_restart_failed",
-			"attempt": attempt,
-			"pid":     cmd.Process.Pid,
-			"error":   err.Error(),
+			"event":    "runtime_restart_failed",
+			"snapshot": runtimeSnapshot(cmd.Process.Pid),
+			"attempt":  attempt,
+			"pid":      cmd.Process.Pid,
+			"error":    err.Error(),
 		})
 		result.Action = "restart_failed"
 		result.Reason = "health_check_failed"
@@ -528,10 +557,11 @@ func recoverMissingRuntimeLocked(ctx context.Context, opts SupervisionCheckOptio
 
 func recordRecoveryFailureLocked(workDir string, state *runtimesupervision.State, now time.Time, attempt, pid int, failure error) error {
 	appendRuntimeSupervisionEvent(workDir, now, map[string]any{
-		"event":   "runtime_restart_failed",
-		"attempt": attempt,
-		"pid":     pid,
-		"error":   failure.Error(),
+		"event":    "runtime_restart_failed",
+		"snapshot": runtimeSnapshot(pid),
+		"attempt":  attempt,
+		"pid":      pid,
+		"error":    failure.Error(),
 	})
 	if attempt < maxSupervisionAttempts {
 		return nil

@@ -17,3 +17,6 @@ func WithLock(workDir string, fn func() error) error {
 	defer fallbackLock.Unlock()
 	return fn()
 }
+
+// No Unix advisory lock on these platforms.
+func CheckCacheReleased(workDir string) error { return nil }

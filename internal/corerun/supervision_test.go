@@ -579,6 +579,11 @@ type supervisedFixture struct {
 
 func newSupervisedFixture(t *testing.T) supervisedFixture {
 	t.Helper()
+	return newSupervisedFixtureWithConfig(t, "")
+}
+
+func newSupervisedFixtureWithConfig(t *testing.T, extra string) supervisedFixture {
+	t.Helper()
 	dir := t.TempDir()
 	core := filepath.Join(dir, "lc-mihomo-smart")
 	writeStartExecutable(t, core, `#!/bin/sh
@@ -597,6 +602,11 @@ done
 sleep 30
 `)
 	config := writeStartConfig(t, dir)
+	if extra != "" {
+		if err := os.WriteFile(config, []byte("external-controller: 127.0.0.1:9090\n"+extra), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
 	workDir := filepath.Join(dir, "runtime")
 	table := stubProcessTable(t)
 	stubAfterProcessStart(t, func(started *exec.Cmd) {

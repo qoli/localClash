@@ -38,3 +38,28 @@ func WithLock(workDir string, fn func() error) error {
 	defer func() { _ = syscall.Flock(int(file.Fd()), syscall.LOCK_UN) }()
 	return fn()
 }
+
+// CheckCacheReleased tests the same advisory lock used by the runtime.
+// Never create, read, truncate, copy or remove the live database.
+func CheckCacheReleased(workDir string) error {
+	path := filepath.Join(workDir, "cache.db")
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() {
+		return errors.New("runtime cache is not a regular file")
+	}
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		return fmt.Errorf("runtime cache lock unavailable: %w", err)
+	}
+	return nil
+}

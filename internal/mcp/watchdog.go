@@ -22,6 +22,7 @@ const (
 type watchdogOptions struct {
 	Interval             time.Duration
 	RuntimeInterval      time.Duration
+	failures             *corerun.FailureWindow
 	RuntimeProbeTimeout  time.Duration
 	RuntimeHealthTimeout time.Duration
 	MihomoLogMaxBytes    int64
@@ -72,6 +73,7 @@ func (s *Server) watchdogLoop(ctx context.Context, opts watchdogOptions) {
 	var runtimeTicker *time.Ticker
 	var runtimeTicks <-chan time.Time
 	if opts.RuntimeInterval > 0 {
+		opts.failures = &corerun.FailureWindow{}
 		s.runRuntimeWatchdogCheck(ctx, opts)
 		runtimeTicker = time.NewTicker(opts.RuntimeInterval)
 		runtimeTicks = runtimeTicker.C
@@ -103,6 +105,7 @@ func (s *Server) runRuntimeWatchdogCheck(ctx context.Context, opts watchdogOptio
 	}
 	_, err := corerun.CheckSupervision(ctx, corerun.SupervisionCheckOptions{
 		WorkDir:       runtimeDir,
+		Failures:      opts.failures,
 		ProbeTimeout:  opts.RuntimeProbeTimeout,
 		HealthTimeout: opts.RuntimeHealthTimeout,
 	})
