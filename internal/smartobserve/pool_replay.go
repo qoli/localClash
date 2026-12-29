@@ -21,20 +21,31 @@ import (
 // Only a successful first read or a positive UDP first response counts.
 // Compare the exit that actually delivered, never a hypothetical substitute.
 type PoolCoverage struct {
-	Limit              int `json:"limit"`
-	HistorySlots       int `json:"history_slots"`
-	Selected           int `json:"selected_endpoint_rounds"`
-	Unmeasured         int `json:"unmeasured_endpoint_rounds"`
-	Proven             int `json:"proven_endpoint_rounds"`
-	Reserved           int `json:"history_reservations"`
-	Promoted           int `json:"history_promotions"`
-	PromotedDeliveries int `json:"deliveries_on_promoted_exits"`
-	Retained           int `json:"retained_deliveries"`
-	MissedTCP          int `json:"excluded_tcp"`
-	MissedUDP          int `json:"excluded_udp"`
-	MissedExits        int `json:"distinct_excluded_endpoints"`
-	AffectedRounds     int `json:"affected_rounds"`
-	PeakExcluded       int `json:"max_excluded_in_one_round"`
+	Recorded           RecordedPoolCoverage `json:"recorded_pool_deliveries"`
+	Limit              int                  `json:"limit"`
+	HistorySlots       int                  `json:"history_slots"`
+	Selected           int                  `json:"selected_endpoint_rounds"`
+	Unmeasured         int                  `json:"unmeasured_endpoint_rounds"`
+	Proven             int                  `json:"proven_endpoint_rounds"`
+	Reserved           int                  `json:"history_reservations"`
+	Promoted           int                  `json:"history_promotions"`
+	PromotedDeliveries int                  `json:"deliveries_on_promoted_exits"`
+	Retained           int                  `json:"retained_deliveries"`
+	MissedTCP          int                  `json:"excluded_tcp"`
+	MissedUDP          int                  `json:"excluded_udp"`
+	MissedExits        int                  `json:"distinct_excluded_endpoints"`
+	AffectedRounds     int                  `json:"affected_rounds"`
+	PeakExcluded       int                  `json:"max_excluded_in_one_round"`
+}
+
+// RecordedPoolCoverage is independent of the simulated baseline membership.
+// Otherwise a new policy could discard a previously used exit and make its
+// own coverage look perfect by removing the delivery from the denominator.
+type RecordedPoolCoverage struct {
+	Retained  int `json:"retained"`
+	MissedTCP int `json:"excluded_tcp"`
+	MissedUDP int `json:"excluded_udp"`
+	Promoted  int `json:"on_promoted_exits"`
 }
 
 type PoolReplay struct {
@@ -45,6 +56,9 @@ type PoolReplay struct {
 	Rounds         int            `json:"comparable_rounds"`
 	Skipped        map[string]int `json:"skipped"`
 	MissingWeights int            `json:"rounds_without_weights"`
+	KnownCF        int            `json:"rounds_with_cf_history"`
+	Bounded        int            `json:"rounds_bounded_by_membership"`
+	MissingCF      int            `json:"full_rounds_without_cf_history"`
 	DurationMS     int64          `json:"observed_ms"`
 	Actual         int            `json:"actual_endpoint_rounds"`
 	Overlap        int            `json:"baseline_overlap"`
@@ -172,7 +186,9 @@ func (e poolEvidence) window(s poolprepare.AutomaticSample, margin time.Duration
 func ReplayPools(dir, samples string, lag, margin time.Duration) (PoolReplay, error) {
 	r := PoolReplay{SchemaVersion: 1, Lag: lag.String(), Margin: margin.String(), Skipped: map[string]int{}, Limitations: []string{
 		"Conditional coverage of observed successful exits only. Exclusion does not imply failure or predict a replacement.",
+		"Recorded pool deliveries include all matched actual members, even outside the simulated baseline. The original coverage fields use their intersection with the baseline.",
 		"Each policy uses the actual previous membership and the same sampled weights and delivery counters. The health cutoff approximates selection time.",
+		"Without CF verdicts, under-filled pools are bounded by recorded membership. Full pools with missing verdicts may include unobserved exclusions.",
 		"Requires copied developer logs with provider updates and first-read traces. Gaps and missing boundaries exclude rounds.",
 	}}
 	if dir == "" || samples == "" || lag < 0 || lag > 5*time.Second || margin < 0 || margin >= 30*time.Second {
@@ -236,6 +252,14 @@ func ReplayPools(dir, samples string, lag, margin time.Duration) (PoolReplay, er
 			actual[ids[key]] = true
 		}
 		r.Rounds++
+		switch {
+		case s.CFHistoryKnown:
+			r.KnownCF++
+		case s.BoundByMembership():
+			r.Bounded++
+		default:
+			r.MissingCF++
+		}
 		if !s.WeightsLoaded {
 			r.MissingWeights++
 		}
@@ -269,6 +293,19 @@ func ReplayPools(dir, samples string, lag, margin time.Duration) (PoolReplay, er
 			if !actual[id] {
 				r.Unknown++
 				continue
+			}
+			for i, c := range cases {
+				observed := &r.Cases[i].Recorded
+				if c.Endpoints[id] {
+					observed.Retained++
+					if c.Promoted[id] {
+						observed.Promoted++
+					}
+				} else if v.network == "tcp" {
+					observed.MissedTCP++
+				} else {
+					observed.MissedUDP++
+				}
 			}
 			if !baseline[id] {
 				r.Mismatch++

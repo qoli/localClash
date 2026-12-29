@@ -168,6 +168,8 @@ type RankWeights struct {
 // TCPTrialWait describes the schedule chosen before dialing, not the
 // measured time at which a fallback started.
 type TCPTrialWait struct {
+	// Original half budget, present only for primary 1200–1250 ms trials.
+	BaselineMS  int64 `json:"baseline_ms,omitempty"`
 	Samples     int   `json:"samples"`
 	RaceLosses  int   `json:"race_losses"`
 	Recheck     bool  `json:"recheck"`

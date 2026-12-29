@@ -207,6 +207,8 @@ func (t *dialCollector) finish() map[string]*DialStats {
 	}
 	for _, s := range t.protocols {
 		for _, w := range s.TCPWaits {
+			w.PrimaryBaseline.finish()
+			w.EarlierBy.finish()
 			w.HeadStart.finish()
 			w.Elapsed.finish()
 		}

@@ -85,11 +85,14 @@ func TestPoolReplayUsesFutureResponsesAndMatchedBoundaries(t *testing.T) {
 	if report.Rounds != 1 || report.DurationMS != 51000 || report.Samples != 4 || report.TCP != 3 || report.UDP != 1 || report.Unknown != 1 || report.Mismatch != 1 || report.Overlap != 164 || report.Actual != 165 || report.Skipped["archive_gap"] != 1 || report.Skipped["missing_next_publication"] != 1 || report.Skipped["warmup"] != 1 {
 		t.Fatalf("bad coverage: %+v", report)
 	}
-	if len(report.Cases) != 6 {
+	if len(report.Cases) != 15 || report.Cases[0].HistorySlots != 24 {
 		t.Fatal(report.Cases)
 	}
+	if report.Bounded != 1 || report.KnownCF != 0 || report.MissingCF != 0 || report.Cases[0].Selected != 164 {
+		t.Fatal("under-filled sample admitted unpublished exits")
+	}
 	for _, c := range report.Cases {
-		miss := map[int]int{200: 0, 160: 2, 128: 3}[c.Limit]
+		miss := map[int]int{200: 0, 160: 2, 128: 3, 120: 3, 96: 3, 80: 3, 64: 3}[c.Limit]
 		if c.Retained != 4-miss || c.MissedTCP+c.MissedUDP != miss || c.Proven != 1 || c.PeakExcluded != miss {
 			t.Fatalf("cap %d history %d: %+v", c.Limit, c.HistorySlots, c)
 		}
@@ -99,6 +102,13 @@ func TestPoolReplayUsesFutureResponsesAndMatchedBoundaries(t *testing.T) {
 		}
 		if c.Reserved != want || c.Promoted != want || c.PromotedDeliveries != want {
 			t.Fatalf("history coverage: %+v", c)
+		}
+		// Exit 165 served one request in the recorded pool but no longer
+		// passes the simulated health gate. Even the baseline must count it.
+		if c.Recorded.Retained != c.Retained || c.Recorded.MissedTCP != c.MissedTCP+1 ||
+			c.Recorded.MissedUDP != c.MissedUDP || c.Recorded.Promoted != want ||
+			c.Recorded.Retained+c.Recorded.MissedTCP+c.Recorded.MissedUDP != 5 {
+			t.Fatalf("recorded coverage lost the baseline mismatch: %+v", c)
 		}
 	}
 	data, _ := json.Marshal(report)

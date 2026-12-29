@@ -161,11 +161,8 @@ func SelectAutomaticWithBlacklist(ctx context.Context, input poolcontract.Input,
 	}
 	ids := make(map[string]string, len(snapshot.source.byName))
 	inventory := make(map[string]bool, len(snapshot.source.byName))
-	for name, index := range snapshot.source.byName {
-		id := snapshot.Proxies[name].Endpoint
-		if !smartexternal.ValidEndpointID(id) {
-			id = "definition:" + snapshot.source.candidates[index].ID
-		}
+	for name := range snapshot.source.byName {
+		id := snapshot.blacklistKey(name)
 		ids[name] = id
 		inventory[id] = true
 	}
@@ -193,6 +190,13 @@ func SelectAutomaticWithBlacklist(ctx context.Context, input poolcontract.Input,
 	}
 	out.Probes = append(out.Probes, retest...)
 	return out, nil
+}
+
+func (snapshot automaticSnapshot) blacklistKey(name string) string {
+	if id := snapshot.Proxies[name].Endpoint; smartexternal.ValidEndpointID(id) {
+		return id
+	}
+	return "definition:" + snapshot.source.candidates[snapshot.source.byName[name]].ID
 }
 
 type automaticSignal struct {

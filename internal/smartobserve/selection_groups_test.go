@@ -128,3 +128,57 @@ func TestReplayRepeatHandoffsAndAdaptiveWait(t *testing.T) {
 		}
 	}
 }
+
+func TestReplayPrimaryTCPWaitSeparatesBaselineAndCensoredResults(t *testing.T) {
+	var records []logarchive.Record
+	add := func(p smartexternal.TCPTrialWait, reason string) {
+		x := selectionTestReceiptAt(capabilityClock.Add(time.Duration(len(records))*time.Second), "service.test",
+			&smartexternal.SelectionComparison{Trial: true, TCPWait: &p, FallbackReason: reason})
+		x.Applied, x.WinnerRecheck = false, "alternative_trial"
+		if reason != "" {
+			x.WinnerRecheck = "preferred_dial_fallback"
+		}
+		records = append(records, selectionTestRecord(t, x, ExternalRewardPrefix, x.At))
+	}
+	add(smartexternal.TCPTrialWait{CapMS: 2000, HeadStartMS: 1248}, "preferred_race_lost")
+	add(smartexternal.TCPTrialWait{CapMS: 2000, HeadStartMS: 2000}, "")
+	add(smartexternal.TCPTrialWait{BaselineMS: 1248, CapMS: 1250, HeadStartMS: 1248}, "preferred_race_lost")
+	add(smartexternal.TCPTrialWait{BaselineMS: 1247, CapMS: 1000, HeadStartMS: 1000, Samples: 1, RaceLosses: 1}, "preferred_race_lost")
+	add(smartexternal.TCPTrialWait{BaselineMS: 1200, CapMS: 1250, HeadStartMS: 1200, Samples: 1, RaceLosses: 1, Recheck: true}, "")
+	add(smartexternal.TCPTrialWait{BaselineMS: 1250, CapMS: 1250, HeadStartMS: 1250}, "preferred_error")
+	records = append(records, records[3])
+	dir := writeDecisionArchive(t, records)
+	for _, rows := range []bool{true, false} {
+		report, err := ReplayRewards(dir, "", ReplayOptions{IncludeRows: rows})
+		if err != nil {
+			t.Fatal(err)
+		}
+		w := report.Exploration["tcp"].TCPWaits
+		if len(w) != 3 || w[2000] == nil || w[1000] == nil || w[1250] == nil {
+			t.Fatal(w)
+		}
+		normal, early, primary := w[2000], w[1000], w[1250]
+		if normal.BudgetLimited != 1 || normal.BaselineEligible != 1 || normal.PrimaryBaseline.Samples != 0 ||
+			early.Selections != 1 || early.BaselineEligible != 0 || early.EarlierBy.P95 == nil || *early.EarlierBy.P95 != 247 ||
+			primary.Selections != 3 || primary.BaselineEligible != 2 || primary.Rechecks != 1 || primary.BudgetLimited != 0 ||
+			primary.PrimaryBaseline.P50 == nil || *primary.PrimaryBaseline.P50 != 1248 || primary.EarlierBy.Samples != 0 {
+			t.Fatalf("bad schedule cohorts: %+v %+v %+v", normal, early, primary)
+		}
+	}
+}
+
+func TestInvalidPrimarySchedulesDoNotEnterWaitStats(t *testing.T) {
+	for _, p := range []smartexternal.TCPTrialWait{
+		{CapMS: 1250, HeadStartMS: 1248},
+		{CapMS: 1000, HeadStartMS: 1000, BaselineMS: 1247},
+		{CapMS: 1250, HeadStartMS: 1199, BaselineMS: 1199},
+		{CapMS: 1250, HeadStartMS: 1249, BaselineMS: 1250},
+		{CapMS: 1000, HeadStartMS: 1000, BaselineMS: 1247, Samples: 2, RaceLosses: 2, Recheck: true},
+		{CapMS: 2000, HeadStartMS: 1249, BaselineMS: 1249},
+		{CapMS: 1250, HeadStartMS: 1250, BaselineMS: 1250, Samples: 17},
+	} {
+		if validTCPWait(&p) {
+			t.Fatalf("invalid schedule: %+v", p)
+		}
+	}
+}

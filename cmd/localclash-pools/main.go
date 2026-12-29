@@ -60,7 +60,11 @@ func run(ctx context.Context, args []string) error {
 		if input.Revision == "" {
 			return errors.New("no active Smart automatic provider")
 		}
-		sample, err := poolprepare.SampleAutomatic(ctx, input, live.client)
+		history, err := readCFHistory(*workDir)
+		if err != nil {
+			return err
+		}
+		sample, err := poolprepare.SampleAutomaticWithBlacklist(ctx, input, live.client, history.blocked(), history.UpdatedAt)
 		if err != nil {
 			return err
 		}

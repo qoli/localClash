@@ -77,6 +77,32 @@ func TestAutomaticEndpointHistoryBudgetAndExploration(t *testing.T) {
 		}
 	}
 }
+func TestAutomaticHistoryPreservesProvenOverflowWithinBudget(t *testing.T) {
+	for _, tc := range []struct{ limit, protected int }{{200, 24}, {160, 24}, {120, 20}, {64, 10}} {
+		// The fastest exits lack delivery samples. Slower exits have distinct
+		// verified IDs and reliable first downloads. Do not reorder on output.
+		var ranked []availability
+		for i := range 250 {
+			v := availability{name: fmt.Sprintf("n%03d", i), endpoint: fmt.Sprintf("%064x", i+1), success: 4, total: 4, latency: float64(i + 1)}
+			if i >= 220 {
+				v.delivery = &deliveryHistory{TCP: 4, Bytes: 8000, Destinations: 2}
+			}
+			ranked = append(ranked, v)
+		}
+		s := automaticMembership(slices.Clone(ranked), tc.limit)
+		if len(s.Names) != tc.limit || !slices.IsSorted(s.Names) || s.Names[tc.limit-tc.protected] != "n220" ||
+			s.Names[tc.limit-tc.protected-1] != fmt.Sprintf("n%03d", tc.limit-tc.protected-1) {
+			t.Fatalf("unexpected reservation at %d: %v", tc.limit, s.Names)
+		}
+		// All eligible members fit. Evidence and capacity should not remove
+		// a fresh candidate or manufacture a stable cohort.
+		fits := automaticMembership(slices.Clone(ranked[200:]), tc.limit)
+		if fits.Eligible != 50 || len(fits.Names) != 50 || fits.Names[0] != "n200" {
+			t.Fatalf("under-filled pool %d: %v", tc.limit, fits.Names)
+		}
+	}
+}
+
 func TestAutomaticEvidenceBoundsAndMonotonicity(t *testing.T) {
 	measure := func(h deliveryHistory) float64 {
 		return (availability{success: 4, total: 4, delivery: &h}).retentionScore()

@@ -77,19 +77,46 @@ func repeatNativeHandoff(e Event) bool {
 // Split delivered TCP trials by scheduled cap. A shorter deadline can force
 // the same actual head start under multiple caps, so count it separately.
 type TCPWaitStats struct {
-	Selections    int           `json:"selections"`
-	BudgetLimited int           `json:"budget_limited"`
-	Rechecks      int           `json:"rechecks"`
-	RaceLosses    int           `json:"race_losses"`
-	Fallbacks     int           `json:"fallbacks"`
-	HeadStart     TimingSummary `json:"head_start_ms"`
-	Elapsed       TimingSummary `json:"selection_ms"`
+	BaselineEligible int           `json:"baseline_eligible"`
+	PrimaryBaseline  TimingSummary `json:"primary_baseline_ms"`
+	EarlierBy        TimingSummary `json:"scheduled_advance_ms"`
+	Selections       int           `json:"selections"`
+	BudgetLimited    int           `json:"budget_limited"`
+	Rechecks         int           `json:"rechecks"`
+	RaceLosses       int           `json:"race_losses"`
+	Fallbacks        int           `json:"fallbacks"`
+	HeadStart        TimingSummary `json:"head_start_ms"`
+	Elapsed          TimingSummary `json:"selection_ms"`
+}
+
+// Old 2000 ms caps limited by a deadline must remain separate from
+// explicitly classified primary baselines. Ignore malformed schedules.
+func validTCPWait(p *smartexternal.TCPTrialWait) bool {
+	if p == nil || p.HeadStartMS < 0 || p.HeadStartMS > p.CapMS || p.Samples < 0 ||
+		p.Samples > 16 || p.RaceLosses < 0 || p.RaceLosses > p.Samples {
+		return false
+	}
+	switch p.CapMS {
+	case 1500, 1750, 2000:
+		return p.BaselineMS == 0
+	case 1000, 1250:
+		if p.BaselineMS < 1200 || p.BaselineMS > 1250 || p.HeadStartMS != min(p.BaselineMS, p.CapMS) {
+			return false
+		}
+		if p.CapMS == 1000 && p.Recheck {
+			return false
+		}
+		if p.CapMS == 1000 || p.Recheck {
+			return p.Samples > 0 && 2*p.RaceLosses >= p.Samples
+		}
+		return true
+	}
+	return false
 }
 
 func (s *DialStats) addTCPWait(c *smartexternal.SelectionComparison, fallback bool) {
 	p := c.TCPWait
-	if p == nil || (p.CapMS != 1500 && p.CapMS != 1750 && p.CapMS != 2000) ||
-		p.HeadStartMS < 0 || p.HeadStartMS > p.CapMS || p.Samples < 0 || p.RaceLosses < 0 || p.RaceLosses > p.Samples {
+	if !validTCPWait(p) {
 		return
 	}
 	if s.TCPWaits == nil {
@@ -100,8 +127,17 @@ func (s *DialStats) addTCPWait(c *smartexternal.SelectionComparison, fallback bo
 	}
 	b := s.TCPWaits[p.CapMS]
 	b.Selections++
-	if p.HeadStartMS < p.CapMS {
+	if p.BaselineMS > 0 {
+		b.PrimaryBaseline.add(&p.BaselineMS)
+		if advance := p.BaselineMS - p.HeadStartMS; advance > 0 {
+			b.EarlierBy.add(&advance)
+		}
+	} else if p.HeadStartMS < p.CapMS {
 		b.BudgetLimited++
+	}
+	if (p.CapMS == 1250 || p.CapMS == 2000 && p.HeadStartMS == 2000) &&
+		(!fallback && c.FallbackReason == "" || fallback && c.FallbackReason == "preferred_race_lost") {
+		b.BaselineEligible++
 	}
 	if p.Recheck {
 		b.Rechecks++

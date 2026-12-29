@@ -44,11 +44,16 @@ func (a availability) retentionScore() float64 {
 	return health * reliability * (activity + diversity + volume)
 }
 
-const automaticHistorySlots = 10
+// Only overflow needs protection. Keep a ceiling even if a subscription
+// supplies hundreds of active exits. Unused places stay open to ordinary rank.
+const automaticHistorySlots = 24
+
+func historyBudget(limit int) int {
+	return min(automaticHistorySlots, limit/6)
+}
 
 func automaticMembership(ranked []availability, limit int) AutomaticSelection {
-	// Bound historical preference to ten exits and at most one sixth of a pool.
-	return selectWithHistory(ranked, limit, min(automaticHistorySlots, limit/6))
+	return selectWithHistory(ranked, limit, historyBudget(limit))
 }
 
 func selectWithHistory(ranked []availability, limit, protected int) AutomaticSelection {

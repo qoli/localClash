@@ -86,11 +86,17 @@ func TestAutomaticSampleReusesProductionRanking(t *testing.T) {
 			t.Fatal("offline ranking changed", name)
 		}
 	}
-	if len(cases) != 6 {
-		t.Fatal(len(cases))
+	if cases[0].HistorySlots != 24 || len(cases) != 15 {
+		t.Fatal("expected the production 200/24 baseline and all replay controls")
 	}
+	seen := map[[2]int]bool{}
 	found24 := false
 	for _, c := range cases {
+		key := [2]int{c.Limit, c.HistorySlots}
+		if seen[key] || c.HistorySlots > c.Limit/6 {
+			t.Fatal("duplicate or over-budget replay", key)
+		}
+		seen[key] = true
 		found24 = found24 || c.Limit == 160 && c.HistorySlots == 24
 		if c.Endpoints[fmt.Sprintf("%064x", 196)] || len(c.Endpoints) != c.Limit || c.Unmeasured < (c.Limit+9)/10 {
 			t.Fatal("health, identity or exploration budget changed", c)
@@ -107,11 +113,97 @@ func TestAutomaticSampleReusesProductionRanking(t *testing.T) {
 			t.Fatal("eligible history did not lift slow exits", c.Proven, len(c.Promoted))
 		}
 	}
-	if !found24 {
-		t.Fatal("missing 160/24 sensitivity case")
+	if !found24 || !seen[[2]int{200, 10}] || !seen[[2]int{120, 20}] || !seen[[2]int{96, 16}] || !seen[[2]int{64, 10}] {
+		t.Fatal("missing comparison budget")
 	}
 	if !slices.Equal(copy.Members, sample.Members) {
 		t.Fatal("replay mutated input")
+	}
+}
+
+func TestAutomaticSampleAppliesCFBeforeRanking(t *testing.T) {
+	now := time.Now().UTC().Add(-time.Second)
+	input, inv := automaticInventory(t, now, 205)
+	for i, def := range input.Proxies {
+		name := def["name"].(string)
+		inv.proxies[name]["smartEndpointID"] = fmt.Sprintf("%064x", i+1)
+		inv.setHealth(name, now, true, uint16(i+1))
+	}
+	// A second name cannot get around a verdict on the verified exit.
+	id := inv.proxies["exit-0000"]["smartEndpointID"].(string)
+	inv.proxies["exit-0001"]["smartEndpointID"] = id
+	blocked := map[string]bool{id: true}
+	actual, err := SelectAutomaticWithBlacklist(t.Context(), input, inv, nil, now, blocked)
+	if err != nil || actual.Excluded != 1 || actual.Eligible != 203 {
+		t.Fatalf("production eligibility: %+v %v", actual, err)
+	}
+	reader := &sampleInventory{inv, now, actual.Names}
+	s, err := SampleAutomaticWithBlacklist(t.Context(), input, reader, blocked, now.Add(-time.Minute))
+	if err != nil || !s.CFHistoryKnown || s.BoundByMembership() {
+		t.Fatal("missing applicable verdicts", err)
+	}
+	data, err := json.Marshal(s)
+	if err != nil || strings.Contains(string(data), "definition:") || strings.Contains(string(data), "exit-") {
+		t.Fatal("invalid CF sample or private data", err)
+	}
+	var copy AutomaticSample
+	if err := json.Unmarshal(data, &copy); err != nil {
+		t.Fatal(err)
+	}
+	cases, err := copy.CompareAutomatic(nil, 0)
+	if err != nil || cases[0].Eligible != actual.Eligible || len(cases[0].Endpoints) != len(actual.Names) {
+		t.Fatal("CF eligibility differs", err)
+	}
+	for _, name := range actual.Names {
+		if !cases[0].Endpoints[inv.proxies[name]["smartEndpointID"].(string)] {
+			t.Fatal("published member lost", name)
+		}
+	}
+	for _, c := range cases {
+		if c.Endpoints[id] {
+			t.Fatal("blocked ID readmitted")
+		}
+	}
+	s.Proxies[0].CFExcluded = false
+	if s.Validate() == nil {
+		t.Fatal("accepted inconsistent verdicts for one ID")
+	}
+	copy.Members[0] = copy.Proxies[0].Key
+	if copy.Validate() == nil {
+		t.Fatal("accepted an excluded provider member")
+	}
+	// A verdict published after this provider round cannot change it.
+	s, err = SampleAutomaticWithBlacklist(t.Context(), input, reader, blocked, now.Add(time.Millisecond))
+	if err != nil || s.CFHistoryKnown || s.BoundByMembership() || s.Proxies[0].CFExcluded {
+		t.Fatal("backdated verdict or inferred full pool", err)
+	}
+	s.Proxies[0].CFExcluded = true
+	if s.Validate() == nil {
+		t.Fatal("accepted exclusion without CF state")
+	}
+}
+
+func TestAutomaticLegacyUnderfilledPoolBoundsCandidates(t *testing.T) {
+	now := time.Now().UTC().Add(-time.Second)
+	input, inv := automaticInventory(t, now, 4)
+	for i, def := range input.Proxies {
+		name := def["name"].(string)
+		inv.proxies[name]["smartEndpointID"] = fmt.Sprintf("%064x", i+1)
+		inv.setHealth(name, now, true, uint16(i+1))
+	}
+	inv.setHealth("exit-0003", now, false, 0)
+	s, err := SampleAutomatic(t.Context(), input, &sampleInventory{inv, now, []string{"exit-0002", "exit-0003"}})
+	if err != nil || !s.BoundByMembership() {
+		t.Fatal("missing legacy constraint", err)
+	}
+	cases, err := s.CompareAutomatic(nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range cases {
+		if c.Eligible != 1 || !c.Endpoints[s.Proxies[2].Endpoint] {
+			t.Fatalf("inferred extra eligibility or bypassed health: %+v", c)
+		}
 	}
 }
 
@@ -129,8 +221,8 @@ func TestAutomaticHistoryCoverageSeparatesOverlapFromPromotions(t *testing.T) {
 			p.Delivery = &deliveryHistory{TCP: 3, Bytes: 3000, Destinations: 2}
 		}
 		s.Proxies = append(s.Proxies, p)
+		s.Members = append(s.Members, p.Key)
 	}
-	s.Members = []string{s.Proxies[0].Key}
 	cases, err := s.CompareAutomatic(nil, 0)
 	if err != nil {
 		t.Fatal(err)
