@@ -642,3 +642,73 @@ func customRuleByID(customRules []localconfig.CustomRule, id string) *localconfi
 	}
 	return nil
 }
+
+// Minimal is independently installable. Keep its matchers in the same order as
+// the complete template, but collapse service routing to three actions.
+func TestMinimalBaseMatchesServiceCatalog(t *testing.T) {
+	dir := filepath.Join("..", "..", DefaultDir)
+	base, _, err := Build(dir, TemplateMinimal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	full, _, err := Build(dir, TemplateLocalClashDefault)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const proxy = "🌐 代理出口"
+	exits := []string{"⚡ 自动选择", "🎯 手动选择", "🇭🇰 香港节点", "🇹🇼 台湾节点", "🇯🇵 日本节点", "🇸🇬 新加坡节点", "🇺🇸 美国节点", "🇰🇷 韩国节点"}
+	if base.FallbackTarget != "DIRECT" || len(base.PolicyGroups) != 2 || !slices.Equal(base.PolicyGroups[proxy].Exits, exits) ||
+		!slices.Equal(base.PolicyGroups["DNSProxy"].Exits, []string{"⚡ 自动选择"}) {
+		t.Fatalf("unexpected base routing: fallback %q, policies %v", base.FallbackTarget, base.PolicyGroups)
+	}
+	if len(base.ProxyGroups) != len(exits) {
+		t.Fatalf("got %d base exits, want %d", len(base.ProxyGroups), len(exits))
+	}
+	for _, id := range exits {
+		if !reflect.DeepEqual(base.ProxyGroups[id], full.ProxyGroups[id]) {
+			t.Errorf("base exit %q differs from shared selector", id)
+		}
+	}
+
+	if len(base.Packs) != len(full.Packs) || len(base.CustomRules) != len(full.CustomRules) || len(base.TransportRules) != len(full.TransportRules) {
+		t.Fatalf("incomplete rule coverage: %d/%d packs, %d/%d custom, %d/%d transport",
+			len(base.Packs), len(full.Packs), len(base.CustomRules), len(full.CustomRules), len(base.TransportRules), len(full.TransportRules))
+	}
+	// No region or optional service selector should survive as a rule target.
+	for i, p := range base.Packs {
+		want := full.Packs[i]
+		want.Reason = p.Reason
+		switch want.Pack {
+		case "category-ads-all":
+			want.Target = "REJECT"
+		case "private", "category-public-tracker", "category-pt", "category-game-platforms-download", "category-games@cn",
+			"category-speedtest", "apple", "microsoft", "category-games", "SyncnextUnbreak", "cn":
+			want.Target = "DIRECT"
+		default:
+			want.Target = proxy
+		}
+		if p != want {
+			t.Errorf("pack %d = %+v, want %+v", i, p, want)
+		}
+	}
+	for i, rule := range base.CustomRules {
+		want := full.CustomRules[i]
+		want.Reason = rule.Reason
+		switch want.ID {
+		case "openai-static-download-direct", "nvidia-download-direct", "large-model-download-hosts", "steam-broadcast-hosts", "steam-shared-cdn-download-direct":
+			want.Target = "DIRECT"
+		default:
+			want.Target = proxy
+		}
+		if !reflect.DeepEqual(rule, want) {
+			t.Errorf("custom rule %d = %+v, want %+v", i, rule, want)
+		}
+	}
+	for i, rule := range base.TransportRules {
+		want := full.TransportRules[i]
+		want.Target, want.Reason = "REJECT", rule.Reason
+		if rule != want {
+			t.Errorf("transport rule %d = %+v, want %+v", i, rule, want)
+		}
+	}
+}

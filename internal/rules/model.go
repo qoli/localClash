@@ -579,7 +579,8 @@ func RenderFragment(selection Selection, caches map[string]PackCache, proxyNames
 }
 
 func isDefaultCloudflareFallback(rule CustomRule) bool {
-	return rule.ID == "cloudflare-geoip" && rule.Target == "☁️ Cloudflare" &&
+	// The built-in rule keeps its tail position even without a dedicated selector.
+	return rule.ID == "cloudflare-geoip" && (rule.Target == "☁️ Cloudflare" || rule.Target == "🌐 代理出口") &&
 		len(rule.Rules) == 1 && rule.Rules[0] == (CustomRuleLine{Type: "geoip", Value: "cloudflare", NoResolve: true})
 }
 

@@ -38,6 +38,7 @@ const (
 
 	SourceUser           = "user"
 	SourcePolicyTemplate = "policy_template"
+	minimalPatchID       = "default.minimal.v1"
 )
 
 var (
@@ -354,6 +355,10 @@ func InventoryFor(dir, policyTemplate, configPath, selectionPath, outputPath str
 	return out
 }
 
+func (p Patch) isBaseTemplate() bool {
+	return p.Source == SourcePolicyTemplate && p.PatchID == minimalPatchID
+}
+
 func Get(dir, policyTemplate, patchID string) (GetResult, error) {
 	registry, err := Load(dir)
 	if err != nil {
@@ -364,7 +369,7 @@ func Get(dir, policyTemplate, patchID string) (GetResult, error) {
 		return GetResult{}, fmt.Errorf("patch %q not found", patchID)
 	}
 	patch := record.Patch
-	return GetResult{
+	result := GetResult{
 		PatchID:      patch.PatchID,
 		Title:        patch.Title,
 		Source:       patch.Source,
@@ -382,7 +387,11 @@ func Get(dir, policyTemplate, patchID string) (GetResult, error) {
 			"edit the complete overlay returned here before calling config_patch_draft with op=upsert_patch",
 			"include base_patch_sha256 when updating this patch",
 		},
-	}, nil
+	}
+	if patch.isBaseTemplate() {
+		result.NextActions = []string{"this base template is read-only; add a separate user patch with config_patch_draft"}
+	}
+	return result, nil
 }
 
 func (registry Registry) Hash(policyTemplate string) string {
@@ -563,6 +572,13 @@ func ImportPolicyTemplate(ctx context.Context, opts ImportTemplateOptions) (Impo
 		}
 	}
 	if !matches {
+		// A newer template may now define a group or rule that used to be
+		// user-owned. Check the combined intent before replacing any files.
+		if !opts.ResetPatches && readErr == nil {
+			if err := checkTemplateMerge(current, sources, opts); err != nil {
+				return ImportTemplateResult{}, err
+			}
+		}
 		if opts.ResetPatches {
 			if err := removeRegistryFiles(opts.RegistryDir); err != nil {
 				return ImportTemplateResult{}, err
@@ -579,6 +595,13 @@ func ImportPolicyTemplate(ctx context.Context, opts ImportTemplateOptions) (Impo
 			patch := patchFromTemplateSource(summary.ID, source)
 			if err := writePatch(opts.RegistryDir, patch); err != nil {
 				return ImportTemplateResult{}, err
+			}
+			// The filename includes the description, but the patch ID is stable.
+			if old, ok := current.ByID[patch.PatchID]; ok && !opts.ResetPatches && !opts.RefreshTemplateOnly &&
+				filepath.Base(old.Path) != mustCanonicalFilename(patch) {
+				if err := os.Remove(old.Path); err != nil {
+					return ImportTemplateResult{}, err
+				}
 			}
 		}
 	}
@@ -618,6 +641,25 @@ func ImportPolicyTemplate(ctx context.Context, opts ImportTemplateOptions) (Impo
 		result.NextActions = append(result.NextActions, "call subscriptions_refresh and config_render after subscription/runtime inputs are available")
 	}
 	return result, nil
+}
+
+func checkTemplateMerge(current Registry, sources []policytemplate.PatchSource, opts ImportTemplateOptions) error {
+	pending := Registry{Dir: current.Dir}
+	for _, record := range current.Records {
+		if opts.RefreshTemplateOnly && record.Patch.Source == SourcePolicyTemplate {
+			continue
+		}
+		pending.Records = append(pending.Records, record)
+	}
+	for _, source := range sources {
+		patch := patchFromTemplateSource(opts.PolicyTemplate, source)
+		if old, ok := current.ByID[patch.PatchID]; ok && old.Patch.Source != SourcePolicyTemplate {
+			return fmt.Errorf("template patch %q conflicts with a user patch", patch.PatchID)
+		}
+		pending.Records = upsertRecord(pending.Records, Record{Patch: patch, SHA256: canonicalHash(patch)})
+	}
+	_, err := compileRecords(pending, opts.PolicyTemplate, opts.Now)
+	return err
 }
 
 // RefreshSelectedPolicyTemplate rebuilds template-owned patches from the
@@ -861,6 +903,9 @@ func previewOperations(registry Registry, ops []Operation) ([]Record, []Operatio
 		}
 		record, exists := recordsByID[op.PatchID]
 		if exists {
+			if record.Patch.isBaseTemplate() {
+				return nil, nil, nil, Impact{}, fmt.Errorf("base template patch %q is read-only; add a separate user patch", op.PatchID)
+			}
 			baseHashes[op.PatchID] = record.SHA256
 			if op.BasePatchSHA256 != "" && op.BasePatchSHA256 != record.SHA256 {
 				return nil, nil, nil, Impact{}, fmt.Errorf("stale patch %q: current sha256 %s does not match base_patch_sha256 %s", op.PatchID, record.SHA256, op.BasePatchSHA256)
@@ -1777,7 +1822,7 @@ func nextUserOrderID(records []Record) (string, error) {
 
 func templateOrderID(id string, index int) string {
 	switch id {
-	case "default.minimal.v1":
+	case minimalPatchID:
 		return "0000.000000"
 	case "default.region-exits.v1":
 		return "0100.000000"

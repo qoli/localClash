@@ -156,7 +156,7 @@ func inputSchemaForTool(name string) map[string]any {
 			"properties": map[string]any{
 				"core":            map[string]any{"type": "string", "enum": []string{"meta", "smart"}, "description": "Optional selected Mihomo flavor. Downloads only this core when missing; activation requires runtime start or process restart."},
 				"runtime_profile": map[string]any{"type": "string", "enum": []string{"normal", "router"}, "description": "Optional runtime profile mode to activate."},
-				"policy_template": map[string]any{"type": "string", "description": "Optional policy template id loaded from policy-templates/. Built-ins include minimal and localclash-default."},
+				"policy_template": map[string]any{"type": "string", "description": "Optional template ID. minimal provides read-only base routing with one shared proxy selector and DIRECT fallback. localclash-default provides separate service selectors."},
 				"reset_patches":   map[string]any{"type": "boolean", "description": "Replace patches/*.json with policy-template defaults before compiling. Use to restore default strategies."},
 			},
 		}

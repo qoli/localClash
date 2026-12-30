@@ -724,3 +724,73 @@ func writeTestFile(t *testing.T, path string, content string) {
 		t.Fatal(err)
 	}
 }
+
+func TestMinimalUpgradePreservesUserPatches(t *testing.T) {
+	for _, mode := range []string{"reapply", "refresh", "conflict"} {
+		t.Run(mode, func(t *testing.T) {
+			dir := t.TempDir()
+			opts := ImportTemplateOptions{
+				RegistryDir: filepath.Join(dir, "patches"), PolicyTemplatesDir: filepath.Join("..", "..", policytemplate.DefaultDir),
+				PolicyTemplate: policytemplate.TemplateMinimal, ConfigPath: filepath.Join(dir, "localclash-intent.json"),
+				SkipArtifactBuild: true,
+			}
+			writeTestFile(t, opts.ConfigPath, `{"version":4,"policy_template":"minimal","fallback_target":"DIRECT"}`)
+			old := Patch{Version: PatchVersion, PatchID: "default.minimal.v1", Title: "Old minimal", Source: SourcePolicyTemplate, OrderID: "0000.000000", Status: StatusEnabled}
+			user := Patch{Version: PatchVersion, PatchID: "user.office", Title: "Office", Source: SourceUser, OrderID: "1000.000000", Status: StatusEnabled}
+			user.Overlay.PolicyGroups = []configplan.OverlayPolicyGroupIntent{{ID: "Office", Mode: "manual", Exits: []string{"🎯 手动选择"}}}
+			if mode == "conflict" {
+				user.Overlay.Packs = []configplan.OverlayPackIntent{{Source: "v2fly-dlc", Pack: "netflix", Target: "Office"}}
+			}
+			for _, p := range []Patch{old, user} {
+				if err := writePatch(opts.RegistryDir, p); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if mode == "reapply" {
+				_, err := ImportPolicyTemplate(t.Context(), opts)
+				if err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				_, _, err := RefreshSelectedPolicyTemplate(t.Context(), opts.RegistryDir, opts.PolicyTemplatesDir, opts.ConfigPath)
+				if mode == "conflict" {
+					if err == nil || !strings.Contains(err.Error(), "packs[v2fly-dlc/netflix]") {
+						t.Fatalf("want conflict with user Netflix rule, got %v", err)
+					}
+				} else if err != nil {
+					t.Fatal(err)
+				}
+			}
+			registry, err := Load(opts.RegistryDir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(registry.Records) != 2 || registry.ByID[user.PatchID].SHA256 != canonicalHash(user) {
+				t.Fatalf("expected one template and the unchanged user patch")
+			}
+			config, err := localconfig.Load(opts.ConfigPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if mode == "conflict" {
+				if registry.ByID[old.PatchID].SHA256 != canonicalHash(old) || len(config.Packs) != 0 {
+					t.Fatal("conflict changed the installed template or compiled intent")
+				}
+				return
+			}
+			if config.PolicyTemplate != "minimal" || config.FallbackTarget != "DIRECT" || len(config.Packs) == 0 ||
+				len(config.PolicyGroups["Office"].Exits) == 0 || len(config.PolicyGroups["🌐 代理出口"].Exits) == 0 {
+				t.Fatal("minimal refresh must compile base routes and the user selector together")
+			}
+			for _, op := range []string{"upsert_patch", "remove_patch", "set_patch_status", "reorder_patch"} {
+				_, _, _, _, err := previewOperations(registry, []Operation{{Op: op, PatchID: old.PatchID, Status: StatusDisabled}})
+				if err == nil || !strings.Contains(err.Error(), "read-only") {
+					t.Fatalf("base template accepted %s: %v", op, err)
+				}
+			}
+			if _, _, _, _, err := previewOperations(registry, []Operation{{Op: "remove_patch", PatchID: user.PatchID}}); err != nil {
+				t.Fatalf("user patches must remain editable: %v", err)
+			}
+		})
+	}
+}
