@@ -52,7 +52,7 @@ type ToolsListResult struct {
 
 func Registry() []Tool {
 	tools := []Tool{
-		{Name: "config_configure", SafetyLevel: SafeWrite, Description: "Configure localClash base product state with optional core, runtime_profile, and policy_template. An explicit core selection downloads that flavor only when missing, before saving the profile; it does not start or switch the running process. Policy templates are imported into patches/*.json and compiled into localclash-intent.json; reset_patches=true restores default template patches."},
+		{Name: "config_configure", SafetyLevel: SafeWrite, Description: "Configure localClash base product state with optional core, runtime_profile, and policy_template. An explicit core selection downloads that flavor only when missing, before saving the profile; it does not start or switch the running process. Official templates are read-only. Applying a template preserves service group choices and user patches. reset_patches=true explicitly removes user patches."},
 		{Name: "config_status", SafetyLevel: SafeRead, Description: "Inspect localClash config status: durable patches/*.json registry, compiled localclash-intent.json, .runtime/mihomo/config.yaml build artifact, and render readiness. Default output is lightweight; pass patches=true for patch inventory, resolve=true for selected-node matches, or detail=true for generated-summary/overlay audit."},
 		{Name: "doctor", SafetyLevel: SafeRead, Description: "Run read-only localClash diagnostics."},
 		{Name: "environment_inspect", SafetyLevel: SafeRead, Description: "Inspect host, network capability evidence, and localClash state without exposing credentials."},
@@ -157,7 +157,7 @@ func inputSchemaForTool(name string) map[string]any {
 				"core":            map[string]any{"type": "string", "enum": []string{"meta", "smart"}, "description": "Optional selected Mihomo flavor. Downloads only this core when missing; activation requires runtime start or process restart."},
 				"runtime_profile": map[string]any{"type": "string", "enum": []string{"normal", "router"}, "description": "Optional runtime profile mode to activate."},
 				"policy_template": map[string]any{"type": "string", "description": "Optional template ID. minimal provides read-only base routing with one shared proxy selector and DIRECT fallback. localclash-default provides separate service selectors."},
-				"reset_patches":   map[string]any{"type": "boolean", "description": "Replace patches/*.json with policy-template defaults before compiling. Use to restore default strategies."},
+				"reset_patches":   map[string]any{"type": "boolean", "description": "Remove all user patches and rebuild the selected template. Independent group choices and custom-site decisions survive."},
 			},
 		}
 	case "config_status":
@@ -629,7 +629,7 @@ func patchOperationSchema() map[string]any {
 			"patch_id":          map[string]any{"type": "string", "description": "Durable patch id. Allowed characters: letters, digits, dot, underscore, and hyphen."},
 			"base_patch_sha256": map[string]any{"type": "string", "description": "Optional optimistic content hash from config_patch_get when replacing an existing patch."},
 			"title":             map[string]any{"type": "string", "description": "Human readable patch title for upsert_patch."},
-			"source":            map[string]any{"type": "string", "description": "Patch source. Defaults to user for new patches and preserves existing source for updates."},
+			"source":            map[string]any{"type": "string", "description": "Use user for new patches. The policy_template source is reserved for template imports."},
 			"source_ref":        map[string]any{"type": "string", "description": "Optional provenance reference, normally policy-templates/... for template patches."},
 			"status":            map[string]any{"type": "string", "enum": []string{"enabled", "disabled", "tombstoned"}, "description": "Patch status for upsert_patch or set_patch_status."},
 			"order_id":          map[string]any{"type": "string", "description": "Fixed-width decimal order id such as 1200.500000. Never send as a JSON number."},

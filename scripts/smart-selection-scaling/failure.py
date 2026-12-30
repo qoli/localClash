@@ -34,7 +34,7 @@ def main():
     before = router.inspect(args.ssh_target)
     (output / "router-before.json").write_text(json.dumps(before, indent=2) + "\n")
     live_pid = before["live_identity"].splitlines()[0].removeprefix("pid=")
-    policy = ROOT / "policy-templates/localclash-default.d/00-region-exits.json"
+    policy = ROOT / "policy-templates/minimal.json"
     rules = json.loads(policy.read_text())["config"]["proxy_groups"]["⚡ 自动选择"]["smart_priority"]
     parts = []
     for rule in rules:

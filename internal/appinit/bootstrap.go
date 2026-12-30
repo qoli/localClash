@@ -222,6 +222,7 @@ func hasExplicitPath(opts Options) bool {
 
 func looksLikeWorkDir(dir string) bool {
 	for _, marker := range []string{
+		"localclash-policy-groups.json",
 		"localclash-runtime.json",
 		"localclash-intent.json",
 		"subscription.gob",

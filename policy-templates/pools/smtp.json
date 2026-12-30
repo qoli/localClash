@@ -1,0 +1,33 @@
+{
+  "id": "smtp",
+  "name": "📧 SMTP",
+  "policy_group": {
+    "mode": "manual",
+    "exits": [
+      "⚡ 自动选择",
+      "🇭🇰 香港节点",
+      "🇹🇼 台湾节点",
+      "🇯🇵 日本节点",
+      "🇸🇬 新加坡节点",
+      "🇺🇸 美国节点",
+      "🇰🇷 韩国节点",
+      "🎯 手动选择",
+      "DIRECT",
+      "📮 SMTP 支持出口"
+    ],
+    "reason": "为 Gmail SMTP 提交连接选择出口，默认自动选择。"
+  },
+  "proxy_groups": {
+    "📮 SMTP 支持出口": {
+      "mode": "auto",
+      "capability": "smtp.gmail.starttls.v1",
+      "optional": true,
+      "reason": "优先使用通过 Gmail SMTP 587 STARTTLS 握手的出口；合格不足 8 个时放行全部可选代理出口，并由 Mihomo 自动选择。"
+    }
+  },
+  "bindings": {
+    "custom_rules": [
+      "gmail-smtp-submission"
+    ]
+  }
+}

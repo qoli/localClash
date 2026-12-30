@@ -1,0 +1,25 @@
+{
+  "id": "model-download",
+  "name": "📥 大模型下载",
+  "policy_group": {
+    "mode": "manual",
+    "exits": [
+      "DIRECT",
+      "🌐 代理出口",
+      "⚡ 自动选择",
+      "🇺🇸 美国节点",
+      "🇭🇰 香港节点",
+      "🇯🇵 日本节点",
+      "🇸🇬 新加坡节点",
+      "🇹🇼 台湾节点",
+      "🇰🇷 韩国节点"
+    ],
+    "reason": "大模型制品传输默认走直连，可选自动或地区出口。",
+    "boundary": "dedicated_model_artifact_delivery_hosts"
+  },
+  "bindings": {
+    "custom_rules": [
+      "large-model-download-hosts"
+    ]
+  }
+}

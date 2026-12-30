@@ -66,7 +66,7 @@ def main():
     if "aarch64" not in before["kernel"]:
         raise RuntimeError("this experiment targets the observed arm64 router")
     live_pid = before["live_identity"].splitlines()[0].removeprefix("pid=")
-    template = ROOT / "policy-templates/localclash-default.d/00-region-exits.json"
+    template = ROOT / "policy-templates/minimal.json"
     rules = json.loads(template.read_text())["config"]["proxy_groups"]["⚡ 自动选择"]["smart_priority"]
     parts = []
     for rule in rules:

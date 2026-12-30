@@ -1,0 +1,30 @@
+{
+  "id": "apple-tv",
+  "name": "📺 Apple TV",
+  "policy_group": {
+    "mode": "manual",
+    "exits": [
+      "🌐 代理出口",
+      "⚡ 自动选择",
+      "🎯 手动选择",
+      "🇸🇬 新加坡节点",
+      "🇭🇰 香港节点",
+      "🇺🇸 美国节点",
+      "🇯🇵 日本节点",
+      "🇹🇼 台湾节点",
+      "🇰🇷 韩国节点",
+      "DIRECT"
+    ],
+    "reason": "Apple TV+ 通常依赖媒体地区选择。",
+    "boundary": "business_to_exit_layer"
+  },
+  "fallback_group": "media",
+  "bindings": {
+    "packs": [
+      {
+        "source": "v2fly-dlc",
+        "pack": "apple-tvplus"
+      }
+    ]
+  }
+}

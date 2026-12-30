@@ -1,0 +1,29 @@
+{
+  "id": "steam",
+  "name": "🎮 Steam",
+  "policy_group": {
+    "mode": "manual",
+    "exits": [
+      "🌐 代理出口",
+      "⚡ 自动选择",
+      "🎯 手动选择",
+      "DIRECT",
+      "🇭🇰 香港节点",
+      "🇺🇸 美国节点",
+      "🇯🇵 日本节点",
+      "🇸🇬 新加坡节点",
+      "🇹🇼 台湾节点",
+      "🇰🇷 韩国节点"
+    ],
+    "reason": "Steam 默认跟随代理出口，保留手动、直连和地区出口处理商店、社区或网络异常。",
+    "boundary": "business_to_exit_layer"
+  },
+  "bindings": {
+    "packs": [
+      {
+        "source": "v2fly-dlc",
+        "pack": "steam"
+      }
+    ]
+  }
+}

@@ -13,7 +13,6 @@ import (
 	"localclash/internal/appinit"
 	"localclash/internal/configrender"
 	"localclash/internal/corerun"
-	"localclash/internal/materialtxn"
 	"localclash/internal/mihomotest"
 	"localclash/internal/poolcontract"
 	"localclash/internal/poollaunch"
@@ -180,63 +179,13 @@ func configureProductPools(ctx context.Context, state appinit.RuntimeState, enab
 		return false, errors.New("Mihomo configuration changed while preparing the pool setting")
 	}
 
-	running := corerun.Status(runtimeStatusOptions(state)).Running
-	if running && previousHash == "" {
-		return false, errors.New("the running Mihomo configuration is missing")
-	}
-	attestation := mihomotest.DefaultAttestationPath(paths.MihomoRuntimeDir)
-	cache := mihomotest.DefaultCachePath(paths.MihomoRuntimeDir)
-	validation := mihomotest.ValidationOptions{
-		CorePath:   paths.CorePath,
-		ConfigPath: paths.GeneratedConfig,
-		WorkDir:    paths.MihomoRuntimeDir,
-		CachePath:  cache,
-	}
-	reloadOpts := runtimeRestartOptions(state)
-	reloadOpts.Strategy = corerun.RestartStrategyHotReload
-	var attemptedReload bool
-	err = materialtxn.Run([]string{paths.RuntimeProfilePath, paths.GeneratedConfig, attestation, cache}, func() error {
-		if err := os.Rename(opts.OutputPath, paths.GeneratedConfig); err != nil {
-			return err
-		}
-		test, err := mihomotest.Test(ctx, mihomotest.TestOptions{
-			ValidationOptions: validation,
-			Record:            true,
-			AttestationPath:   attestation,
-		})
-		if err != nil {
-			return err
-		}
-		if !test.Passed {
-			return errors.New("pool configuration did not pass Mihomo validation")
-		}
-		if err := runtimeprofile.SetPoolOptions(paths.RuntimeProfilePath, enabled, enhanced); err != nil || !running {
-			return err
-		}
-		reloadOpts.ConfigSHA256 = test.ConfigSHA256
-		result, err := corerun.Restart(ctx, reloadOpts)
-		attemptedReload = result.HotReload != nil
-		if err == nil && !result.Reloaded {
-			err = fmt.Errorf("pool configuration reload failed: %s", result.Error)
-		} else if err == nil && result.Error != "" {
-			err = errors.New(result.Error)
-		}
-		return err
+	return applyValidatedConfig(ctx, state, previousHash, configChange{
+		targets: []string{paths.RuntimeProfilePath},
+		install: func() error {
+			return os.Rename(opts.OutputPath, paths.GeneratedConfig)
+		},
+		afterTest: func() error {
+			return runtimeprofile.SetPoolOptions(paths.RuntimeProfilePath, enabled, enhanced)
+		},
 	})
-	if err != nil && attemptedReload {
-		if _, hashErr := mihomotest.VerifyConfigHash(paths.GeneratedConfig, previousHash); hashErr != nil {
-			return false, errors.Join(err, hashErr)
-		}
-		reloadOpts.ConfigSHA256 = previousHash
-		rollbackCtx := context.WithoutCancel(ctx)
-		if _, validationErr := mihomotest.ValidateCached(rollbackCtx, validation); validationErr != nil {
-			return false, errors.Join(err, validationErr)
-		}
-		restored, rollbackErr := corerun.Restart(rollbackCtx, reloadOpts)
-		if rollbackErr == nil && (!restored.Reloaded || restored.Error != "") {
-			rollbackErr = fmt.Errorf("restore previous Mihomo configuration: %s", restored.Error)
-		}
-		err = errors.Join(err, rollbackErr)
-	}
-	return running && err == nil, err
 }

@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"localclash/internal/configplan"
 	"localclash/internal/localconfig"
@@ -61,42 +62,99 @@ func TestImportPolicyTemplateWritesCanonicalPatchesAndCompiledIntent(t *testing.
 	}
 }
 
-func TestDefaultCloudflareGeoIPPatchPrecedesTailFallback(t *testing.T) {
-	sources, _, err := policytemplate.PatchSources(filepath.Join("..", "..", "policy-templates"), policytemplate.TemplateLocalClashDefault)
+func TestOfficialGroupBindingsMatchRegistryCompilation(t *testing.T) {
+	dir := t.TempDir()
+	opts := ImportTemplateOptions{RegistryDir: filepath.Join(dir, RegistryDirName), ConfigPath: filepath.Join(dir, "localclash-intent.json"), PolicyTemplatesDir: filepath.Join("..", "..", policytemplate.DefaultDir), PolicyTemplate: policytemplate.TemplateLocalClashDefault, SkipArtifactBuild: true}
+	for _, choices := range []policytemplate.Choices{{}, {"cloudflare": true, "binance": true, "netflix": true, "quic": true, "media": false}, {"ai": false, "apple": false, "communication": false, "download": false, "games": false, "media": false}} {
+		if err := policytemplate.SaveChoices(dir, choices); err != nil {
+			t.Fatal(err)
+		}
+		want, _, err := policytemplate.BuildWithChoices(opts.PolicyTemplatesDir, opts.PolicyTemplate, choices)
+		if err != nil {
+			t.Fatal(err)
+		}
+		result, err := ImportPolicyTemplate(t.Context(), opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, hash, err := Compile(opts.RegistryDir, opts.PolicyTemplate, time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if hash != result.RegistryHash || len(result.Patches) != 1 || result.Patches[0].PatchID != defaultPatchID {
+			t.Fatalf("bad registry: %v", result.Patches)
+		}
+		got.Generated = nil
+		if canonicalHash(got) != canonicalHash(want) {
+			t.Fatalf("registry differs from preview for %v", choices)
+		}
+		registry, err := Load(opts.RegistryDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		alternate, _, err := policytemplate.PatchSourcesWithChoices(opts.PolicyTemplatesDir, opts.PolicyTemplate, choices)
+		if err != nil {
+			t.Fatal(err)
+		}
+		alternate[0].Path = filepath.Join("/physical/workspace", "policy-templates", "localclash-default.json")
+		if !registry.MatchesTemplate(alternate) {
+			t.Fatal("same template accessed via another workspace path was reported out of sync")
+		}
+		alternate[0].Config.Packs[0].Target = "Changed"
+		if registry.MatchesTemplate(alternate) {
+			t.Fatal("a changed target was reported as installed")
+		}
+		for _, op := range []string{"upsert_patch", "remove_patch", "set_patch_status", "reorder_patch"} {
+			if _, _, _, _, err := previewOperations(registry, []Operation{{Op: op, PatchID: defaultPatchID, Status: StatusDisabled}}); err == nil || !strings.Contains(err.Error(), "read-only") {
+				t.Fatalf("unexpected %s: %v", op, err)
+			}
+		}
+		for _, forged := range []Operation{
+			{Op: "upsert_patch", PatchID: "user.office", Source: SourcePolicyTemplate},
+			{Op: "upsert_patch", PatchID: minimalPatchID, Source: SourceUser},
+		} {
+			if _, _, _, _, err := previewOperations(registry, []Operation{forged}); err == nil || !strings.Contains(err.Error(), "reserved") {
+				t.Fatalf("forged template ownership: %v", err)
+			}
+		}
+	}
+}
+
+func TestTemplateRefreshPreservesSelectorsReferencedByUserPatches(t *testing.T) {
+	dir := t.TempDir()
+	opts := ImportTemplateOptions{
+		RegistryDir: filepath.Join(dir, RegistryDirName), ConfigPath: filepath.Join(dir, "localclash-intent.json"),
+		PolicyTemplatesDir: filepath.Join("..", "..", policytemplate.DefaultDir),
+		PolicyTemplate:     policytemplate.TemplateLocalClashDefault, SkipArtifactBuild: true,
+	}
+	user := Patch{
+		Version: PatchVersion, PatchID: "user.office", Title: "Office", Source: SourceUser,
+		OrderID: "1000.000000", Status: StatusEnabled,
+		Overlay: configplan.OverlayIntent{PolicyGroups: []configplan.OverlayPolicyGroupIntent{
+			{ID: "Office", Mode: "manual", Exits: []string{"🎞 媒体", "DIRECT"}},
+		}},
+	}
+	if err := writePatch(opts.RegistryDir, user); err != nil {
+		t.Fatal(err)
+	}
+	installed, err := ImportPolicyTemplate(t.Context(), opts)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var syncnext, binance, cloudflare, tail policytemplate.PatchSource
-	for _, source := range sources {
-		switch source.ID {
-		case "default.syncnext-app-maintenance.v1":
-			syncnext = source
-		case "default.binance.v1":
-			binance = source
-		case "default.cloudflare-geoip.v1":
-			cloudflare = source
-		case "default.tail-fallback.v1":
-			tail = source
-		}
+	if err := policytemplate.SaveChoices(dir, policytemplate.Choices{"media": false}); err != nil {
+		t.Fatal(err)
 	}
-	if syncnext.ID == "" || cloudflare.ID == "" || tail.ID == "" {
-		t.Fatalf("template sources = %+v, want Syncnext maintenance, Cloudflare GEOIP, and tail fallback patches", sources)
+	_, _, err = RefreshSelectedPolicyTemplate(t.Context(), opts.RegistryDir, opts.PolicyTemplatesDir, opts.ConfigPath)
+	if err == nil || !strings.Contains(err.Error(), "user.office") || !strings.Contains(err.Error(), "🎞 媒体") {
+		t.Fatalf("missing dependency error: %v", err)
 	}
-	syncnextPatch := patchFromTemplateSource(policytemplate.TemplateLocalClashDefault, syncnext)
-	binancePatch := patchFromTemplateSource(policytemplate.TemplateLocalClashDefault, binance)
-	if binance.ID == "" || binancePatch.OrderID != "0760.000000" || binance.Index >= cloudflare.Index || binance.Index <= syncnext.Index {
-		t.Fatalf("Binance source=%+v order=%q, want Binance between Syncnext and Cloudflare", binance, binancePatch.OrderID)
+	registry, err := Load(opts.RegistryDir)
+	if err != nil || registry.Hash(opts.PolicyTemplate) != installed.RegistryHash {
+		t.Fatalf("rejected sync changed the registry: %v", err)
 	}
-	cloudflarePatch := patchFromTemplateSource(policytemplate.TemplateLocalClashDefault, cloudflare)
-	tailPatch := patchFromTemplateSource(policytemplate.TemplateLocalClashDefault, tail)
-	if syncnextPatch.OrderID != "0750.000000" || cloudflarePatch.OrderID != "0775.000000" || tailPatch.OrderID != "0800.000000" {
-		t.Fatalf("patch orders = %q/%q/%q, want Syncnext then Cloudflare GEOIP before tail fallback", syncnextPatch.OrderID, cloudflarePatch.OrderID, tailPatch.OrderID)
-	}
-	if len(syncnextPatch.Overlay.Packs) != 2 || syncnextPatch.Overlay.Packs[0].Pack != "SyncnextUnbreak" || syncnextPatch.Overlay.Packs[1].Pack != "SyncnextProxy" {
-		t.Fatalf("Syncnext maintenance packs = %+v, want Unbreak then Proxy", syncnextPatch.Overlay.Packs)
-	}
-	if len(cloudflarePatch.Overlay.CustomRules) != 1 || cloudflarePatch.Overlay.CustomRules[0].ID != "cloudflare-geoip" || cloudflarePatch.Overlay.CustomRules[0].Target != "☁️ Cloudflare" {
-		t.Fatalf("Cloudflare GEOIP custom rules = %+v, want cloudflare-geoip -> ☁️ Cloudflare", cloudflarePatch.Overlay.CustomRules)
+	current, err := localconfig.Load(opts.ConfigPath)
+	if err != nil || current.PolicyGroups["🎞 媒体"].Mode == "" || current.PolicyGroups["Office"].Mode == "" {
+		t.Fatalf("rejected sync changed the active selectors: %v", err)
 	}
 }
 

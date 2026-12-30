@@ -113,7 +113,7 @@ def main():
     output = (args.output or ROOT / ".runtime" / "smart-selection-scaling" / stamp).resolve()
     output.mkdir(parents=True, exist_ok=False)
     maintenance = args.maintenance_repo.resolve()
-    template = ROOT / "policy-templates/localclash-default.d/00-region-exits.json"
+    template = ROOT / "policy-templates/minimal.json"
     policy = json.loads(template.read_text())["config"]["proxy_groups"]["⚡ 自动选择"]["smart_priority"]
     # Match internal/smartpolicy.Compile's parser escaping.
     priority_parts = []

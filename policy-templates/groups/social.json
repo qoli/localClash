@@ -1,0 +1,30 @@
+{
+  "id": "social",
+  "name": "👥 社交媒体",
+  "policy_group": {
+    "mode": "manual",
+    "exits": [
+      "🌐 代理出口",
+      "⚡ 自动选择",
+      "🎯 手动选择",
+      "🇭🇰 香港节点",
+      "🇺🇸 美国节点",
+      "🇯🇵 日本节点",
+      "🇸🇬 新加坡节点",
+      "🇹🇼 台湾节点",
+      "🇰🇷 韩国节点",
+      "DIRECT"
+    ],
+    "reason": "非中国社交媒体走业务层选择器。",
+    "boundary": "business_to_exit_layer"
+  },
+  "fallback_group": "communication",
+  "bindings": {
+    "packs": [
+      {
+        "source": "v2fly-dlc",
+        "pack": "category-social-media-!cn"
+      }
+    ]
+  }
+}

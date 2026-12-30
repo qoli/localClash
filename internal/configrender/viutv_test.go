@@ -13,7 +13,7 @@ import (
 	"localclash/internal/runtimeprofile"
 )
 
-func TestRenderDefaultViuTVHongKongRouting(t *testing.T) {
+func TestRenderOptionalViuTVHongKongRouting(t *testing.T) {
 	for _, tc := range []struct {
 		name      string
 		core      string
@@ -27,7 +27,7 @@ func TestRenderDefaultViuTVHongKongRouting(t *testing.T) {
 		{"smart_hong_kong_absent", runtimeprofile.CoreSmart, []string{"JP fixture"}, []string{"🎯 手动选择", "DIRECT"}, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			config, _, err := policytemplate.Build(filepath.Join("..", "..", policytemplate.DefaultDir), policytemplate.TemplateLocalClashDefault)
+			config, _, err := policytemplate.BuildWithChoices(filepath.Join("..", "..", policytemplate.DefaultDir), policytemplate.TemplateLocalClashDefault, policytemplate.Choices{"viutv": true, "non-china": true, "cloudflare": true})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -149,15 +149,14 @@ func TestRenderDefaultViuTVHongKongRouting(t *testing.T) {
 					}
 				}
 			}
-			if renderedRules[0] != "DOMAIN,localhost,DIRECT" || renderedRules[len(renderedRules)-1] != "MATCH,🌐 全球直连" {
+			if renderedRules[0] != "DOMAIN,localhost,DIRECT" || renderedRules[len(renderedRules)-1] != "MATCH,DIRECT" {
 				t.Fatalf("safety baseline or default fallback changed: %+v", renderedRules)
 			}
-			direct := proxyGroupFromConfig(t, rendered, "🌐 全球直连")
-			if got := testStringSlice(direct["proxies"]); len(got) == 0 || got[0] != "DIRECT" {
-				t.Fatalf("global fallback must remain DIRECT first: %+v", got)
+			if proxyGroupNamesFromConfig(rendered)["🌐 全球直连"] {
+				t.Fatal("global direct selector must not be restored")
 			}
 			media := proxyGroupFromConfig(t, rendered, "🎞 媒体")
-			if got := testStringSlice(media["proxies"]); len(got) == 0 || got[0] != "⚡ 自动选择" {
+			if got := testStringSlice(media["proxies"]); len(got) == 0 || got[0] != "🌐 代理出口" {
 				t.Fatalf("broader media selection changed: %+v", got)
 			}
 		})

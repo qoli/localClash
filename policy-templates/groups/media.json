@@ -1,0 +1,31 @@
+{
+  "id": "media",
+  "name": "🎞 媒体",
+  "policy_group": {
+    "mode": "manual",
+    "exits": [
+      "🌐 代理出口",
+      "⚡ 自动选择",
+      "🎯 手动选择",
+      "🇭🇰 香港节点",
+      "🇺🇸 美国节点",
+      "🇯🇵 日本节点",
+      "🇸🇬 新加坡节点",
+      "🇹🇼 台湾节点",
+      "🇰🇷 韩国节点"
+    ],
+    "reason": "为视频、音乐及其他娱乐服务选择地区。已单独添加的服务使用各自的出口。",
+    "boundary": "business_to_exit_layer"
+  },
+  "bindings": {
+    "packs": [
+      {
+        "source": "v2fly-dlc",
+        "pack": "category-entertainment"
+      }
+    ],
+    "custom_rules": [
+      "twitch-fastly-media"
+    ]
+  }
+}

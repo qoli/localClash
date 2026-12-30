@@ -1,0 +1,24 @@
+{
+  "id": "binance",
+  "name": "🪙 Binance",
+  "policy_group": {
+    "mode": "manual",
+    "exits": [
+      "🇹🇼 台湾节点",
+      "🇺🇸 美国节点",
+      "🇯🇵 日本节点",
+      "⚡ 自动选择",
+      "🎯 手动选择"
+    ],
+    "reason": "Binance 优先使用台湾节点，也可切换到其他出口。",
+    "boundary": "business_to_exit_layer"
+  },
+  "bindings": {
+    "packs": [
+      {
+        "source": "blackmatrix7",
+        "pack": "Binance"
+      }
+    ]
+  }
+}

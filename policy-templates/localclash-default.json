@@ -1,73 +1,53 @@
 {
   "id": "localclash-default",
   "name": "localClash Default",
-  "description": "Aethersailor-like default policy using GEOSITE packs and GEOIP coverage for common categories.",
+  "description": "Base routing with required pool selectors and selectable service groups.",
   "default": true,
-  "patches": [
-    {
-      "id": "default.region-exits.v1",
-      "path": "localclash-default.d/00-region-exits.json",
-      "description": "Add direct and regional exit proxy groups."
-    },
-    {
-      "id": "default.direct-baseline.v1",
-      "path": "localclash-default.d/10-direct-baseline.json",
-      "description": "Add reject, private, tracker, PT, download, and China direct baseline packs."
-    },
-    {
-      "id": "default.quic-main.v1",
-      "path": "localclash-default.d/15-quic-main.json",
-      "description": "Add the Dashboard-visible QUIC main policy group for otherwise-unclassified UDP/443 traffic."
-    },
-    {
-      "id": "default.communication-social.v1",
-      "path": "localclash-default.d/20-communication-social.json",
-      "description": "Add communication and social media business groups."
-    },
-    {
-      "id": "default.ai-dev-speedtest.v1",
-      "path": "localclash-default.d/30-ai-dev-speedtest.json",
-      "description": "Add ChatGPT, AI, large-model download, GitHub, and speed-test business groups."
-    },
-    {
-      "id": "default.steam.v1",
-      "path": "localclash-default.d/40-steam.json",
-      "description": "Add Steam business routing."
-    },
-    {
-      "id": "default.platform-media.v1",
-      "path": "localclash-default.d/50-platform-media.json",
-      "description": "Add Apple, Google, Microsoft, TikTok, and streaming media groups."
-    },
-    {
-      "id": "default.viutv.v1",
-      "path": "localclash-default.d/51-viutv.json",
-      "description": "Route ViuTV playback endpoints through the shared Hong Kong exit, manual selection, or DIRECT."
-    },
-    {
-      "id": "default.games.v1",
-      "path": "localclash-default.d/60-games.json",
-      "description": "Add Bahamut and generic game-platform routing."
-    },
-    {
-      "id": "default.syncnext-app-maintenance.v1",
-      "path": "localclash-default.d/65-syncnext-app-maintenance.json",
-      "description": "Add Syncnext app-maintenance rules before broad China-domain direct routing."
-    },
-    {
-      "id": "default.binance.v1",
-      "path": "localclash-default.d/66-binance.json",
-      "description": "Add Binance routing with Taiwan-first exit selection."
-    },
-    {
-      "id": "default.cloudflare-geoip.v1",
-      "path": "localclash-default.d/67-cloudflare-geoip.json",
-      "description": "Route known Cloudflare IP space through a Dashboard policy before terminal direct fallback."
-    },
-    {
-      "id": "default.tail-fallback.v1",
-      "path": "localclash-default.d/70-tail-fallback.json",
-      "description": "Add entertainment, ecommerce, fallback, and China direct tail routing."
-    }
+  "extends": "minimal",
+  "required_groups": [
+    "chatgpt",
+    "smtp"
+  ],
+  "default_groups": [
+    "ai",
+    "apple",
+    "communication",
+    "download",
+    "games",
+    "media"
+  ],
+  "groups": [
+    "ai",
+    "apple",
+    "apple-tv",
+    "bahamut",
+    "binance",
+    "bt-pt",
+    "cloudflare",
+    "communication",
+    "disney",
+    "download",
+    "ecommerce",
+    "emby",
+    "games",
+    "github",
+    "google",
+    "google-fcm",
+    "hbo",
+    "media",
+    "microsoft",
+    "model-download",
+    "netflix",
+    "non-china",
+    "prime-video",
+    "quic",
+    "social",
+    "speedtest",
+    "spotify",
+    "steam",
+    "steam-broadcast",
+    "tiktok",
+    "viutv",
+    "youtube"
   ]
 }

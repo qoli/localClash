@@ -20,6 +20,7 @@ import (
 	"localclash/internal/configrender"
 	"localclash/internal/customsites"
 	"localclash/internal/localconfig"
+	"localclash/internal/materialtxn"
 	"localclash/internal/mihomotest"
 	"localclash/internal/policytemplate"
 	"localclash/internal/rules"
@@ -39,6 +40,7 @@ const (
 	SourceUser           = "user"
 	SourcePolicyTemplate = "policy_template"
 	minimalPatchID       = "default.minimal.v1"
+	defaultPatchID       = "default.localclash-default.v1"
 )
 
 var (
@@ -355,8 +357,33 @@ func InventoryFor(dir, policyTemplate, configPath, selectionPath, outputPath str
 	return out
 }
 
-func (p Patch) isBaseTemplate() bool {
-	return p.Source == SourcePolicyTemplate && p.PatchID == minimalPatchID
+func (p Patch) isManagedTemplate() bool {
+	return p.Source == SourcePolicyTemplate && (p.PatchID == minimalPatchID || p.PatchID == defaultPatchID)
+}
+
+// MatchesTemplate checks the complete installed official set independently
+// of user patches. Downloaded assets can be newer than the active template.
+func (registry Registry) MatchesTemplate(sources []policytemplate.PatchSource) bool {
+	count := 0
+	for _, rec := range registry.Records {
+		if rec.Patch.Source == SourcePolicyTemplate {
+			count++
+		}
+	}
+	if count != len(sources) {
+		return false
+	}
+	for _, source := range sources {
+		expected := patchFromTemplateSource(source)
+		installed := registry.ByID[expected.PatchID]
+		// LuCI resolves the workspace with pwd -P, while the CLI may use
+		// a symlink. The source path is provenance, not a routing decision.
+		expected.SourceRef = installed.Patch.SourceRef
+		if installed.SHA256 != canonicalHash(expected) {
+			return false
+		}
+	}
+	return true
 }
 
 func Get(dir, policyTemplate, patchID string) (GetResult, error) {
@@ -388,8 +415,8 @@ func Get(dir, policyTemplate, patchID string) (GetResult, error) {
 			"include base_patch_sha256 when updating this patch",
 		},
 	}
-	if patch.isBaseTemplate() {
-		result.NextActions = []string{"this base template is read-only; add a separate user patch with config_patch_draft"}
+	if patch.isManagedTemplate() {
+		result.NextActions = []string{"this template is read-only; manage service groups with config groups or add a separate user patch with config_patch_draft"}
 	}
 	return result, nil
 }
@@ -549,71 +576,84 @@ func ImportPolicyTemplate(ctx context.Context, opts ImportTemplateOptions) (Impo
 	if opts.ResetPatches && opts.RefreshTemplateOnly {
 		return ImportTemplateResult{}, errors.New("reset_patches and refresh_policy_template_patches are mutually exclusive")
 	}
-	sources, summary, err := policytemplate.PatchSources(opts.PolicyTemplatesDir, opts.PolicyTemplate)
+	var choices policytemplate.Choices
+	if opts.PolicyTemplate == policytemplate.TemplateLocalClashDefault {
+		var err error
+		choices, err = policytemplate.LoadChoices(filepath.Dir(opts.ConfigPath))
+		if err != nil {
+			return ImportTemplateResult{}, err
+		}
+	}
+	sources, summary, err := policytemplate.PatchSourcesWithChoices(opts.PolicyTemplatesDir, opts.PolicyTemplate, choices)
 	if err != nil {
 		return ImportTemplateResult{}, err
 	}
 	// Preserve the existing registry when the complete template-owned set
 	// already matches. A reset must also remove all non-template records.
 	current, readErr := Load(opts.RegistryDir)
-	matches := readErr == nil && (opts.ResetPatches || opts.RefreshTemplateOnly)
-	count := 0
-	for _, rec := range current.Records {
-		if opts.ResetPatches || rec.Patch.Source == SourcePolicyTemplate {
-			count++
-		}
+	if readErr != nil && !opts.ResetPatches {
+		return ImportTemplateResult{}, readErr
 	}
-	matches = matches && count == len(sources)
-	for _, src := range sources {
-		expected := patchFromTemplateSource(summary.ID, src)
-		if current.ByID[expected.PatchID].SHA256 != canonicalHash(expected) {
-			matches = false
-			break
-		}
+	// Both built-in templates replace the complete previous official set, even
+	// on a plain reapply. Never mix the retired 13-patch layout with the base.
+	if !opts.ResetPatches && (summary.ID == policytemplate.TemplateMinimal || len(summary.Groups) > 0) {
+		opts.RefreshTemplateOnly = true
 	}
-	if !matches {
-		// A newer template may now define a group or rule that used to be
-		// user-owned. Check the combined intent before replacing any files.
-		if !opts.ResetPatches && readErr == nil {
-			if err := checkTemplateMerge(current, sources, opts); err != nil {
-				return ImportTemplateResult{}, err
-			}
-		}
-		if opts.ResetPatches {
-			if err := removeRegistryFiles(opts.RegistryDir); err != nil {
-				return ImportTemplateResult{}, err
-			}
-		} else if opts.RefreshTemplateOnly {
-			if err := removePolicyTemplateRegistryFiles(opts.RegistryDir); err != nil {
-				return ImportTemplateResult{}, err
-			}
-		}
-		if err := os.MkdirAll(opts.RegistryDir, 0o755); err != nil {
+	matches := readErr == nil && (opts.ResetPatches || opts.RefreshTemplateOnly) &&
+		(!opts.ResetPatches || len(current.Records) == len(sources)) && current.MatchesTemplate(sources)
+	// Detect conflicts with user-owned routes before replacing any files.
+	if !matches && !opts.ResetPatches {
+		if err := checkTemplateMerge(current, sources, opts); err != nil {
 			return ImportTemplateResult{}, err
 		}
-		for _, source := range sources {
-			patch := patchFromTemplateSource(summary.ID, source)
-			if err := writePatch(opts.RegistryDir, patch); err != nil {
-				return ImportTemplateResult{}, err
+	}
+	var registry Registry
+	var compiled compiledRegistry
+	commit := func() error {
+		if !matches {
+			if opts.ResetPatches {
+				if err := removeRegistryFiles(opts.RegistryDir); err != nil {
+					return err
+				}
+			} else if opts.RefreshTemplateOnly {
+				if err := removePolicyTemplateRegistryFiles(opts.RegistryDir); err != nil {
+					return err
+				}
 			}
-			// The filename includes the description, but the patch ID is stable.
-			if old, ok := current.ByID[patch.PatchID]; ok && !opts.ResetPatches && !opts.RefreshTemplateOnly &&
-				filepath.Base(old.Path) != mustCanonicalFilename(patch) {
-				if err := os.Remove(old.Path); err != nil {
-					return ImportTemplateResult{}, err
+			if err := os.MkdirAll(opts.RegistryDir, 0o755); err != nil {
+				return err
+			}
+			for _, source := range sources {
+				patch := patchFromTemplateSource(source)
+				if err := writePatch(opts.RegistryDir, patch); err != nil {
+					return err
+				}
+				// The filename includes the description, but the patch ID is stable.
+				if old, ok := current.ByID[patch.PatchID]; ok && !opts.ResetPatches && !opts.RefreshTemplateOnly &&
+					filepath.Base(old.Path) != mustCanonicalFilename(patch) {
+					if err := os.Remove(old.Path); err != nil {
+						return err
+					}
 				}
 			}
 		}
+
+		registry, err = Load(opts.RegistryDir)
+		if err != nil {
+			return err
+		}
+		compiled, err = compileRecords(registry, summary.ID, opts.Now)
+		if err != nil {
+			return err
+		}
+		return localconfig.Write(opts.ConfigPath, compiled.Config)
 	}
-	registry, err := Load(opts.RegistryDir)
+	if !matches {
+		err = materialtxn.Run([]string{opts.RegistryDir, opts.ConfigPath}, commit)
+	} else {
+		err = commit()
+	}
 	if err != nil {
-		return ImportTemplateResult{}, err
-	}
-	compiled, err := compileRecords(registry, summary.ID, opts.Now)
-	if err != nil {
-		return ImportTemplateResult{}, err
-	}
-	if err := localconfig.Write(opts.ConfigPath, compiled.Config); err != nil {
 		return ImportTemplateResult{}, err
 	}
 	result := ImportTemplateResult{
@@ -652,20 +692,80 @@ func checkTemplateMerge(current Registry, sources []policytemplate.PatchSource, 
 		pending.Records = append(pending.Records, record)
 	}
 	for _, source := range sources {
-		patch := patchFromTemplateSource(opts.PolicyTemplate, source)
+		patch := patchFromTemplateSource(source)
 		if old, ok := current.ByID[patch.PatchID]; ok && old.Patch.Source != SourcePolicyTemplate {
 			return fmt.Errorf("template patch %q conflicts with a user patch", patch.PatchID)
 		}
 		pending.Records = upsertRecord(pending.Records, Record{Patch: patch, SHA256: canonicalHash(patch)})
 	}
-	_, err := compileRecords(pending, opts.PolicyTemplate, opts.Now)
-	return err
+	compiled, err := compileRecords(pending, opts.PolicyTemplate, opts.Now)
+	if err != nil {
+		return err
+	}
+	// A user patch may depend on a selector that is about to disappear.
+	// Reject dangling references before even a subscription-only refresh
+	// can retire the working template. Never retarget a user-owned rule.
+	if opts.RefreshTemplateOnly {
+		return checkUserTargets(compiled.Config, pending.Records)
+	}
+	return nil
+}
+
+// GroupDependencyError identifies the owner of a reference that would break
+// if a template sync or group removal proceeded.
+type GroupDependencyError struct {
+	PatchID string `json:"patch_id"`
+	Group   string `json:"group"`
+}
+
+func (e *GroupDependencyError) Error() string {
+	return fmt.Sprintf("user patch %q requires missing group %q", e.PatchID, e.Group)
+}
+
+func checkUserTargets(config localconfig.Config, records []Record) error {
+	for _, record := range records {
+		if record.Patch.Status != StatusEnabled || record.Patch.Source == SourcePolicyTemplate {
+			continue
+		}
+		o := record.Patch.Overlay
+		var targets []string
+		for _, group := range o.PolicyGroups {
+			targets = append(targets, group.Exits...)
+		}
+		for _, p := range o.Packs {
+			targets = append(targets, p.Target)
+		}
+		for _, r := range o.TransportRules {
+			targets = append(targets, r.Target)
+		}
+		for _, r := range o.CustomRules {
+			targets = append(targets, r.Target)
+		}
+		for _, r := range o.EnabledRulePacks {
+			targets = append(targets, r.Target)
+		}
+		for _, r := range o.RuleProviders {
+			targets = append(targets, r.Target)
+		}
+		for _, target := range targets {
+			target = strings.TrimSpace(target)
+			if target == "" || rules.IsTerminalAction(target) {
+				continue
+			}
+			_, proxy := config.ProxyGroups[target]
+			_, policy := config.PolicyGroups[target]
+			if !proxy && !policy {
+				return &GroupDependencyError{PatchID: record.Patch.PatchID, Group: target}
+			}
+		}
+	}
+	return nil
 }
 
 // RefreshSelectedPolicyTemplate rebuilds template-owned patches from the
 // currently installed template while preserving user-owned patches. The
-// selected template is the only persisted input reused; compiled proxy groups
-// are replaced by the fresh compilation instead of migrated by name.
+// selected template and independent group choices are reused. Compiled
+// groups are replaced by the fresh compilation, never migrated by name.
 func RefreshSelectedPolicyTemplate(ctx context.Context, registryDir, policyTemplatesDir, configPath string) (ImportTemplateResult, bool, error) {
 	config, err := localconfig.Load(configPath)
 	if err != nil {
@@ -903,8 +1003,8 @@ func previewOperations(registry Registry, ops []Operation) ([]Record, []Operatio
 		}
 		record, exists := recordsByID[op.PatchID]
 		if exists {
-			if record.Patch.isBaseTemplate() {
-				return nil, nil, nil, Impact{}, fmt.Errorf("base template patch %q is read-only; add a separate user patch", op.PatchID)
+			if record.Patch.isManagedTemplate() {
+				return nil, nil, nil, Impact{}, fmt.Errorf("managed template patch %q is read-only; add a separate user patch", op.PatchID)
 			}
 			baseHashes[op.PatchID] = record.SHA256
 			if op.BasePatchSHA256 != "" && op.BasePatchSHA256 != record.SHA256 {
@@ -994,6 +1094,12 @@ func previewOperations(registry Registry, ops []Operation) ([]Record, []Operatio
 }
 
 func patchFromUpsert(op Operation, existing Record, exists bool, records []Record) (Patch, error) {
+	if !exists && (strings.EqualFold(op.PatchID, minimalPatchID) || strings.EqualFold(op.PatchID, defaultPatchID)) {
+		return Patch{}, fmt.Errorf("patch id %q is reserved for template imports", op.PatchID)
+	}
+	if strings.TrimSpace(op.Source) == SourcePolicyTemplate && (!exists || existing.Patch.Source != SourcePolicyTemplate) {
+		return Patch{}, errors.New("policy_template ownership is reserved for template imports")
+	}
 	source := firstNonEmpty(op.Source, SourceUser)
 	status := firstNonEmpty(op.Status, StatusEnabled)
 	title := firstNonEmpty(op.Title, op.Summary, op.PatchID)
@@ -1370,7 +1476,7 @@ func removeUnbackedTargets(targets []string, backups []BackupResult) {
 	}
 }
 
-func patchFromTemplateSource(templateID string, source policytemplate.PatchSource) Patch {
+func patchFromTemplateSource(source policytemplate.PatchSource) Patch {
 	return normalizePatch(Patch{
 		Version:   PatchVersion,
 		PatchID:   source.ID,
@@ -1822,7 +1928,7 @@ func nextUserOrderID(records []Record) (string, error) {
 
 func templateOrderID(id string, index int) string {
 	switch id {
-	case minimalPatchID:
+	case minimalPatchID, defaultPatchID:
 		return "0000.000000"
 	case "default.region-exits.v1":
 		return "0100.000000"

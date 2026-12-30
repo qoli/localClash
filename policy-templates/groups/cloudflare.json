@@ -1,0 +1,26 @@
+{
+  "id": "cloudflare",
+  "name": "☁️ Cloudflare",
+  "policy_group": {
+    "mode": "manual",
+    "exits": [
+      "🌐 代理出口",
+      "⚡ 自动选择",
+      "🎯 手动选择",
+      "🇭🇰 香港节点",
+      "🇺🇸 美国节点",
+      "🇯🇵 日本节点",
+      "🇸🇬 新加坡节点",
+      "🇹🇼 台湾节点",
+      "🇰🇷 韩国节点",
+      "DIRECT"
+    ],
+    "reason": "为 Cloudflare IP 地址选择出口，包括直接使用 IP 的解析服务。",
+    "boundary": "business_to_exit_layer"
+  },
+  "bindings": {
+    "custom_rules": [
+      "cloudflare-geoip"
+    ]
+  }
+}

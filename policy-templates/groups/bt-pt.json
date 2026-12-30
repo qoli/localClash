@@ -1,0 +1,33 @@
+{
+  "id": "bt-pt",
+  "name": "🧲 BT/PT 下载",
+  "policy_group": {
+    "mode": "manual",
+    "exits": [
+      "DIRECT",
+      "🌐 代理出口",
+      "⚡ 自动选择",
+      "🎯 手动选择",
+      "🇭🇰 香港节点",
+      "🇯🇵 日本节点",
+      "🇺🇸 美国节点",
+      "🇸🇬 新加坡节点",
+      "🇹🇼 台湾节点",
+      "🇰🇷 韩国节点"
+    ],
+    "reason": "BT tracker 和 PT 相关流量默认直连，并允许 Dashboard 手动切换代理出口。",
+    "boundary": "business_to_exit_layer"
+  },
+  "bindings": {
+    "packs": [
+      {
+        "source": "v2fly-dlc",
+        "pack": "category-public-tracker"
+      },
+      {
+        "source": "v2fly-dlc",
+        "pack": "category-pt"
+      }
+    ]
+  }
+}

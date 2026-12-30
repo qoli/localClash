@@ -18,13 +18,17 @@ const (
 )
 
 type File struct {
-	ID          string             `yaml:"id" json:"id"`
-	Name        string             `yaml:"name" json:"name"`
-	Description string             `yaml:"description" json:"description"`
-	Default     bool               `yaml:"default,omitempty" json:"default,omitempty"`
-	Config      localconfig.Config `yaml:"config" json:"config"`
-	Patches     []PatchRef         `yaml:"patches,omitempty" json:"patches,omitempty"`
-	Path        string             `yaml:"-" json:"path,omitempty"`
+	ID             string             `yaml:"id" json:"id"`
+	Name           string             `yaml:"name" json:"name"`
+	Description    string             `yaml:"description" json:"description"`
+	Default        bool               `yaml:"default,omitempty" json:"default,omitempty"`
+	Config         localconfig.Config `yaml:"config" json:"config"`
+	Extends        string             `json:"extends,omitempty" yaml:"extends,omitempty"`
+	RequiredGroups []string           `json:"required_groups,omitempty" yaml:"required_groups,omitempty"`
+	DefaultGroups  []string           `json:"default_groups,omitempty" yaml:"default_groups,omitempty"`
+	Groups         []string           `json:"groups,omitempty" yaml:"groups,omitempty"`
+	Patches        []PatchRef         `yaml:"patches,omitempty" json:"patches,omitempty"`
+	Path           string             `yaml:"-" json:"path,omitempty"`
 }
 
 type PatchRef struct {
@@ -49,11 +53,12 @@ type PatchSource struct {
 }
 
 type Summary struct {
-	ID          string `json:"id"`
-	Name        string `json:"name"`
-	Description string `json:"description"`
-	Default     bool   `json:"default,omitempty"`
-	Path        string `json:"path,omitempty"`
+	Groups      []GroupStatus `json:"groups,omitempty"`
+	ID          string        `json:"id"`
+	Name        string        `json:"name"`
+	Description string        `json:"description"`
+	Default     bool          `json:"default,omitempty"`
+	Path        string        `json:"path,omitempty"`
 }
 
 func List(dir string) ([]Summary, error) {
@@ -69,66 +74,77 @@ func List(dir string) ([]Summary, error) {
 }
 
 func Build(dir, id string) (localconfig.Config, Summary, error) {
-	id = normalizeID(id)
-	templates, err := loadAll(dir)
+	return BuildWithChoices(dir, id, nil)
+}
+
+func BuildWithChoices(dir, id string, choices Choices) (localconfig.Config, Summary, error) {
+	template, summary, err := resolveFile(dir, id, choices)
 	if err != nil {
 		return localconfig.Config{}, Summary{}, err
 	}
-	for _, template := range templates {
-		if template.ID != id {
-			continue
-		}
-		config, err := buildTemplateConfig(template)
-		if err != nil {
-			return localconfig.Config{}, Summary{}, err
-		}
-		if config.Version == 0 {
-			config.Version = localconfig.ConfigSchemaVersion
-		}
-		if strings.TrimSpace(config.PolicyTemplate) == "" {
-			config.PolicyTemplate = template.ID
-		}
-		return config, summaryFor(template), nil
+	config, err := buildTemplateConfig(template)
+	if err != nil {
+		return localconfig.Config{}, Summary{}, err
 	}
-	return localconfig.Config{}, Summary{}, fmt.Errorf("unknown policy_template %q; supported templates: %s", id, strings.Join(idsFromTemplates(templates), ", "))
+	if config.Version == 0 {
+		config.Version = localconfig.ConfigSchemaVersion
+	}
+	if config.PolicyTemplate == "" {
+		config.PolicyTemplate = template.ID
+	}
+	return config, summary, nil
 }
 
 func PatchSources(dir, id string) ([]PatchSource, Summary, error) {
+	return PatchSourcesWithChoices(dir, id, nil)
+}
+
+// Resolve the entire official template before it enters the ordinary patch
+// registry. One protected snapshot keeps bindings out of the user overlay API.
+func PatchSourcesWithChoices(dir, id string, choices Choices) ([]PatchSource, Summary, error) {
+	template, summary, err := resolveFile(dir, id, choices)
+	if err != nil {
+		return nil, Summary{}, err
+	}
+	patches := []PatchSource{}
+	if configHasContent(template.Config) {
+		patches = append(patches, PatchSource{
+			ID: "default." + template.ID + ".v1", Description: template.Description,
+			Config: template.Config, Path: filepath.ToSlash(template.Path),
+		})
+	}
+	for _, ref := range template.Patches {
+		patch, err := loadPatchFile(template, ref)
+		if err != nil {
+			return nil, Summary{}, err
+		}
+		patches = append(patches, PatchSource{ID: patch.ID, Description: firstNonEmpty(patch.Description, ref.Description), Config: patch.Config, Path: filepath.ToSlash(patch.Path), Index: len(patches)})
+	}
+	return patches, summary, nil
+}
+
+func resolveFile(dir, id string, choices Choices) (File, Summary, error) {
 	id = normalizeID(id)
 	templates, err := loadAll(dir)
 	if err != nil {
-		return nil, Summary{}, err
+		return File{}, Summary{}, err
 	}
 	for _, template := range templates {
 		if template.ID != id {
 			continue
 		}
-		patches := []PatchSource{}
-		if configHasContent(template.Config) {
-			patches = append(patches, PatchSource{
-				ID:          "default." + template.ID + ".v1",
-				Description: template.Description,
-				Config:      template.Config,
-				Path:        filepath.ToSlash(template.Path),
-				Index:       0,
-			})
-		}
-		for _, patchRef := range template.Patches {
-			patch, err := loadPatchFile(template, patchRef)
+		summary := summaryFor(template)
+		if template.Extends != "" {
+			template.Config, summary.Groups, err = compose(template, choices)
 			if err != nil {
-				return nil, Summary{}, err
+				return File{}, Summary{}, err
 			}
-			patches = append(patches, PatchSource{
-				ID:          patch.ID,
-				Description: firstNonEmpty(patch.Description, patchRef.Description),
-				Config:      patch.Config,
-				Path:        filepath.ToSlash(patch.Path),
-				Index:       len(patches),
-			})
+		} else if len(choices) > 0 {
+			return File{}, Summary{}, fmt.Errorf("template %q does not support group choices", id)
 		}
-		return patches, summaryFor(template), nil
+		return template, summary, nil
 	}
-	return nil, Summary{}, fmt.Errorf("unknown policy_template %q; supported templates: %s", id, strings.Join(idsFromTemplates(templates), ", "))
+	return File{}, Summary{}, fmt.Errorf("unknown policy_template %q; supported templates: %s", id, strings.Join(idsFromTemplates(templates), ", "))
 }
 
 func buildTemplateConfig(template File) (localconfig.Config, error) {
@@ -363,20 +379,19 @@ func validate(template File, path string) error {
 	if strings.TrimSpace(template.Name) == "" {
 		return fmt.Errorf("%s: name is required", path)
 	}
-	hasConfig := template.Config.Version != 0 ||
-		strings.TrimSpace(template.Config.PolicyTemplate) != "" ||
-		len(template.Config.ProxyGroups) > 0 ||
-		len(template.Config.PolicyGroups) > 0 ||
-		len(template.Config.Packs) > 0 ||
-		len(template.Config.CustomRules) > 0 ||
-		len(template.Config.RuleProviders) > 0
-	if template.Config.Version == 0 {
-		template.Config.Version = localconfig.ConfigSchemaVersion
+	if template.Extends != "" {
+		if template.ID != TemplateLocalClashDefault || template.Extends != TemplateMinimal || configHasContent(template.Config) || len(template.Patches) > 0 {
+			return fmt.Errorf("%s: only localclash-default may extend minimal, without config or patches", path)
+		}
+		return nil
+	}
+	if len(template.DefaultGroups)+len(template.RequiredGroups)+len(template.Groups) > 0 {
+		return fmt.Errorf("%s: group lists require extends", path)
 	}
 	if strings.TrimSpace(template.Config.PolicyTemplate) != "" && template.Config.PolicyTemplate != template.ID {
 		return fmt.Errorf("%s: config.policy_template must be empty or match id %q", path, template.ID)
 	}
-	if len(template.Patches) == 0 && !hasConfig {
+	if len(template.Patches) == 0 && !configHasContent(template.Config) {
 		return fmt.Errorf("%s: config or patches is required", path)
 	}
 	return nil

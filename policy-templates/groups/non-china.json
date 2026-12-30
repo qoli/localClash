@@ -1,0 +1,32 @@
+{
+  "id": "non-china",
+  "name": "🌍 非中國網站",
+  "policy_group": {
+    "mode": "manual",
+    "exits": [
+      "🌐 代理出口",
+      "⚡ 自动选择",
+      "🎯 手动选择",
+      "DIRECT",
+      "🇭🇰 香港节点",
+      "🇺🇸 美国节点",
+      "🇯🇵 日本节点",
+      "🇸🇬 新加坡节点",
+      "🇹🇼 台湾节点",
+      "🇰🇷 韩国节点"
+    ],
+    "reason": "为规则库识别的非中国网站选择出口。未命中任何规则的流量仍然直连。",
+    "boundary": "business_to_exit_layer"
+  },
+  "bindings": {
+    "packs": [
+      {
+        "source": "v2fly-dlc",
+        "pack": "geolocation-!cn"
+      }
+    ],
+    "custom_rules": [
+      "degyax-non-china"
+    ]
+  }
+}

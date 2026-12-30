@@ -173,6 +173,41 @@ func TestStatusReportsMissingJSONAssets(t *testing.T) {
 	}
 }
 
+func TestStatusRequiresTheEntireInheritedCatalog(t *testing.T) {
+	dir := t.TempDir()
+	archive := filepath.Join(dir, "legacy.tar.gz")
+	if err := os.WriteFile(archive, testArchive(t), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := extractTarGz(archive, dir); err != nil {
+		t.Fatal(err)
+	}
+	// A real upgrade can leave the old fragment directory in place.
+	templates := filepath.Join(dir, "policy-templates")
+	if err := os.Remove(filepath.Join(templates, "localclash-default.json")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.CopyFS(templates, os.DirFS("../../policy-templates")); err != nil {
+		t.Fatal(err)
+	}
+	if got := Status(dir); !got.DefaultPatchesInstalled || got.DefaultPatchCount != 35 {
+		t.Fatalf("inherited template not ready: %+v", got)
+	}
+	for _, name := range []string{"minimal.json", "pools/smtp.json", "groups/ai.json", "groups/netflix.json"} {
+		path := filepath.Join(templates, name)
+		if err := os.Rename(path, path+".bak"); err != nil {
+			t.Fatal(err)
+		}
+		got := Status(dir)
+		if got.Installed || got.DefaultPatchesInstalled || !reflect.DeepEqual(got.Missing, []string{filepath.Join("policy-templates", name)}) {
+			t.Errorf("missing %s: %+v", name, got)
+		}
+		if err := os.Rename(path+".bak", path); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 func TestDownloadCandidatesUsesDefaultGitHubReleaseMirrors(t *testing.T) {
 	t.Setenv("LOCALCLASH_GITHUB_RELEASE_MIRRORS", "")
 	t.Setenv("LOCALCLASH_GITHUB_MIRROR", "")

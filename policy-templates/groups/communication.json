@@ -1,0 +1,40 @@
+{
+  "id": "communication",
+  "name": "💬 通信服务",
+  "policy_group": {
+    "mode": "manual",
+    "exits": [
+      "🌐 代理出口",
+      "⚡ 自动选择",
+      "🎯 手动选择",
+      "🇭🇰 香港节点",
+      "🇺🇸 美国节点",
+      "🇯🇵 日本节点",
+      "🇸🇬 新加坡节点",
+      "🇹🇼 台湾节点",
+      "🇰🇷 韩国节点",
+      "DIRECT"
+    ],
+    "reason": "为 Telegram、Facebook 和通信服务选择出口。可单独添加社交媒体分组。",
+    "boundary": "business_to_exit_layer"
+  },
+  "bindings": {
+    "packs": [
+      {
+        "source": "v2fly-dlc",
+        "pack": "telegram"
+      },
+      {
+        "source": "v2fly-dlc",
+        "pack": "category-communication"
+      },
+      {
+        "source": "blackmatrix7",
+        "pack": "Facebook"
+      }
+    ],
+    "custom_rules": [
+      "telegram-geoip"
+    ]
+  }
+}

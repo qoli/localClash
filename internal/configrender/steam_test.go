@@ -16,7 +16,7 @@ import (
 func TestRenderSteamBroadcastBeforeSharedDownloadsAndStore(t *testing.T) {
 	for _, core := range []string{runtimeprofile.CoreMeta, runtimeprofile.CoreSmart} {
 		t.Run(core, func(t *testing.T) {
-			config, _, err := policytemplate.Build(filepath.Join("..", "..", policytemplate.DefaultDir), policytemplate.TemplateLocalClashDefault)
+			config, _, err := policytemplate.BuildWithChoices(filepath.Join("..", "..", policytemplate.DefaultDir), policytemplate.TemplateLocalClashDefault, policytemplate.Choices{"steam": true, "steam-broadcast": true})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -62,18 +62,18 @@ func TestRenderSteamBroadcastBeforeSharedDownloadsAndStore(t *testing.T) {
 			rendered := readTestYAML(t, result.OutputPath)
 			steam := proxyGroupFromConfig(t, rendered, "🎮 Steam")
 			steamExits := testStringSlice(steam["proxies"])
-			if steam["type"] != "select" || len(steamExits) < 3 || steamExits[0] != "⚡ 自动选择" || steamExits[1] != "🎯 手动选择" {
+			if steam["type"] != "select" || len(steamExits) < 3 || steamExits[0] != "🌐 代理出口" || steamExits[1] != "⚡ 自动选择" || steamExits[2] != "🎯 手动选择" {
 				t.Fatalf("Steam store selection changed: %+v", steam)
 			}
 			broadcast := proxyGroupFromConfig(t, rendered, "📺 Steam 直播")
-			wantExits := []string{"🌐 全球直连"}
+			wantExits := []string{"DIRECT"}
 			for _, exit := range steamExits {
-				if exit != "🌐 全球直连" {
+				if exit != "DIRECT" {
 					wantExits = append(wantExits, exit)
 				}
 			}
 			if exits := testStringSlice(broadcast["proxies"]); broadcast["type"] != "select" || !reflect.DeepEqual(exits, wantExits) {
-				t.Fatalf("broadcast selector = %+v, want Steam exits with global direct first: %+v", broadcast, wantExits)
+				t.Fatalf("broadcast selector = %+v, want Steam exits with DIRECT first: %+v", broadcast, wantExits)
 			}
 			renderedRules := testStringSlice(rendered["rules"])
 			cdnIndex := indexOf(renderedRules, "DOMAIN-SUFFIX,steamcontent.com,DIRECT")
@@ -123,7 +123,7 @@ func TestRenderSteamBroadcastBeforeSharedDownloadsAndStore(t *testing.T) {
 					t.Errorf("Steam host %q target = %q, want %q", tc.host, target, tc.target)
 				}
 			}
-			if !slices.Equal(renderedRules[:len(LocalBaselineRuleLines())], LocalBaselineRuleLines()) || renderedRules[len(renderedRules)-1] != "MATCH,🌐 全球直连" {
+			if !slices.Equal(renderedRules[:len(LocalBaselineRuleLines())], LocalBaselineRuleLines()) || renderedRules[len(renderedRules)-1] != "MATCH,DIRECT" {
 				t.Fatal("Steam routing changed the local safety baseline or direct fallback")
 			}
 		})

@@ -72,6 +72,10 @@ func TestRenderMinimalBaseRouting(t *testing.T) {
 			if groups := proxyGroupNamesFromConfig(doc); len(groups) != len(want)+2 || !groups["DNSProxy"] {
 				t.Fatalf("unexpected base groups: %v", groups)
 			}
+			dns := proxyGroupFromConfig(t, doc, "DNSProxy")
+			if got := testStringSlice(dns["proxies"]); !slices.Equal(got, append([]string{"⚡ 自动选择"}, tc.regions...)) {
+				t.Fatalf("unexpected DNS exits: %v", got)
+			}
 			for _, name := range append([]string{"⚡ 自动选择"}, tc.regions...) {
 				if group := proxyGroupFromConfig(t, doc, name); group["type"] != tc.autoType {
 					t.Errorf("%s type = %v, want %s", name, group["type"], tc.autoType)

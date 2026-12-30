@@ -1,0 +1,29 @@
+{
+  "id": "speedtest",
+  "name": "📊 测速服务",
+  "policy_group": {
+    "mode": "manual",
+    "exits": [
+      "DIRECT",
+      "🌐 代理出口",
+      "🎯 手动选择",
+      "⚡ 自动选择",
+      "🇭🇰 香港节点",
+      "🇺🇸 美国节点",
+      "🇯🇵 日本节点",
+      "🇸🇬 新加坡节点",
+      "🇹🇼 台湾节点",
+      "🇰🇷 韩国节点"
+    ],
+    "reason": "测速服务默认优先直连，便于对比直连和代理出口质量。",
+    "boundary": "business_to_exit_layer"
+  },
+  "bindings": {
+    "packs": [
+      {
+        "source": "v2fly-dlc",
+        "pack": "category-speedtest"
+      }
+    ]
+  }
+}

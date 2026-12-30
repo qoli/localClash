@@ -1,0 +1,22 @@
+{
+  "id": "bahamut",
+  "name": "🕹 Bahamut",
+  "policy_group": {
+    "mode": "manual",
+    "exits": [
+      "🇹🇼 台湾节点",
+      "🎯 手动选择",
+      "DIRECT"
+    ],
+    "reason": "巴哈姆特默认优先台湾节点，失败时再回到手动选择或直连。",
+    "boundary": "business_to_exit_layer"
+  },
+  "bindings": {
+    "packs": [
+      {
+        "source": "v2fly-dlc",
+        "pack": "bahamut"
+      }
+    ]
+  }
+}

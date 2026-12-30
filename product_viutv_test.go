@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -15,7 +16,7 @@ import (
 	"localclash/internal/runtimeprofile"
 )
 
-func TestRunProductDefaultTemplateAddsViuTVWithoutOrderCollision(t *testing.T) {
+func TestRunProductMigratesLegacyTemplateAndKeepsViuTVChoice(t *testing.T) {
 	templates, err := filepath.Abs(policytemplate.DefaultDir)
 	if err != nil {
 		t.Fatal(err)
@@ -32,11 +33,6 @@ func TestRunProductDefaultTemplateAddsViuTVWithoutOrderCollision(t *testing.T) {
 			}
 			manifestPath := filepath.Join(templatesDir, "localclash-default.json")
 			currentManifest, err := os.ReadFile(manifestPath)
-			if err != nil {
-				t.Fatal(err)
-			}
-			viuPath := filepath.Join(templatesDir, "localclash-default.d", "51-viutv.json")
-			currentViu, err := os.ReadFile(viuPath)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -68,69 +64,60 @@ func TestRunProductDefaultTemplateAddsViuTVWithoutOrderCollision(t *testing.T) {
 				}
 			}
 			registryDir := filepath.Join(dir, configpatch.RegistryDirName)
-			previousOrders := map[string]string{}
-			previousHashes := map[string]string{}
 			if mode != "fresh" {
-				// A synthetic pre-ViuTV inventory exercises the actual persisted
-				// registry path; real old-release upgrade acceptance remains in QEMU.
-				var manifest policytemplate.File
-				if err := json.Unmarshal(currentManifest, &manifest); err != nil {
-					t.Fatal(err)
-				}
-				hasViu := mode == "sync_shared_smart_viutv" || mode == "sync_dedicated_viutv" || mode == "sync_split_rules_viutv"
-				if hasViu {
-					// Reproduce the v0.1.102/v0.1.103/v0.1.104 service definitions through
-					// the formal import path, then synchronize their replacement.
-					var oldViu policytemplate.PatchFile
-					if err := json.Unmarshal(currentViu, &oldViu); err != nil {
-						t.Fatal(err)
+				// Simulate old installations before and after the dedicated ViuTV
+				// patch. All 13 historic IDs must be retired in a single import.
+				manifest := policytemplate.File{ID: policytemplate.TemplateLocalClashDefault, Name: "Legacy"}
+				hasViu := strings.HasSuffix(mode, "_smart_viutv") || mode == "sync_dedicated_viutv" || mode == "sync_split_rules_viutv"
+				for _, name := range []string{"region-exits", "direct-baseline", "quic-main", "communication-social", "ai-dev-speedtest", "steam", "platform-media", "viutv", "games", "syncnext-app-maintenance", "binance", "cloudflare-geoip", "tail-fallback"} {
+					if name == "viutv" && !hasViu {
+						continue
 					}
-					delete(oldViu.Config.ProxyGroups, "🇭🇰 ViuTV 香港节点")
-					group := oldViu.Config.PolicyGroups["📺 ViuTV"]
-					group.Exits = []string{"🇭🇰 香港节点", "REJECT"}
-					if mode == "sync_split_rules_viutv" {
-						group.Exits = []string{"🇭🇰 香港节点", "DIRECT"}
+					ref := policytemplate.PatchRef{ID: "default." + name + ".v1", Path: "legacy/" + name + ".json"}
+					manifest.Patches = append(manifest.Patches, ref)
+					patch := policytemplate.PatchFile{ID: ref.ID, Description: name}
+					if name == "region-exits" {
+						patch.Config.PolicyGroups = map[string]localconfig.PolicyGroup{"🌐 全球直连": {Mode: "manual", Exits: []string{"DIRECT"}}}
 					}
-					if mode == "sync_dedicated_viutv" {
-						oldViu.Config.ProxyGroups = map[string]localconfig.ProxyGroup{
-							"🇭🇰 ViuTV 香港节点": {
-								Mode: "manual", Optional: true,
-								Match: &localconfig.Match{Type: "name_regex", Pattern: "(香港|HK|Hong.?Kong)"},
-							},
+					if name == "viutv" {
+						patch.Config.PolicyGroups = map[string]localconfig.PolicyGroup{}
+						patch.Config.CustomRules = []localconfig.CustomRule{{ID: "viutv-playback-hosts", Target: "📺 ViuTV"}}
+						group := localconfig.PolicyGroup{Mode: "manual"}
+						group.Exits = []string{"🇭🇰 香港节点", "REJECT"}
+						if mode == "sync_split_rules_viutv" {
+							group.Exits = []string{"🇭🇰 香港节点", "DIRECT"}
 						}
-						group.Exits = []string{"🇭🇰 ViuTV 香港节点", "REJECT"}
-					}
-					oldViu.Config.PolicyGroups["📺 ViuTV"] = group
-					for i := range oldViu.Config.CustomRules {
-						var oldRules []localconfig.CustomRuleLine
-						for _, rule := range []localconfig.CustomRuleLine{
-							{Type: "domain_suffix", Value: "viu.tv"},
-							{Type: "domain", Value: "api.viu.now.com"},
-							{Type: "domain", Value: "cdn01r.now.com"},
-							{Type: "domain", Value: "cdn01.now.com"},
-							{Type: "domain", Value: "fwp.nowe.com"},
-						} {
-							if mode != "sync_shared_smart_viutv" || rule.Value != "cdn01.now.com" {
-								oldRules = append(oldRules, rule)
+						if mode == "sync_dedicated_viutv" {
+							patch.Config.ProxyGroups = map[string]localconfig.ProxyGroup{
+								"🇭🇰 ViuTV 香港节点": {
+									Mode: "manual", Optional: true,
+									Match: &localconfig.Match{Type: "name_regex", Pattern: "(香港|HK|Hong.?Kong)"},
+								},
 							}
+							group.Exits = []string{"🇭🇰 ViuTV 香港节点", "REJECT"}
 						}
-						oldViu.Config.CustomRules[i].Rules = oldRules
+						patch.Config.PolicyGroups["📺 ViuTV"] = group
+						for i := range patch.Config.CustomRules {
+							var oldRules []localconfig.CustomRuleLine
+							for _, rule := range []localconfig.CustomRuleLine{
+								{Type: "domain_suffix", Value: "viu.tv"},
+								{Type: "domain", Value: "api.viu.now.com"},
+								{Type: "domain", Value: "cdn01r.now.com"},
+								{Type: "domain", Value: "cdn01.now.com"},
+								{Type: "domain", Value: "fwp.nowe.com"},
+							} {
+								if mode != "sync_shared_smart_viutv" || rule.Value != "cdn01.now.com" {
+									oldRules = append(oldRules, rule)
+								}
+							}
+							patch.Config.CustomRules[i].Rules = oldRules
+						}
 					}
-					data, err := json.Marshal(oldViu)
+					data, err := json.Marshal(patch)
 					if err != nil {
 						t.Fatal(err)
 					}
-					if err := os.WriteFile(viuPath, data, 0o600); err != nil {
-						t.Fatal(err)
-					}
-				} else {
-					var previous []policytemplate.PatchRef
-					for _, patch := range manifest.Patches {
-						if patch.ID != "default.viutv.v1" {
-							previous = append(previous, patch)
-						}
-					}
-					manifest.Patches = previous
+					writeMainTestFile(t, filepath.Join(templatesDir, ref.Path), string(data))
 				}
 				data, err := json.Marshal(manifest)
 				if err != nil {
@@ -147,18 +134,15 @@ func TestRunProductDefaultTemplateAddsViuTVWithoutOrderCollision(t *testing.T) {
 				if _, exists := before.ByID["default.viutv.v1"]; exists != hasViu || len(before.Records) != len(manifest.Patches) {
 					t.Fatal("synthetic prior registry was not established")
 				}
-				for _, record := range before.Records {
-					previousOrders[record.Patch.PatchID] = record.Patch.OrderID
-					previousHashes[record.Patch.PatchID] = record.SHA256
-				}
-				if err := os.WriteFile(manifestPath, currentManifest, 0o600); err != nil {
-					t.Fatal(err)
-				}
-				if err := os.WriteFile(viuPath, currentViu, 0o600); err != nil {
+				if err := os.WriteFile(manifestPath, currentManifest, 0600); err != nil {
 					t.Fatal(err)
 				}
 			}
-
+			if mode != "fresh" {
+				if err := policytemplate.SaveChoices(dir, policytemplate.Choices{"viutv": true, "ai": false}); err != nil {
+					t.Fatal(err)
+				}
+			}
 			sites := customsites.DefaultPaths(dir)
 			pair := customsites.EmptyState()
 			for route, pattern := range map[string]string{customsites.RouteDirect: "keep.example.invalid", customsites.RouteProxy: "proxy.example.invalid", customsites.RouteReject: "reject.example.invalid"} {
@@ -190,33 +174,8 @@ func TestRunProductDefaultTemplateAddsViuTVWithoutOrderCollision(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			viu := registry.ByID["default.viutv.v1"].Patch
-			if viu.OrderID != "0650.000000" || viu.Status != configpatch.StatusEnabled {
-				t.Fatalf("imported ViuTV patch = %+v, want enabled at 0650.000000", viu)
-			}
-			for id, order := range previousOrders {
-				if got := registry.ByID[id].Patch.OrderID; got != order {
-					t.Fatalf("existing patch %s changed order from %s to %s", id, order, got)
-				}
-				if id != "default.viutv.v1" && registry.ByID[id].SHA256 != previousHashes[id] {
-					t.Fatalf("ViuTV synchronization changed unrelated patch %s", id)
-				}
-			}
-			orders := map[string]string{}
-			for _, record := range registry.Records {
-				patch := record.Patch
-				if prior, exists := orders[patch.OrderID]; exists {
-					t.Fatalf("duplicate order %s for %s and %s", patch.OrderID, prior, patch.PatchID)
-				}
-				orders[patch.OrderID] = patch.PatchID
-			}
-			if platform := registry.ByID["default.platform-media.v1"].Patch.OrderID; platform >= viu.OrderID {
-				t.Fatalf("ViuTV order %s must follow platform media %s", viu.OrderID, platform)
-			}
-			for _, id := range []string{"default.games.v1", "default.cloudflare-geoip.v1", "default.tail-fallback.v1"} {
-				if later := registry.ByID[id].Patch.OrderID; later <= viu.OrderID {
-					t.Fatalf("ViuTV order %s must precede %s at %s", viu.OrderID, id, later)
-				}
+			if len(registry.Records) != 1 || registry.Records[0].Patch.PatchID != "default.localclash-default.v1" || registry.Records[0].Patch.Status != configpatch.StatusEnabled {
+				t.Fatal("legacy template patches were not replaced by one managed snapshot")
 			}
 			intent, err := localconfig.Load(filepath.Join(dir, "localclash-intent.json"))
 			if err != nil {
@@ -225,14 +184,26 @@ func TestRunProductDefaultTemplateAddsViuTVWithoutOrderCollision(t *testing.T) {
 			if _, exists := intent.ProxyGroups["🇭🇰 ViuTV 香港节点"]; exists {
 				t.Fatal("compiled intent retained the dedicated ViuTV Hong Kong selector")
 			}
-			if got := intent.PolicyGroups["📺 ViuTV"].Exits; !reflect.DeepEqual(got, []string{"🇭🇰 香港节点", "🎯 手动选择", "DIRECT"}) {
-				t.Fatalf("compiled ViuTV exits = %+v", got)
+			wantTarget := "🎞 媒体"
+			if _, ok := intent.PolicyGroups["🌐 全球直连"]; ok {
+				t.Fatal("retired selector survived upgrade")
+			}
+			if mode != "fresh" {
+				wantTarget = "📺 ViuTV"
+				if _, ok := intent.PolicyGroups["🧠 AI"]; ok {
+					t.Fatal("explicit group removal lost on update")
+				}
+				if got := intent.PolicyGroups["📺 ViuTV"].Exits; !reflect.DeepEqual(got, []string{"🇭🇰 香港节点", "🎯 手动选择", "DIRECT"}) {
+					t.Fatalf("compiled ViuTV exits = %+v", got)
+				}
+			} else if _, ok := intent.PolicyGroups["📺 ViuTV"]; ok {
+				t.Fatal("fresh install enabled optional ViuTV")
 			}
 			viuIndex, cloudflareIndex := -1, -1
 			for index, rule := range intent.CustomRules {
 				if rule.ID == "viutv-playback-hosts" {
 					viuIndex = index
-					if rule.Target != "📺 ViuTV" || len(rule.Rules) != 1 || rule.Rules[0].Type != "domain_regex" {
+					if rule.Target != wantTarget || len(rule.Rules) != 1 || rule.Rules[0].Type != "domain_regex" {
 						t.Fatalf("compiled ViuTV coverage = %+v", rule)
 					}
 				}

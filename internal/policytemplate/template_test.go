@@ -206,8 +206,19 @@ description: Empty policy.
 	}
 }
 
-func TestRealLocalClashDefaultTemplateIsLayered(t *testing.T) {
-	config, summary, err := Build(filepath.Join("..", "..", DefaultDir), TemplateLocalClashDefault)
+func TestCompleteServiceCatalog(t *testing.T) {
+	dir := filepath.Join("..", "..", DefaultDir)
+	_, catalog, err := Build(dir, TemplateLocalClashDefault)
+	if err != nil {
+		t.Fatal(err)
+	}
+	choices := Choices{}
+	for _, g := range catalog.Groups {
+		if !g.Required {
+			choices[g.ID] = true
+		}
+	}
+	config, summary, err := BuildWithChoices(dir, TemplateLocalClashDefault, choices)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -316,10 +327,8 @@ func TestRealLocalClashDefaultTemplateIsLayered(t *testing.T) {
 	if len(chatGPT.Exits) < 2 || !reflect.DeepEqual(chatGPT.Exits[len(chatGPT.Exits)-2:], []string{"ChatGPT 美國優先", "ChatGPT 台灣優先"}) {
 		t.Fatalf("ChatGPT policy exits = %+v, want both country-priority groups last", chatGPT.Exits)
 	}
-	globalDirect := config.PolicyGroups["🌐 全球直连"]
-	wantGlobalDirectExits := []string{"DIRECT", "⚡ 自动选择", "🇭🇰 香港节点", "🇺🇸 美国节点", "🇯🇵 日本节点", "🇸🇬 新加坡节点", "🇹🇼 台湾节点", "🇰🇷 韩国节点"}
-	if globalDirect.Mode != "manual" || !reflect.DeepEqual(globalDirect.Exits, wantGlobalDirectExits) {
-		t.Fatalf("全球直连 policy group = %+v, want default DIRECT with switchable exits %#v", globalDirect, wantGlobalDirectExits)
+	if _, exists := config.PolicyGroups["🌐 全球直连"]; exists {
+		t.Fatal("retired global selector should not exist")
 	}
 	proxyGroups := make(map[string]rules.ProxyGroup, len(config.ProxyGroups))
 	for id, group := range config.ProxyGroups {
@@ -352,18 +361,18 @@ func TestRealLocalClashDefaultTemplateIsLayered(t *testing.T) {
 	}
 	wantExitsByGroup := map[string][]string{
 		"📧 SMTP":     {"⚡ 自动选择", "🇭🇰 香港节点", "🇹🇼 台湾节点", "🇯🇵 日本节点", "🇸🇬 新加坡节点", "🇺🇸 美国节点", "🇰🇷 韩国节点", "🎯 手动选择", "DIRECT", "📮 SMTP 支持出口"},
-		"🎮 Steam":    {"⚡ 自动选择", "🎯 手动选择", "🌐 全球直连", "🇭🇰 香港节点", "🇺🇸 美国节点", "🇯🇵 日本节点", "🇸🇬 新加坡节点", "🇹🇼 台湾节点", "🇰🇷 韩国节点"},
-		"📺 Steam 直播": {"🌐 全球直连", "⚡ 自动选择", "🎯 手动选择", "🇭🇰 香港节点", "🇺🇸 美国节点", "🇯🇵 日本节点", "🇸🇬 新加坡节点", "🇹🇼 台湾节点", "🇰🇷 韩国节点"},
-		"🎮 游戏平台":     {"🌐 全球直连", "🎯 手动选择", "⚡ 自动选择", "🇭🇰 香港节点", "🇺🇸 美国节点", "🇯🇵 日本节点", "🇸🇬 新加坡节点", "🇹🇼 台湾节点", "🇰🇷 韩国节点"},
-		"🕹 Bahamut":  {"🇹🇼 台湾节点", "🎯 手动选择", "🌐 全球直连"},
+		"🎮 Steam":    {"🌐 代理出口", "⚡ 自动选择", "🎯 手动选择", "DIRECT", "🇭🇰 香港节点", "🇺🇸 美国节点", "🇯🇵 日本节点", "🇸🇬 新加坡节点", "🇹🇼 台湾节点", "🇰🇷 韩国节点"},
+		"📺 Steam 直播": {"DIRECT", "🌐 代理出口", "⚡ 自动选择", "🎯 手动选择", "🇭🇰 香港节点", "🇺🇸 美国节点", "🇯🇵 日本节点", "🇸🇬 新加坡节点", "🇹🇼 台湾节点", "🇰🇷 韩国节点"},
+		"🎮 游戏平台":     {"DIRECT", "🌐 代理出口", "🎯 手动选择", "⚡ 自动选择", "🇭🇰 香港节点", "🇺🇸 美国节点", "🇯🇵 日本节点", "🇸🇬 新加坡节点", "🇹🇼 台湾节点", "🇰🇷 韩国节点"},
+		"🕹 Bahamut":  {"🇹🇼 台湾节点", "🎯 手动选择", "DIRECT"},
 		"🤖 ChatGPT":  {"🇺🇸 美国节点", "🇯🇵 日本节点", "🇸🇬 新加坡节点", "🎯 手动选择", "⚡ 自动选择", "🇹🇼 台湾节点", "🇰🇷 韩国节点", "ChatGPT 美國優先", "ChatGPT 台灣優先"},
-		"🧠 AI":       {"⚡ 自动选择", "🎯 手动选择", "🇸🇬 新加坡节点", "🇭🇰 香港节点", "🇺🇸 美国节点", "🇯🇵 日本节点", "🇹🇼 台湾节点", "🇰🇷 韩国节点", "🌐 全球直连"},
-		"📥 大模型下载":    {"🌐 全球直连", "⚡ 自动选择", "🇺🇸 美国节点", "🇭🇰 香港节点", "🇯🇵 日本节点", "🇸🇬 新加坡节点", "🇹🇼 台湾节点", "🇰🇷 韩国节点"},
-		"📺 Emby":     {"⚡ 自动选择", "🎯 手动选择", "🌐 全球直连", "🇭🇰 香港节点", "🇺🇸 美国节点", "🇯🇵 日本节点", "🇸🇬 新加坡节点", "🇹🇼 台湾节点", "🇰🇷 韩国节点"},
-		"📁 下载与媒体":    {"⚡ 自动选择", "🎯 手动选择", "🇭🇰 香港节点", "🇺🇸 美国节点", "🇯🇵 日本节点", "🇸🇬 新加坡节点", "🇹🇼 台湾节点", "🇰🇷 韩国节点"},
-		"📺 YouTube":  {"⚡ 自动选择", "🎯 手动选择", "🇸🇬 新加坡节点", "🇭🇰 香港节点", "🇺🇸 美国节点", "🇯🇵 日本节点", "🇹🇼 台湾节点", "🇰🇷 韩国节点"},
-		"🍎 Apple":    {"🌐 全球直连", "🎯 手动选择", "⚡ 自动选择", "🇭🇰 香港节点", "🇺🇸 美国节点", "🇯🇵 日本节点", "🇸🇬 新加坡节点", "🇹🇼 台湾节点", "🇰🇷 韩国节点"},
-		"🧲 BT/PT 下载": {"🌐 全球直连", "⚡ 自动选择", "🎯 手动选择", "🇭🇰 香港节点", "🇯🇵 日本节点", "🇺🇸 美国节点", "🇸🇬 新加坡节点", "🇹🇼 台湾节点", "🇰🇷 韩国节点"},
+		"🧠 AI":       {"🌐 代理出口", "⚡ 自动选择", "🎯 手动选择", "🇸🇬 新加坡节点", "🇭🇰 香港节点", "🇺🇸 美国节点", "🇯🇵 日本节点", "🇹🇼 台湾节点", "🇰🇷 韩国节点", "DIRECT"},
+		"📥 大模型下载":    {"DIRECT", "🌐 代理出口", "⚡ 自动选择", "🇺🇸 美国节点", "🇭🇰 香港节点", "🇯🇵 日本节点", "🇸🇬 新加坡节点", "🇹🇼 台湾节点", "🇰🇷 韩国节点"},
+		"📺 Emby":     {"🌐 代理出口", "⚡ 自动选择", "🎯 手动选择", "DIRECT", "🇭🇰 香港节点", "🇺🇸 美国节点", "🇯🇵 日本节点", "🇸🇬 新加坡节点", "🇹🇼 台湾节点", "🇰🇷 韩国节点"},
+		"📁 下载与媒体":    {"🌐 代理出口", "⚡ 自动选择", "🎯 手动选择", "🇭🇰 香港节点", "🇺🇸 美国节点", "🇯🇵 日本节点", "🇸🇬 新加坡节点", "🇹🇼 台湾节点", "🇰🇷 韩国节点"},
+		"📺 YouTube":  {"🌐 代理出口", "⚡ 自动选择", "🎯 手动选择", "🇸🇬 新加坡节点", "🇭🇰 香港节点", "🇺🇸 美国节点", "🇯🇵 日本节点", "🇹🇼 台湾节点", "🇰🇷 韩国节点"},
+		"🍎 Apple":    {"DIRECT", "🌐 代理出口", "🎯 手动选择", "⚡ 自动选择", "🇭🇰 香港节点", "🇺🇸 美国节点", "🇯🇵 日本节点", "🇸🇬 新加坡节点", "🇹🇼 台湾节点", "🇰🇷 韩国节点"},
+		"🧲 BT/PT 下载": {"DIRECT", "🌐 代理出口", "⚡ 自动选择", "🎯 手动选择", "🇭🇰 香港节点", "🇯🇵 日本节点", "🇺🇸 美国节点", "🇸🇬 新加坡节点", "🇹🇼 台湾节点", "🇰🇷 韩国节点"},
 	}
 	for id, wantExits := range wantExitsByGroup {
 		group, exists := config.PolicyGroups[id]
@@ -374,7 +383,7 @@ func TestRealLocalClashDefaultTemplateIsLayered(t *testing.T) {
 			t.Fatalf("policy group %q exits = %#v, want %#v", id, group.Exits, wantExits)
 		}
 	}
-	autoFirstGroups := []string{
+	sharedFirstGroups := []string{
 		"💬 通信服务", "👥 社交媒体",
 		"🎮 Steam", "🧠 AI", "💻 GitHub",
 		"📺 YouTube", "📺 Apple TV", "📬 Google FCM", "🔎 Google", "🎵 TikTok",
@@ -382,10 +391,10 @@ func TestRealLocalClashDefaultTemplateIsLayered(t *testing.T) {
 		"🎞 媒体", "🛒 电商", "🌍 非中國網站",
 		"☁️ Cloudflare",
 	}
-	for _, id := range autoFirstGroups {
+	for _, id := range sharedFirstGroups {
 		group := config.PolicyGroups[id]
-		if len(group.Exits) < 2 || group.Exits[0] != "⚡ 自动选择" || group.Exits[1] != "🎯 手动选择" {
-			t.Fatalf("policy group %q exits = %#v, want auto then manual defaults", id, group.Exits)
+		if len(group.Exits) < 3 || group.Exits[0] != "🌐 代理出口" || group.Exits[1] != "⚡ 自动选择" || group.Exits[2] != "🎯 手动选择" {
+			t.Fatalf("policy group %q exits = %#v, want shared, auto and manual exits", id, group.Exits)
 		}
 	}
 	if config.Packs[0].Source != "v2fly-dlc" || config.Packs[0].Pack != "category-ads-all" || config.Packs[0].Target != "REJECT" {
@@ -428,8 +437,8 @@ func TestRealLocalClashDefaultTemplateIsLayered(t *testing.T) {
 	if got := packTarget(config.Packs, "syncnext", "SyncnextUnbreak"); got != "DIRECT" {
 		t.Fatalf("SyncnextUnbreak target = %q, want DIRECT", got)
 	}
-	if got := packTarget(config.Packs, "syncnext", "SyncnextProxy"); got != "⚡ 自动选择" {
-		t.Fatalf("SyncnextProxy target = %q, want ⚡ 自动选择", got)
+	if got := packTarget(config.Packs, "syncnext", "SyncnextProxy"); got != "🌐 代理出口" {
+		t.Fatalf("SyncnextProxy target = %q, want 🌐 代理出口", got)
 	}
 	if syncnextProxy, chinaDirect := packIndex(config.Packs, "syncnext", "SyncnextProxy"), packIndex(config.Packs, "v2fly-dlc", "cn"); syncnextProxy < 0 || chinaDirect < 0 || syncnextProxy >= chinaDirect {
 		t.Fatalf("SyncnextProxy index=%d and cn index=%d, want SyncnextProxy before broad China direct routing", syncnextProxy, chinaDirect)
@@ -490,8 +499,8 @@ func TestRealLocalClashDefaultTemplateIsLayered(t *testing.T) {
 	if got := config.Packs[len(config.Packs)-2].Pack; got != "geolocation-!cn" {
 		t.Fatalf("geolocation fallback pack = %q, want geolocation-!cn", got)
 	}
-	if config.FallbackTarget != "🌐 全球直连" {
-		t.Fatalf("fallback_target = %q, want switchable global direct policy", config.FallbackTarget)
+	if config.FallbackTarget != "DIRECT" {
+		t.Fatalf("fallback_target = %q, want DIRECT", config.FallbackTarget)
 	}
 }
 
@@ -658,7 +667,7 @@ func TestMinimalBaseMatchesServiceCatalog(t *testing.T) {
 	const proxy = "🌐 代理出口"
 	exits := []string{"⚡ 自动选择", "🎯 手动选择", "🇭🇰 香港节点", "🇹🇼 台湾节点", "🇯🇵 日本节点", "🇸🇬 新加坡节点", "🇺🇸 美国节点", "🇰🇷 韩国节点"}
 	if base.FallbackTarget != "DIRECT" || len(base.PolicyGroups) != 2 || !slices.Equal(base.PolicyGroups[proxy].Exits, exits) ||
-		!slices.Equal(base.PolicyGroups["DNSProxy"].Exits, []string{"⚡ 自动选择"}) {
+		!slices.Equal(base.PolicyGroups["DNSProxy"].Exits, []string{"⚡ 自动选择", "🇭🇰 香港节点", "🇺🇸 美国节点", "🇯🇵 日本节点", "🇸🇬 新加坡节点", "🇹🇼 台湾节点", "🇰🇷 韩国节点"}) || !reflect.DeepEqual(base.PolicyGroups["DNSProxy"], full.PolicyGroups["DNSProxy"]) {
 		t.Fatalf("unexpected base routing: fallback %q, policies %v", base.FallbackTarget, base.PolicyGroups)
 	}
 	if len(base.ProxyGroups) != len(exits) {

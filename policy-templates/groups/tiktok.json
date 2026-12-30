@@ -1,0 +1,29 @@
+{
+  "id": "tiktok",
+  "name": "🎵 TikTok",
+  "policy_group": {
+    "mode": "manual",
+    "exits": [
+      "🌐 代理出口",
+      "⚡ 自动选择",
+      "🎯 手动选择",
+      "🇭🇰 香港节点",
+      "🇺🇸 美国节点",
+      "🇯🇵 日本节点",
+      "🇸🇬 新加坡节点",
+      "🇹🇼 台湾节点",
+      "🇰🇷 韩国节点"
+    ],
+    "reason": "TikTok 路由经常依赖出口地区。",
+    "boundary": "business_to_exit_layer"
+  },
+  "fallback_group": "media",
+  "bindings": {
+    "packs": [
+      {
+        "source": "v2fly-dlc",
+        "pack": "tiktok"
+      }
+    ]
+  }
+}

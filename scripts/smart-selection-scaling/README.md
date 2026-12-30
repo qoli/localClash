@@ -19,7 +19,7 @@ source snapshot。沒有建立 Git branch／worktree，也不修改維護 pin、
 - 比較 50、200、500、1000、2000、4000 個唯一候選。候選都是實際 Mihomo HTTP
   adapter；健康狀態與 URL-test RTT 使用固定 fixture，RTT 為 10–499 ms。
   此 RTT 僅參與排序，CPU 測量不會等待這些毫秒數。
-- 優先規則讀取目前 `00-region-exits.json` 中 `⚡ 自动选择` 的實際六層規則，按
+- 優先規則讀取目前 `policy-templates/minimal.json` 中 `⚡ 自动选择` 的實際六層規則，按
   `internal/smartpolicy.Compile` 的 escaping 語意編碼。另一組完全不設定優先規則。
 - `cold`／`cold_priority` 計時從 `prepareDialSelection` 入口至回傳候選。
   每次都沒有 winner，但 process、priority 與空白 DB 的讀取快取已預熱；這不代表

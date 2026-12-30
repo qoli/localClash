@@ -1,0 +1,26 @@
+{
+  "id": "steam-broadcast",
+  "name": "📺 Steam 直播",
+  "policy_group": {
+    "mode": "manual",
+    "exits": [
+      "DIRECT",
+      "🌐 代理出口",
+      "⚡ 自动选择",
+      "🎯 手动选择",
+      "🇭🇰 香港节点",
+      "🇺🇸 美国节点",
+      "🇯🇵 日本节点",
+      "🇸🇬 新加坡节点",
+      "🇹🇼 台湾节点",
+      "🇰🇷 韩国节点"
+    ],
+    "reason": "Steam 直播专用域名默认直连，可独立切换出口；与游戏下载共用的缓存和 CDN 域名继续按下载直连处理。",
+    "boundary": "business_to_exit_layer"
+  },
+  "bindings": {
+    "custom_rules": [
+      "steam-broadcast-hosts"
+    ]
+  }
+}

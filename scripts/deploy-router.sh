@@ -258,6 +258,7 @@ for file in \
   subscription.gob \
   localclash-intent.json \
   localclash-packs.gob \
+  localclash-policy-groups.json \
   localclash-runtime.json
 do
   source="$legacy_workdir/$file"

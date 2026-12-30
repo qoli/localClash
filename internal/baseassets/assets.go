@@ -17,6 +17,7 @@ import (
 	"runtime"
 	"strings"
 
+	"localclash/internal/policytemplate"
 	"localclash/internal/poolcontract"
 	"localclash/internal/updatehttp"
 )
@@ -193,7 +194,15 @@ func Status(outputDir string) StatusResult {
 		result.Missing = append(result.Missing, "rule-sources/*.json")
 	}
 	defaultPatchesInstalled := true
-	patches := defaultPatchPaths(result.Default)
+	patches, err := defaultPatchPaths(result.Default)
+	if err != nil && regularFile(result.Default) {
+		var missing *os.PathError
+		if errors.As(err, &missing) && errors.Is(err, os.ErrNotExist) {
+			result.Missing = append(result.Missing, rel(outputDir, missing.Path))
+		} else {
+			result.Missing = append(result.Missing, "policy-templates/localclash-default.json ("+err.Error()+")")
+		}
+	}
 	result.DefaultPatchCount = len(patches)
 	for _, patch := range patches {
 		path := filepath.Join(outputDir, "policy-templates", patch)
@@ -443,28 +452,38 @@ func hasJSONFile(dir string) bool {
 	return err == nil && len(matches) > 0
 }
 
-func defaultPatchPaths(path string) []string {
+func defaultPatchPaths(path string) ([]string, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return nil
+		return nil, err
 	}
-	var doc struct {
-		Patches []struct {
-			Path string `json:"path"`
-		} `json:"patches"`
-	}
+	var doc policytemplate.File
 	if err := json.Unmarshal(data, &doc); err != nil {
-		return nil
+		return nil, err
+	}
+	if doc.Extends != "" || len(doc.RequiredGroups)+len(doc.Groups)+len(doc.DefaultGroups) > 0 {
+		// The resolver also checks bindings and inactive catalog entries.
+		if _, _, err := policytemplate.Build(filepath.Dir(path), policytemplate.TemplateLocalClashDefault); err != nil {
+			return nil, err
+		}
+		paths := []string{doc.Extends + ".json"}
+		for _, id := range doc.RequiredGroups {
+			paths = append(paths, "pools/"+id+".json")
+		}
+		for _, id := range doc.Groups {
+			paths = append(paths, "groups/"+id+".json")
+		}
+		return paths, nil
 	}
 	out := make([]string, 0, len(doc.Patches))
 	for _, patch := range doc.Patches {
 		p := strings.TrimSpace(patch.Path)
 		if p == "" || filepath.IsAbs(p) || strings.Contains(p, "..") {
-			continue
+			return nil, fmt.Errorf("invalid template patch path %q", p)
 		}
 		out = append(out, p)
 	}
-	return out
+	return out, nil
 }
 
 func rel(base, path string) string {

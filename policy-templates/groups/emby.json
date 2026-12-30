@@ -1,0 +1,30 @@
+{
+  "id": "emby",
+  "name": "📺 Emby",
+  "policy_group": {
+    "mode": "manual",
+    "exits": [
+      "🌐 代理出口",
+      "⚡ 自动选择",
+      "🎯 手动选择",
+      "DIRECT",
+      "🇭🇰 香港节点",
+      "🇺🇸 美国节点",
+      "🇯🇵 日本节点",
+      "🇸🇬 新加坡节点",
+      "🇹🇼 台湾节点",
+      "🇰🇷 韩国节点"
+    ],
+    "reason": "Emby 可在本地、直连或代理出口之间选择。",
+    "boundary": "business_to_exit_layer"
+  },
+  "fallback_group": "media",
+  "bindings": {
+    "packs": [
+      {
+        "source": "v2fly-dlc",
+        "pack": "category-emby"
+      }
+    ]
+  }
+}

@@ -1,0 +1,29 @@
+{
+  "id": "ai",
+  "name": "🧠 AI",
+  "policy_group": {
+    "mode": "manual",
+    "exits": [
+      "🌐 代理出口",
+      "⚡ 自动选择",
+      "🎯 手动选择",
+      "🇸🇬 新加坡节点",
+      "🇭🇰 香港节点",
+      "🇺🇸 美国节点",
+      "🇯🇵 日本节点",
+      "🇹🇼 台湾节点",
+      "🇰🇷 韩国节点",
+      "DIRECT"
+    ],
+    "reason": "为通用 AI 服务选择出口。ChatGPT 使用专属线路池分组。",
+    "boundary": "business_to_exit_layer"
+  },
+  "bindings": {
+    "packs": [
+      {
+        "source": "v2fly-dlc",
+        "pack": "category-ai-!cn"
+      }
+    ]
+  }
+}

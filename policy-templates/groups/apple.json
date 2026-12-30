@@ -1,0 +1,29 @@
+{
+  "id": "apple",
+  "name": "🍎 Apple",
+  "policy_group": {
+    "mode": "manual",
+    "exits": [
+      "DIRECT",
+      "🌐 代理出口",
+      "🎯 手动选择",
+      "⚡ 自动选择",
+      "🇭🇰 香港节点",
+      "🇺🇸 美国节点",
+      "🇯🇵 日本节点",
+      "🇸🇬 新加坡节点",
+      "🇹🇼 台湾节点",
+      "🇰🇷 韩国节点"
+    ],
+    "reason": "Apple 服务默认优先直连，保留代理和地区出口作为备用。",
+    "boundary": "business_to_exit_layer"
+  },
+  "bindings": {
+    "packs": [
+      {
+        "source": "v2fly-dlc",
+        "pack": "apple"
+      }
+    ]
+  }
+}

@@ -1,0 +1,22 @@
+{
+  "id": "quic",
+  "name": "🚦 QUIC",
+  "policy_group": {
+    "mode": "manual",
+    "exits": [
+      "REJECT",
+      "🎯 手动选择",
+      "⚡ 自动选择",
+      "🇭🇰 香港节点",
+      "🇯🇵 日本节点",
+      "🇺🇸 美国节点",
+      "DIRECT"
+    ],
+    "reason": "未匹配其他规则的 UDP 443 流量默认拒绝，可单独选择出口。"
+  },
+  "bindings": {
+    "transport_rules": [
+      "quic-udp-443-main"
+    ]
+  }
+}

@@ -164,7 +164,7 @@ func productCommandWasHandled(args []string) bool {
 	case "subscription":
 		return len(args) >= 2 && args[1] != "download"
 	case "config":
-		return len(args) >= 2 && (args[1] == "status" || args[1] == "apply-template" || args[1] == "pools" || (args[1] == "render" && hasFlag(args[2:], "json")))
+		return len(args) >= 2 && (args[1] == "status" || args[1] == "apply-template" || args[1] == "groups" || args[1] == "pools" || (args[1] == "render" && hasFlag(args[2:], "json")))
 	case "reset":
 		return hasFlag(args[1:], "json")
 	case "mcp":
@@ -243,13 +243,17 @@ func runProductSubscription(args []string, state appinit.RuntimeState) error {
 			return err
 		}
 		ctx := context.Background()
-		if _, _, err := configpatch.RefreshSelectedPolicyTemplate(
-			ctx,
-			productWorkspacePath(state, configpatch.RegistryDirName),
-			productWorkspacePath(state, policytemplate.DefaultDir),
-			productWorkspacePath(state, "localclash-intent.json"),
-		); err != nil {
-			return fmt.Errorf("refresh selected policy template: %w", err)
+		// LuCI's subscription-only update must not implicitly replace the
+		// installed template. Ordinary CLI and scheduled refreshes still import it.
+		if os.Getenv("LOCALCLASH_KEEP_POLICY_PATCHES") != "1" {
+			if _, _, err := configpatch.RefreshSelectedPolicyTemplate(
+				ctx,
+				productWorkspacePath(state, configpatch.RegistryDirName),
+				productWorkspacePath(state, policytemplate.DefaultDir),
+				productWorkspacePath(state, "localclash-intent.json"),
+			); err != nil {
+				return fmt.Errorf("refresh selected policy template: %w", err)
+			}
 		}
 		previous := previousMergedIdentity(state)
 		result, err := subscriptions.Refresh(ctx, subscriptions.RefreshOptions{
@@ -511,7 +515,7 @@ func runProductComponentUpdate(args []string, state appinit.RuntimeState) error 
 
 func runProductConfig(args []string, state appinit.RuntimeState) error {
 	if len(args) == 0 {
-		return fmt.Errorf("config subcommand is required: status, apply-template, render, or pools")
+		return fmt.Errorf("config subcommand is required: status, apply-template, render, groups, or pools")
 	}
 	switch args[0] {
 	case "status":
@@ -542,6 +546,8 @@ func runProductConfig(args []string, state appinit.RuntimeState) error {
 			return err
 		}
 		return printProductOK(productEnvelope{OK: true, Changed: true, Summary: "Generated Mihomo config rendered.", Status: result, Changes: []string{"config_rendered"}, Warnings: warnings})
+	case "groups":
+		return runProductGroups(args[1:], state)
 	case "pools":
 		return runProductPools(args[1:], state)
 	default:
@@ -1402,6 +1408,21 @@ func configStatus(state appinit.RuntimeState) (map[string]any, []string) {
 
 func applyTemplateInput(ctx context.Context, input configInput, state appinit.RuntimeState) (map[string]any, []string, error) {
 	if input.RefreshSubscription {
+		// Earlier LuCI releases sent a full reset on every one-click sync.
+		// Keep explicit CLI resets available, but never reset user patches or
+		// switch a selected minimal template during an automatic update.
+		if input.ResetPatches && os.Getenv("LOCALCLASH_UPDATE_PHASE_FILE") != "" {
+			current, err := localconfig.Load(productWorkspacePath(state, "localclash-intent.json"))
+			if err != nil && !errors.Is(err, os.ErrNotExist) {
+				return nil, nil, err
+			}
+			if current.PolicyTemplate != "" {
+				input.Template = current.PolicyTemplate
+			}
+			input.AllowOverwriteModified = false
+			input.ResetPatches = false
+			input.RefreshPolicyTemplatePatches = true
+		}
 		return applyTemplateTransaction(ctx, input, state)
 	}
 	return applyTemplateMutation(ctx, input, state, false)
@@ -1469,7 +1490,7 @@ func applyTemplateTransaction(ctx context.Context, input configInput, state appi
 		registryDir,
 		configPath,
 		state.Paths.RuntimeProfilePath,
-		state.Paths.PacksSelectionPath,
+		productPacksPath(state),
 		state.Paths.GeneratedConfig,
 		state.Paths.SubscriptionPath,
 		state.Paths.SubscriptionRuntime,
@@ -1575,6 +1596,13 @@ func configRenderOptions(state appinit.RuntimeState) configrender.Options {
 	}
 }
 
+func productPacksPath(state appinit.RuntimeState) string {
+	if path := state.Paths.PacksSelectionPath; strings.TrimSpace(path) != "" {
+		return path
+	}
+	return productWorkspacePath(state, "localclash-packs.gob")
+}
+
 func renderProductConfig(state appinit.RuntimeState) (map[string]any, []string, error) {
 	opts := configRenderOptions(state)
 	configPath := productWorkspacePath(state, "localclash-intent.json")
@@ -1612,10 +1640,7 @@ func renderProductConfig(state appinit.RuntimeState) (map[string]any, []string, 
 		if err != nil {
 			return nil, nil, err
 		}
-		selectionPath = state.Paths.PacksSelectionPath
-		if strings.TrimSpace(selectionPath) == "" {
-			selectionPath = productWorkspacePath(state, "localclash-packs.gob")
-		}
+		selectionPath = productPacksPath(state)
 		if err := localconfig.WriteSelection(selectionPath, resolved.Selection); err != nil {
 			return nil, nil, err
 		}
@@ -1716,11 +1741,15 @@ func printProductError(err error) error {
 	var details any
 	var next []string
 	var coded codedProductError
+	var dependency *configpatch.GroupDependencyError
 	if errors.As(err, &coded) {
 		code = coded.code
 		message = coded.message
 		details = coded.details
 		next = coded.nextActions
+	} else if errors.As(err, &dependency) {
+		code = "policy_group_in_use"
+		details = dependency
 	}
 	return printJSON(productErrorEnvelope{OK: false, Code: code, Message: message, Details: details, NextActions: next})
 }

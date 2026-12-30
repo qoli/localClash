@@ -1,0 +1,20 @@
+{
+  "id": "viutv",
+  "name": "📺 ViuTV",
+  "policy_group": {
+    "mode": "manual",
+    "exits": [
+      "🇭🇰 香港节点",
+      "🎯 手动选择",
+      "DIRECT"
+    ],
+    "reason": "ViuTV 99 和 96 默认使用香港节点，也可以手动选择或直连。",
+    "boundary": "business_to_exit_layer"
+  },
+  "fallback_group": "media",
+  "bindings": {
+    "custom_rules": [
+      "viutv-playback-hosts"
+    ]
+  }
+}
