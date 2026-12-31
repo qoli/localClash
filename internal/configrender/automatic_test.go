@@ -24,12 +24,17 @@ func TestSmartAutomaticProjectionAndMetaRoundTrip(t *testing.T) {
 	}
 	writeCore := func(path, version string) {
 		t.Helper()
-		if err := os.WriteFile(path, []byte("#!/bin/sh\nif [ \"$1\" = -v ]; then echo 'Mihomo Meta "+version+" linux arm64'; fi\nexit 0\n"), 0755); err != nil {
+		script := `#!/bin/sh
+if [ "$1" = -v ]; then echo 'Mihomo Meta ` + version + ` linux arm64'; exit 0; fi
+if [ "` + version + `" != legacy ] && grep -q invalid-probe-event "$4"; then echo 'invalid fallback-on'; exit 1; fi
+exit 0
+`
+		if err := os.WriteFile(path, []byte(script), 0755); err != nil {
 			t.Fatal(err)
 		}
 	}
-	const supported = "smart-ud7c67333617e-p9d27a33bf650"
-	const older = "smart-ud7c67333617e-p48ef9b33d8c4"
+	const supported = "smart-future-build"
+	const older = "legacy"
 	const auto = poolcontract.AutomaticGroup
 	const manual = "🎯 手动选择"
 	full := []string{"Chained", "Standalone"}
@@ -84,19 +89,11 @@ func TestSmartAutomaticProjectionAndMetaRoundTrip(t *testing.T) {
 	assertBase(render("smart"), "smart", full)
 	writeCore(core, older)
 	assertBase(render("smart"), "smart", full)
-	writeCore(core, supported+"-extra")
-	assertBase(render("smart"), "smart", full)
 	writeCore(core, supported)
 	doc := render("smart")
-	for _, previous := range []string{
-		"smart-ud7c67333617e-pb55facfc4ffd", "smart-ud7c67333617e-pcba9399b0557",
-		"smart-ud7c67333617e-pc3460b29f616", "smart-ud7c67333617e-p99a889f8eb6d",
-		"smart-ud7c67333617e-p81de96b3d010", "smart-ud7c67333617e-p8022e6397aeb",
-	} {
-		writeCore(core, previous)
-		if got := render("smart"); !reflect.DeepEqual(got, doc) {
-			t.Fatalf("Smart fallback projection differs between %s and %s", supported, previous)
-		}
+	writeCore(core, "smart-another-build")
+	if got := render("smart"); !reflect.DeepEqual(got, doc) {
+		t.Fatal("capable builds must render the same fallback policy")
 	}
 	main := proxyGroupFromConfig(t, doc, auto)
 	backup := proxyGroupFromConfig(t, doc, poolcontract.FullGroup)

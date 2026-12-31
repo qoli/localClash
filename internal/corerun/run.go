@@ -28,18 +28,12 @@ type Options struct {
 
 var datedMihomoLogPattern = regexp.MustCompile(`^mihomo-\d{4}-\d{2}-\d{2}\.log$`)
 
-func prepareAutomatic(opts Options, version string) error {
+func prepareAutomatic(ctx context.Context, opts Options) error {
 	input, err := poolcontract.ReadAutomatic(opts.ConfigPath)
 	if err != nil || input.Revision == "" {
 		return err
 	}
-	if version == "" {
-		version, err = mihomotest.CoreVersion(context.Background(), opts.CorePath)
-		if err != nil {
-			return err
-		}
-	}
-	if err := poolcontract.CheckFallbackVersion(version); err != nil {
+	if err := mihomotest.CheckSmartFallback(ctx, opts.CorePath); err != nil {
 		return err
 	}
 	return poolcontract.SeedAutomatic(opts.WorkDir, input)
@@ -50,7 +44,7 @@ func Run(opts Options) error {
 	if err := opts.validate(); err != nil {
 		return err
 	}
-	if err := prepareAutomatic(opts, ""); err != nil {
+	if err := prepareAutomatic(context.Background(), opts); err != nil {
 		return err
 	}
 	if err := os.MkdirAll(opts.WorkDir, 0o755); err != nil {

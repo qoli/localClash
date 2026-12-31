@@ -41,8 +41,7 @@ func configureAutomatic(config map[string]any, opts Options, input poolcontract.
 	if filepath.Base(core) != runtimeprofile.ManagedSmartCoreName {
 		return
 	}
-	version, err := mihomotest.CoreVersion(context.Background(), core)
-	if err != nil || !poolcontract.SupportsFallback(version) {
+	if err := mihomotest.CheckSmartFallback(context.Background(), core); err != nil {
 		return
 	}
 

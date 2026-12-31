@@ -6,7 +6,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strings"
 
 	"gopkg.in/yaml.v3"
 )
@@ -27,27 +26,6 @@ func Automatic() Pool {
 
 func FallbackOn() []string {
 	return []string{"no-eligible-candidate", "dial-failed"}
-}
-
-// Old Smart versions accept these YAML keys but ignore them. Only admit
-// reviewed (upstream, patch manifest) pairs from the managed Smart catalog.
-// Hash prefixes are identities and have no ordering.
-func SupportsFallback(version string) bool {
-	fields := strings.Fields(version)
-	if len(fields) >= 3 && fields[0] == "Mihomo" && fields[1] == "Meta" {
-		fields = fields[2:]
-	}
-	if len(fields) == 0 {
-		return false
-	}
-	switch fields[0] {
-	case "smart-ud7c67333617e-pb55facfc4ffd", "smart-ud7c67333617e-pcba9399b0557",
-		"smart-ud7c67333617e-pc3460b29f616", "smart-ud7c67333617e-p99a889f8eb6d",
-		"smart-ud7c67333617e-p81de96b3d010", "smart-ud7c67333617e-p8022e6397aeb",
-		"smart-ud7c67333617e-p9d27a33bf650":
-		return true
-	}
-	return false
 }
 
 // AutomaticInput recognizes only our generated provider. The retired DoH pool
@@ -100,13 +78,6 @@ func ReadAutomatic(path string) (Input, error) {
 		return Input{}, err
 	}
 	return AutomaticInput(data)
-}
-
-func CheckFallbackVersion(version string) error {
-	if !SupportsFallback(version) {
-		return errors.New("Smart automatic selection requires fallback-group support; render the configuration for the selected core")
-	}
-	return nil
 }
 
 // SeedAutomatic runs under the runtime lock just before activating a config.

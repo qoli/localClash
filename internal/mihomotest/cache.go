@@ -134,14 +134,12 @@ func ValidateCached(ctx context.Context, opts ValidationOptions) (ValidationResu
 
 	// A previous Smart binary can pass -t while silently dropping fallback-group.
 	// Check before issuing a new validation proof. Activation also checks cached proofs.
-	if !poolcontract.SupportsFallback(metadata.CoreVersion) {
-		input, err := poolcontract.ReadAutomatic(opts.ConfigPath)
-		if err == nil && input.Revision != "" {
-			err = poolcontract.CheckFallbackVersion(metadata.CoreVersion)
-		}
-		if err != nil {
-			return ValidationResult{Enabled: true, CachePath: opts.CachePath, ConfigPath: opts.ConfigPath, CorePath: opts.CorePath, Error: err.Error()}, err
-		}
+	input, err := poolcontract.ReadAutomatic(opts.ConfigPath)
+	if err == nil && input.Revision != "" {
+		err = CheckSmartFallback(ctx, opts.CorePath)
+	}
+	if err != nil {
+		return ValidationResult{Enabled: true, CachePath: opts.CachePath, ConfigPath: opts.ConfigPath, CorePath: opts.CorePath, Error: err.Error()}, err
 	}
 	result := ValidationResult{
 		Enabled:       true,

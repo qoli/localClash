@@ -269,7 +269,7 @@ func Restart(ctx context.Context, opts RestartOptions) (RestartResult, error) {
 			stage(RestartStageEvent{Stage: "config_test", Event: "error", Error: result.Error})
 			return nil
 		}
-		if err := prepareAutomatic(runOpts, validation.CoreVersion); err != nil {
+		if err := prepareAutomatic(ctx, validateOpts); err != nil {
 			return err
 		}
 		var restartErr error
@@ -489,14 +489,21 @@ func hotReloadLocked(ctx context.Context, opts RestartOptions, runOpts Options, 
 		stage(RestartStageEvent{Stage: "hot_reload", Event: "error", DurationMS: elapsedMS(reloadStarted), Error: err.Error()})
 		return result, nil
 	}
-	// The process may still be using a different Smart version after an update.
+	// Only apply the on-disk capability result to the same running build.
 	input, err := poolcontract.ReadAutomatic(configPath)
 	if err == nil && input.Revision != "" {
 		var running struct {
 			Version string `json:"version"`
 		}
 		if err = client.ReadJSON(ctx, "/version", &running); err == nil {
-			err = poolcontract.CheckFallbackVersion(running.Version)
+			var version string
+			version, err = mihomotest.CoreVersion(ctx, runOpts.CorePath)
+			if err == nil && (running.Version == "" || !strings.HasPrefix(version, "Mihomo Meta "+running.Version+" ")) {
+				err = errors.New("running Mihomo differs from installed core; use process_restart")
+			}
+		}
+		if err == nil {
+			err = mihomotest.CheckSmartFallback(ctx, runOpts.CorePath)
 		}
 		if err == nil {
 			err = poolcontract.SeedAutomatic(runOpts.WorkDir, input)
