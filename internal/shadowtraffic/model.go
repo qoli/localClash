@@ -26,12 +26,15 @@ const (
 )
 
 type Policy struct {
-	ValidatePredictions bool     `json:"validate_predictions"`
-	Enabled             bool     `json:"enabled"`
-	Hosts               []string `json:"hosts"`
-	DailyBytes          int64    `json:"daily_bytes"`
-	IntervalSeconds     int      `json:"interval_seconds"`
-	Concurrency         int      `json:"concurrency"`
+	ValidatePredictions     bool             `json:"validate_predictions"`
+	CrossHostExperiment     bool             `json:"cross_host_experiment,omitempty"`
+	PrioritizeConfirmations bool             `json:"prioritize_confirmations,omitempty"`
+	Enabled                 bool             `json:"enabled"`
+	Hosts                   []string         `json:"hosts"`
+	DailyBytes              int64            `json:"daily_bytes"`
+	HostDailyBytes          map[string]int64 `json:"host_daily_bytes,omitempty"`
+	IntervalSeconds         int              `json:"interval_seconds"`
+	Concurrency             int              `json:"concurrency"`
 }
 
 func ReadPolicy(r io.Reader) (Policy, error) {
@@ -51,6 +54,14 @@ func ReadPolicy(r io.Reader) (Policy, error) {
 		if _, ok := profiles[h]; !ok || slices.Contains(p.Hosts[:i], h) {
 			return Policy{}, errors.New("unsupported or duplicate shadow host")
 		}
+	}
+	for h, limit := range p.HostDailyBytes {
+		if !slices.Contains(p.Hosts, h) || limit < maxTransfer || limit > p.DailyBytes {
+			return Policy{}, errors.New("invalid shadow host budget")
+		}
+	}
+	if p.CrossHostExperiment && (!slices.Contains(p.Hosts, gitHost) || !slices.Contains(p.Hosts, rawHost)) {
+		return Policy{}, errors.New("cross-host experiment requires GitHub and GitHub Raw")
 	}
 	return p, nil
 }
@@ -91,16 +102,18 @@ func (p Policy) Parse(message string, now time.Time) (Demand, bool) {
 }
 
 type Result struct {
-	Main        bool      `json:"in_main"`
-	At          time.Time `json:"at"`
-	Outcome     string    `json:"outcome"`
-	Status      int       `json:"http_status,omitempty"`
-	ConnectMS   int64     `json:"connect_ms,omitempty"`
-	TLSMS       int64     `json:"tls_ms,omitempty"`
-	FirstByteMS int64     `json:"first_byte_ms,omitempty"`
-	ElapsedMS   int64     `json:"elapsed_ms"`
-	BodyBytes   int       `json:"body_bytes"`
-	Bytes       int64     `json:"tls_bytes"`
+	// Retain the initial assignment through confirmation and worker restarts.
+	Exploration *Exploration `json:"exploration,omitempty"`
+	Main        bool         `json:"in_main"`
+	At          time.Time    `json:"at"`
+	Outcome     string       `json:"outcome"`
+	Status      int          `json:"http_status,omitempty"`
+	ConnectMS   int64        `json:"connect_ms,omitempty"`
+	TLSMS       int64        `json:"tls_ms,omitempty"`
+	FirstByteMS int64        `json:"first_byte_ms,omitempty"`
+	ElapsedMS   int64        `json:"elapsed_ms"`
+	BodyBytes   int          `json:"body_bytes"`
+	Bytes       int64        `json:"tls_bytes"`
 }
 
 type Choice struct {
@@ -151,33 +164,40 @@ type Summary struct {
 	Across Counts `json:"across"`
 }
 type Destination struct {
-	Trial       *Trial               `json:"trial,omitempty"`
-	LastTrial   time.Time            `json:"last_trial,omitempty"`
-	Cooldown    map[string]time.Time `json:"cooldown,omitempty"`
-	Summary     *Summary             `json:"comparison_summary,omitempty"`
-	Profile     string               `json:"profile"`
-	LastDemand  time.Time            `json:"last_demand"`
-	LastAttempt time.Time            `json:"last_attempt"`
-	PausedUntil time.Time            `json:"paused_until"`
-	Attempts    int                  `json:"attempts"`
-	Quality     map[string][]Result  `json:"quality_by_endpoint"`
-	Ranking     Ranking              `json:"recommendations"`
-	Previous    []Ranking            `json:"previous,omitempty"`
-	Comparisons []Comparison         `json:"comparisons"`
+	OpenBlocks  map[string]AllocationBlock `json:"open_exploration_blocks,omitempty"`
+	Trial       *Trial                     `json:"trial,omitempty"`
+	LastTrial   time.Time                  `json:"last_trial,omitempty"`
+	Cooldown    map[string]time.Time       `json:"cooldown,omitempty"`
+	Summary     *Summary                   `json:"comparison_summary,omitempty"`
+	Profile     string                     `json:"profile"`
+	LastDemand  time.Time                  `json:"last_demand"`
+	LastAttempt time.Time                  `json:"last_attempt"`
+	PausedUntil time.Time                  `json:"paused_until"`
+	Attempts    int                        `json:"attempts"`
+	Quality     map[string][]Result        `json:"quality_by_endpoint"`
+	Ranking     Ranking                    `json:"recommendations"`
+	Previous    []Ranking                  `json:"previous,omitempty"`
+	Comparisons []Comparison               `json:"comparisons"`
 }
 type State struct {
-	Version   int                     `json:"schema_version"`
-	Day       string                  `json:"utc_day"`
-	Charged   int64                   `json:"charged_bytes"`
-	LastBatch time.Time               `json:"last_batch"`
-	Hosts     map[string]*Destination `json:"hosts"`
+	Version       int                     `json:"schema_version"`
+	Day           string                  `json:"utc_day"`
+	Charged       int64                   `json:"charged_bytes"`
+	ChargedByHost map[string]int64        `json:"charged_bytes_by_host,omitempty"`
+	LastBatch     time.Time               `json:"last_batch"`
+	Hosts         map[string]*Destination `json:"hosts"`
 }
 
 func (s *State) prepare(p Policy, now time.Time) {
 	day := now.UTC().Format(time.DateOnly)
-	if day > s.Day {
+	rollover := day > s.Day
+	if rollover {
 		s.Day = day
 		s.Charged = 0
+		s.ChargedByHost = nil
+	}
+	if s.ChargedByHost == nil {
+		s.ChargedByHost = make(map[string]int64)
 	}
 	for h := range s.Hosts {
 		if !slices.Contains(p.Hosts, h) {
@@ -189,6 +209,9 @@ func (s *State) prepare(p Policy, now time.Time) {
 		if d == nil || d.Profile != profiles[h].name {
 			d = &Destination{Profile: profiles[h].name, Quality: map[string][]Result{}}
 			s.Hosts[h] = d
+		}
+		if rollover || (p.Enabled && !p.CrossHostExperiment) {
+			d.OpenBlocks = nil
 		}
 		for id, until := range d.Cooldown {
 			if !now.Before(until) {

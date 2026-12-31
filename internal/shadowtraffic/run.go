@@ -26,6 +26,13 @@ func load(dir string) (*State, error) {
 	if _, err := time.Parse(time.DateOnly, s.Day); err != nil {
 		return nil, errors.New("invalid shadow budget day")
 	}
+	remaining := s.Charged
+	for h, used := range s.ChargedByHost {
+		if profiles[h].name == "" || used < 0 || used > remaining {
+			return nil, errors.New("invalid shadow host accounting")
+		}
+		remaining -= used
+	}
 	for h, d := range s.Hosts {
 		if d == nil || d.Quality == nil || profiles[h].name == "" {
 			return nil, errors.New("invalid shadow destination")
@@ -134,14 +141,14 @@ func (w Worker) cycle(ctx context.Context, pending []Demand, active map[string]t
 			return err
 		}
 		now = time.Now().UTC()
-		jobs := s.reserve(p, now, candidates)
+		jobs, decisions := s.reserveBatch(p, now, candidates)
 		s.LastBatch = now // throttle inventory reads even when nothing is eligible
 		if err := s.save(w.Dir); err != nil {
 			return err
 		}
 		entry := func(j job, kind string, r *Result) error {
 			d := s.Hosts[j.host]
-			return appendHistory(w.Dir, Entry{Event: kind, Host: j.host, Profile: d.Profile, Attempt: d.Attempts, Endpoint: j.exit.ID, Trial: d.Trial, Result: r})
+			return appendHistory(w.Dir, Entry{Event: kind, Host: j.host, Profile: d.Profile, Attempt: d.Attempts, Endpoint: j.exit.ID, Trial: d.Trial, Exploration: j.exploration, Result: r})
 		}
 		if len(jobs) > 0 {
 			for _, j := range jobs {
@@ -168,8 +175,9 @@ func (w Worker) cycle(ctx context.Context, pending []Demand, active map[string]t
 		}
 		now = time.Now().UTC()
 		for h, d := range s.Hosts {
-			d.rank(candidates, now)
-			if err := appendHistory(w.Dir, Entry{Event: "ranking", At: now, Host: h, Profile: d.Profile, Ranking: &d.Ranking}); err != nil {
+			coverage := d.rank(candidates, now)
+			coverage.Active = !active[h].After(now) && now.Sub(active[h]) < demandTTL
+			if err := appendHistory(w.Dir, Entry{Event: "ranking", At: now, Host: h, Profile: d.Profile, Ranking: &d.Ranking, Coverage: &coverage, Scheduling: decisions[h]}); err != nil {
 				return err
 			}
 		}
@@ -216,7 +224,7 @@ func (w Worker) Run(parent context.Context, client *mihomoapi.Client) error {
 		})
 		cancel(err)
 	}()
-	ticker := time.NewTicker(5 * time.Second)
+	ticker := time.NewTicker(pollInterval)
 	defer ticker.Stop()
 	active := map[string]time.Time{}
 	var pending []Demand

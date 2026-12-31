@@ -16,6 +16,10 @@ type Trial struct {
 	Second   bool      `json:"second"`
 }
 
+func (t *Trial) pending(now time.Time, interval time.Duration) bool {
+	return t != nil && !t.Second && !t.Start.After(now) && now.Sub(t.Start) <= 2*interval+10*time.Second && now.Before(t.Forecast.Expires)
+}
+
 func (d *Destination) validation(cs []Candidate, now time.Time, interval time.Duration) *Candidate {
 	eligible := func(id string) *Candidate {
 		if now.Before(d.Cooldown[id]) {
@@ -36,7 +40,7 @@ func (d *Destination) validation(cs []Candidate, now time.Time, interval time.Du
 	}
 	if t := d.Trial; t != nil {
 		d.Trial = nil
-		if t.Second || now.Sub(t.Start) > 2*interval+10*time.Second || !now.Before(t.Forecast.Expires) {
+		if !t.pending(now, interval) {
 			return nil
 		}
 		id := t.Actual

@@ -129,7 +129,7 @@ func TestIsolatedCoreUsesSelectedExit(t *testing.T) {
 	dir := t.TempDir()
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
-	results, err := execute(ctx, core, dir, []job{{github, exit}})
+	results, err := execute(ctx, core, dir, []job{{host: github, exit: exit}})
 	if err != nil || len(results) != 1 || results[0].Outcome == "ok" {
 		t.Fatal(results, err)
 	}

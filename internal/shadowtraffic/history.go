@@ -12,16 +12,19 @@ import (
 // Only explicit, non-secret fields go to disk. In particular a job's
 // subscription definition and raw controller frames never enter history.
 type Entry struct {
-	At         time.Time   `json:"at"`
-	Event      string      `json:"event"`
-	Host       string      `json:"host,omitempty"`
-	Profile    string      `json:"profile,omitempty"`
-	Endpoint   string      `json:"endpoint_id,omitempty"`
-	Attempt    int         `json:"attempt,omitempty"`
-	Comparison *Comparison `json:"comparison,omitempty"`
-	Trial      *Trial      `json:"trial,omitempty"`
-	Result     *Result     `json:"result,omitempty"`
-	Ranking    *Ranking    `json:"ranking,omitempty"`
+	At          time.Time    `json:"at"`
+	Event       string       `json:"event"`
+	Host        string       `json:"host,omitempty"`
+	Profile     string       `json:"profile,omitempty"`
+	Endpoint    string       `json:"endpoint_id,omitempty"`
+	Attempt     int          `json:"attempt,omitempty"`
+	Comparison  *Comparison  `json:"comparison,omitempty"`
+	Trial       *Trial       `json:"trial,omitempty"`
+	Exploration *Exploration `json:"exploration,omitempty"`
+	Coverage    *Coverage    `json:"score_coverage,omitempty"`
+	Scheduling  *Scheduling  `json:"scheduling,omitempty"`
+	Result      *Result      `json:"result,omitempty"`
+	Ranking     *Ranking     `json:"ranking,omitempty"`
 }
 
 // One append per event, separate from the bounded, replaceable live snapshot.

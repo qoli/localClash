@@ -1,9 +1,7 @@
 package shadowtraffic
 
 import (
-	"cmp"
 	"math/rand/v2"
-	"slices"
 	"strings"
 	"time"
 
@@ -62,8 +60,45 @@ func Candidates(input poolcontract.Input, sample poolprepare.AutomaticSample, bl
 }
 
 type job struct {
-	host string
-	exit Candidate
+	host        string
+	exit        Candidate
+	exploration *Exploration
+}
+
+// A negative priority excludes an exit. Priorities 0 and 1 are confirmations.
+func (d *Destination) priority(c Candidate, now time.Time) (int, time.Time) {
+	if now.Before(d.Cooldown[c.ID]) {
+		return -1, time.Time{}
+	}
+	q := d.Quality[c.ID]
+	priority := 4
+	var last time.Time
+	if len(q) > 0 {
+		r := q[len(q)-1]
+		last = r.At
+		age := now.Sub(last)
+		if age < confirmGap {
+			return -1, time.Time{}
+		}
+		if age < freshness {
+			if r.Outcome != "ok" || len(q) == 2 && q[0].Outcome == "ok" && now.Sub(q[0].At) < freshness {
+				return -1, time.Time{}
+			}
+			priority = 0
+		} else if d.Attempts%5 == 4 {
+			priority = 2
+		} else {
+			priority = 6
+		}
+	}
+	// Prefer an alternative to the most recent observed exit within each pool.
+	if priority != 0 && len(d.Comparisons) > 0 && c.ID == d.Comparisons[len(d.Comparisons)-1].Actual {
+		priority++
+	}
+	if c.Main != (d.Attempts%2 == 0) {
+		priority++
+	}
+	return priority, last
 }
 
 func (d *Destination) next(candidates []Candidate, now time.Time) *Candidate {
@@ -73,36 +108,9 @@ func (d *Destination) next(candidates []Candidate, now time.Time) *Candidate {
 	bestPriority := 100
 	var oldest time.Time
 	for i, c := range candidates {
-		if now.Before(d.Cooldown[c.ID]) {
+		priority, last := d.priority(c, now)
+		if priority < 0 {
 			continue
-		}
-		q := d.Quality[c.ID]
-		priority := 4
-		var last time.Time
-		if len(q) > 0 {
-			r := q[len(q)-1]
-			last = r.At
-			age := now.Sub(last)
-			if age < confirmGap {
-				continue
-			}
-			if age < freshness {
-				if r.Outcome != "ok" || len(q) == 2 && q[0].Outcome == "ok" && now.Sub(q[0].At) < freshness {
-					continue
-				}
-				priority = 0
-			} else if d.Attempts%5 == 4 {
-				priority = 2
-			} else {
-				priority = 6
-			}
-		}
-		// Prefer an alternative to the most recent observed exit within each pool.
-		if priority != 0 && len(d.Comparisons) > 0 && c.ID == d.Comparisons[len(d.Comparisons)-1].Actual {
-			priority++
-		}
-		if c.Main != (d.Attempts%2 == 0) {
-			priority++
 		}
 		if priority < bestPriority || priority == bestPriority && last.Before(oldest) {
 			best = &candidates[i]
@@ -113,15 +121,26 @@ func (d *Destination) next(candidates []Candidate, now time.Time) *Candidate {
 	return best
 }
 
-func (d *Destination) rank(candidates []Candidate, now time.Time) {
+func (d *Destination) rank(candidates []Candidate, now time.Time) Coverage {
+	coverage := Coverage{Eligible: len(candidates), ByArm: make(map[string]int)}
 	r := Ranking{At: now}
 	for _, c := range candidates {
+		if c.Main {
+			coverage.MainEligible++
+		}
 		if now.Before(d.Cooldown[c.ID]) {
 			continue
 		}
 		q := d.Quality[c.ID]
 		if len(q) != 2 || q[0].Outcome != "ok" || q[1].Outcome != "ok" || q[1].At.Sub(q[0].At) < confirmGap || q[1].At.After(now) || now.Sub(q[0].At) >= freshness {
 			continue
+		}
+		coverage.Scored++
+		if c.Main {
+			coverage.MainScored++
+		}
+		if x := q[0].Exploration; x != nil {
+			coverage.ByArm[x.Arm]++
 		}
 		choice := &Choice{c.ID, c.Main, (q[0].ElapsedMS + q[1].ElapsedMS) / 2, q[0].At.Add(freshness)}
 		better := func(x *Choice) bool {
@@ -141,6 +160,7 @@ func (d *Destination) rank(candidates []Candidate, now time.Time) {
 		}
 	}
 	d.Ranking = r
+	return coverage
 }
 
 func (s *State) due(p Policy, now time.Time) []string {
@@ -150,48 +170,131 @@ func (s *State) due(p Policy, now time.Time) []string {
 	var hosts []string
 	for _, h := range p.Hosts {
 		d := s.Hosts[h]
-		if d != nil && !d.LastDemand.After(now) && now.Sub(d.LastDemand) < demandTTL && !now.Before(d.PausedUntil) {
+		if d != nil && !d.LastDemand.After(now) && now.Sub(d.LastDemand) < demandTTL && !now.Before(d.PausedUntil) && s.allowance(p, h, now) >= maxTransfer {
 			hosts = append(hosts, h)
 		}
 	}
-	slices.SortFunc(hosts, func(a, b string) int {
-		return cmp.Or(s.Hosts[a].LastAttempt.Compare(s.Hosts[b].LastAttempt), cmp.Compare(a, b))
-	})
 	return hosts
 }
 
-func (s *State) reserve(p Policy, now time.Time, candidates []Candidate) []job {
+func (s *State) reserveBatch(p Policy, now time.Time, candidates []Candidate) ([]job, map[string]*Scheduling) {
+	hosts := s.due(p, now)
+	interval := time.Duration(p.IntervalSeconds) * time.Second
 	var jobs []job
-	for _, h := range s.due(p, now) {
-		if len(jobs) >= p.Concurrency || s.Charged > p.DailyBytes-maxTransfer {
+	var plans map[string]confirmationPlan
+	var decisions map[string]*Scheduling
+	var held int64
+	var protectNext bool
+	if p.PrioritizeConfirmations {
+		plans = make(map[string]confirmationPlan, len(hosts))
+		decisions = make(map[string]*Scheduling, len(hosts))
+		for _, h := range hosts {
+			plan := s.Hosts[h].confirmations(candidates, now, interval)
+			plans[h], decisions[h] = plan, plan.decision
+			held += int64(plan.decision.Pending) * maxTransfer
+			protectNext = protectNext || plan.protectNext
+		}
+	}
+	s.orderHosts(hosts, plans, p, now)
+	for _, h := range hosts {
+		if len(jobs) >= p.Concurrency || p.DailyBytes-s.Charged < maxTransfer {
 			break
 		}
 		d := s.Hosts[h]
+		plan := plans[h]
+		log := plan.decision
+		// Holds overlap the host and global limits. Subtract each from its
+		// own balance before taking the minimum, never from the other host.
+		credit := s.allowance(p, h, now)
+		if log != nil {
+			credit -= int64(log.Pending) * maxTransfer
+		}
+		free := min(credit, p.DailyBytes-s.Charged-held)
+		end := d.LastDemand.Add(demandTTL)
 		var c *Candidate
-		if p.ValidatePredictions && (s.Charged <= p.DailyBytes-2*maxTransfer || d.Trial != nil) {
-			c = d.validation(candidates, now, time.Duration(p.IntervalSeconds)*time.Second)
+		canValidate := free >= 2*maxTransfer && plan.next == nil &&
+			!plan.protectNext && !(p.Concurrency == 1 && protectNext) &&
+			(log == nil || now.Add(interval+pollInterval).Before(end))
+		if p.ValidatePredictions && (d.Trial != nil || canValidate) {
+			c = d.validation(candidates, now, interval)
 		} else {
 			d.Trial = nil
 		}
-		if c == nil {
+		var x *Exploration
+		switch {
+		case c != nil:
+			if !d.Trial.Second {
+				held += maxTransfer
+			}
+			if log != nil {
+				log.Action = "validation_first"
+				if d.Trial.Second {
+					log.Action = "validation_second"
+				}
+			}
+		case plan.next != nil:
+			c = plan.next
+			held -= maxTransfer // replace this hold with the actual prepayment below
+			log.Action = "confirm"
+			q := d.Quality[c.ID]
+			x = q[len(q)-1].Exploration
+		default:
 			c = d.next(candidates, now)
-		}
-		if c == nil {
-			continue
+			if c == nil {
+				if log != nil {
+					log.Action = "wait_candidate"
+				}
+				continue
+			}
+			priority, _ := d.priority(*c, now)
+			if log != nil {
+				log.Action = "refresh"
+				needed := int64(maxTransfer)
+				if priority >= 2 {
+					if !d.firstSlot(now, interval) {
+						log.Action = "wait_window"
+						continue
+					}
+					needed *= 2
+					log.Action = "first"
+				}
+				if free < needed {
+					log.Action = "wait_budget"
+					continue
+				}
+				if priority >= 2 {
+					held += maxTransfer // protect a possible success from this batch
+				}
+			} else if free < maxTransfer {
+				continue
+			}
+			if p.CrossHostExperiment && h == rawHost {
+				c, x = d.explore(candidates, c, s.Hosts[gitHost], now, rand.IntN(2) == 1)
+			} else if log != nil && priority >= 2 {
+				x = &Exploration{FirstAttempt: d.Attempts + 1, Started: now, Main: c.Main, Arm: "independent"}
+			}
 		}
 		d.LastAttempt = now
 		d.Attempts++
-		jobs = append(jobs, job{h, *c})
+		jobs = append(jobs, job{host: h, exit: *c, exploration: x})
 		// Persist the worst case before network I/O. A crash cannot grant credit.
 		s.Charged += maxTransfer
+		s.ChargedByHost[h] += maxTransfer
 		s.LastBatch = now
 	}
-	return jobs
+	return jobs, decisions
 }
 
 func (s *State) record(j job, r Result) {
 	d := s.Hosts[j.host]
 	s.Charged -= maxTransfer - r.Bytes
+	s.ChargedByHost[j.host] -= maxTransfer - r.Bytes
+	// Only the first measurement can seed an experimental pair. When the
+	// first success expires, renewing the second success is maintenance, not
+	// another conversion (or charge) for the original assignment.
+	if j.exploration != nil && j.exploration.FirstAttempt == d.Attempts {
+		r.Exploration = j.exploration
+	}
 	r.Main = j.exit.Main
 	if t := d.Trial; t != nil {
 		if t.Second || r.Status == 429 {
