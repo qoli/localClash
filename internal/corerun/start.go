@@ -127,7 +127,7 @@ func Start(ctx context.Context, opts StartOptions) (StartResult, error) {
 	baseResult.ConfigValidation = validation
 	var result StartResult
 	err := runtimesupervision.WithLock(runOpts.WorkDir, func() error {
-		if err := prepareAutomatic(runOpts, validation.CoreVersion); err != nil {
+		if err := prepareAutomatic(ctx, runOpts); err != nil {
 			return err
 		}
 		var startErr error
