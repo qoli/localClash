@@ -24,15 +24,20 @@ type profile struct {
 	verify     func(*http.Response, []byte) bool
 }
 
+const (
+	gitHost = "github.com"
+	rawHost = "raw.githubusercontent.com"
+)
+
 // No user-supplied URL, path, headers, query, cookies or redirects.
 var profiles = map[string]profile{
-	"github.com": {"git-v2-refs-v2", "/octocat/Hello-World.git/info/refs?service=git-upload-pack", func(resp *http.Response, b []byte) bool {
+	gitHost: {"git-v2-refs-v2", "/octocat/Hello-World.git/info/refs?service=git-upload-pack", func(resp *http.Response, b []byte) bool {
 		// GitHub may precede the protocol v2 announcement with the
 		// smart HTTP service pkt-line and a flush packet.
 		b = bytes.TrimPrefix(b, []byte("001e# service=git-upload-pack\n0000"))
 		return resp.Header.Get("Content-Type") == "application/x-git-upload-pack-advertisement" && bytes.HasPrefix(b, []byte("000eversion 2\n")) && bytes.HasSuffix(b, []byte("0000"))
 	}},
-	"raw.githubusercontent.com": {"git-copying-v1", "/git/git/2b8f67cf026274450a444a363100d33b45040298/COPYING", func(_ *http.Response, b []byte) bool {
+	rawHost: {"git-copying-v1", "/git/git/2b8f67cf026274450a444a363100d33b45040298/COPYING", func(_ *http.Response, b []byte) bool {
 		sum := sha256.Sum256(b)
 		return hex.EncodeToString(sum[:]) == "5b2198d1645f767585e8a88ac0499b04472164c0d2da22e75ecf97ef443ab32e"
 	}},
@@ -69,7 +74,7 @@ func (c *metered) Write(b []byte) (int, error) {
 }
 
 func probe(ctx context.Context, t tunnel, index int, host string, cfg *tls.Config) (r Result) {
-	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, probeTimeout)
 	defer cancel()
 	start := time.Now()
 	defer func() {
@@ -117,7 +122,7 @@ func probe(ctx context.Context, t tunnel, index int, host string, cfg *tls.Confi
 	req.Close = true
 	req.Header.Set("User-Agent", "localClash-shadow/1")
 	req.Header.Set("Accept-Encoding", "identity")
-	if host == "github.com" {
+	if host == gitHost {
 		req.Header.Set("Git-Protocol", "version=2")
 	}
 	r.Outcome = "request"

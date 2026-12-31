@@ -15,12 +15,14 @@ import (
 )
 
 const (
-	schema      = 1
-	demandTTL   = 10 * time.Minute
-	freshness   = 15 * time.Minute
-	confirmGap  = 200 * time.Second
-	retention   = 7 * 24 * time.Hour
-	maxTransfer = 64 << 10
+	schema       = 1
+	demandTTL    = 10 * time.Minute
+	freshness    = 15 * time.Minute
+	confirmGap   = 200 * time.Second
+	pollInterval = 5 * time.Second
+	probeTimeout = 5 * time.Second
+	retention    = 7 * 24 * time.Hour
+	maxTransfer  = 64 << 10
 )
 
 type Policy struct {
